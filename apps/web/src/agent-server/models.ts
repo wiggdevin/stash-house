@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, type AgentModelEntry, type AgentModelInfo } from "@stash/schema";
+import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, type AgentModelEntry, type AgentModelInfo, type MotionModelEntry } from "@stash/schema";
 import { agentServerConfig, type AgentServerConfig } from "./config";
 
 const executable = (p: string) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
@@ -10,7 +10,7 @@ const resolvesBin = (bin: string, path = process.env.PATH ?? "") =>
 
 type Check = { available: boolean; reason: string | null };
 
-export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
+export function runnerAvailability(runner: AgentModelEntry["runner"] | MotionModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
   const no = (reason: string): Check => ({ available: false, reason }), ok: Check = { available: true, reason: null };
   if (process.env.STASH_AUTH_MODE === "google" && runner !== "claude-cli") return no("This CLI is not enabled for private run credentials.");
   if (runner === "claude-cli") {
@@ -20,6 +20,10 @@ export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: Agent
   if (runner === "codex-cli") {
     if (!resolvesBin(cfg.codexBin)) return no("The Codex CLI is not installed.");
     return existsSync(join(home, ".codex", "auth.json")) ? ok : no("Codex is not signed in (run codex login).");
+  }
+  if (runner === "deepseek-cli") {
+    if (!cfg.deepseekBin) return no("DeepSeek is not set up on this server (STASH_DEEPSEEK_BIN is not set).");
+    return resolvesBin(cfg.deepseekBin) ? ok : no("The DeepSeek command in STASH_DEEPSEEK_BIN cannot be run.");
   }
   if (process.platform !== "darwin") return no("The Antigravity CLI runs here only on macOS.");
   if (!resolvesBin(cfg.agyBin)) return no("The Antigravity CLI is not installed.");

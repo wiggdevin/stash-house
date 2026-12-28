@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "parse5";
 import { describe, expect, it } from "vitest";
 import { SiteSpecSchema, type SiteSpec } from "@stash/schema";
-import { resolveChromium } from "../src/export";
+import { testChromium } from "./render-tools";
 import { buildSite, canonicalSiteSpec, rebuildSiteSection, sanitizeFragment, sectionRange, SiteBuildError, specMediaRefs, writeSiteChange } from "../src/site";
 import { elementRecords } from "../src/site/write";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
@@ -203,7 +203,7 @@ describe("nav_hidden_phone warning", () => {
     } finally { s.cleanup(); }
   });
 
-  it.skipIf(!resolveChromium())("wrapping header keeps every nav link on screen at 390, 820 and 1440", async () => {
+  it.skipIf(!testChromium())("wrapping header keeps every nav link on screen at 390, 820 and 1440", async () => {
     const s = await navSite(WRAPPING), browser = await launchSiteBrowser();
     try {
       const tab = await browser.newPage({ javaScriptEnabled: false });

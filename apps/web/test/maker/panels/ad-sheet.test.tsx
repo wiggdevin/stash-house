@@ -67,7 +67,7 @@ describe("ad contact sheet, reopen, style & board switch", () => {
     layoutKit(doc, kit, deriveBrandKit({ name: "Kit", sources: [], palette: ["#ff0000", "#111111", "#eeeeee"] }).spec);
     markKitEdited(doc, kit);
     renderAd(doc, a); change("ad-headline", "Quiet light"); change("ad-colors", `kit:${kit}`);
-    expect([(screen.getByTestId("ad-sheet-compare") as HTMLButtonElement).disabled, screen.getByTestId("ad-sheet-hint").textContent]).toEqual([true, "Use Save to make on the kit before comparing layouts."]);
+    expect([(screen.getByTestId("ad-sheet-compare") as HTMLButtonElement).disabled, screen.getByTestId("ad-sheet-hint").textContent]).toEqual([true, "Use Save kit on the kit before comparing layouts."]);
     cleanup(); clearPicks(CANVAS);
 
     const s2 = setup(); renderAd(s2.doc, s2.a);
@@ -128,7 +128,7 @@ describe("ad contact sheet, reopen, style & board switch", () => {
     change("ad-headline", "Quiet light"); await act(async () => click("ad-compose"));
     await waitFor(() => expect(readAd(s.doc, s.a).backgroundItemId).toBe("fx-photo"));
     v1.unmount(); clearPicks(CANVAS); renderAd(s.doc, s.a);
-    await waitFor(() => expect(screen.getByTestId("ad-bg-fx-photo").getAttribute("title")).toBe("Dune photo (Background)"));
+    await waitFor(() => expect(screen.getByTestId("ad-bg-fx-photo").getAttribute("aria-label")).toBe("Dune photo (Background)"));
     cleanup();
 
     const { brandCalls } = storedAd();

@@ -41,7 +41,7 @@ describe("Chats tab dock thread actions", () => {
 
     await setupPinnedHistory();
     click("canvas-sidebar-new-chat");
-    await waitFor(() => expect(within(dock()).getByTestId("agent-history").getAttribute("aria-label")).toBe("Chat history"));
+    await waitFor(() => expect(within(dock()).getByRole("button", { name: /: switch chat$/ })).toBe(within(dock()).getByTestId("agent-thread-title")));
     expect([!!within(dock()).getByTestId("agent-empty"), getSession(SCOPE).conversationId, getSession(SCOPE).thread]).toEqual([true, null, "new"]);
     await waitFor(() => expect(document.activeElement).toBe(within(dock()).getByTestId("agent-composer")));
     resetCase();
@@ -51,7 +51,7 @@ describe("Chats tab dock thread actions", () => {
     fireEvent.click(within(sideRow(A)).getByTestId("agent-conversation-delete"));
     fireEvent.click(await within(sideRow(A)).findByTestId("agent-conversation-delete-confirm"));
     await waitFor(() => expect(getSession(SCOPE).conversationId).toBeNull());
-    await waitFor(() => expect(within(dock()).getByTestId("agent-history").getAttribute("aria-label")).toBe("Chat history"));
+    await waitFor(() => expect(within(dock()).getByRole("button", { name: /: switch chat$/ })).toBe(within(dock()).getByTestId("agent-thread-title")));
     await waitFor(() => expect(document.activeElement).toBe(within(dock()).getByTestId("agent-composer")));
     resetCase();
 
@@ -96,15 +96,19 @@ describe("phone sheets non-stacking", () => {
     await resize(390);
     await waitFor(() => expect(dock().style.visibility).toBe("hidden"));
     const inSheet = [...sidebar()!.querySelectorAll<HTMLElement>("button:not([disabled])")];
-    inSheet.at(-1)!.focus();
+    act(() => inSheet.at(-1)!.focus());
     fireEvent.keyDown(document.activeElement!, { key: "Tab" });
     expect(sidebar()!.contains(document.activeElement)).toBe(true);
     document.body.focus();
     fireEvent.keyDown(document.body, { key: "Tab" });
     expect(sidebar()!.contains(document.activeElement)).toBe(true);
+    const returned = vi.fn();
+    screen.getByTestId("canvas-sidebar-toggle").addEventListener("focus", returned);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(sidebar()).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("canvas-sidebar-toggle")));
+    // Focus returns to the toggle, then the chat sheet that was underneath takes it.
+    expect(returned).toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(dock()));
   });
 });
 

@@ -12,13 +12,15 @@ export interface ConversationRef {
   status: "ready" | "pending" | "failed";
   source: ConversationRefSource;
   key: string;
+  /** Set while a picture is being made, to tell it from an estimate nobody has run. */
+  running?: true;
 }
 export interface ConversationRefMessage { events: readonly ChatEvent[]; }
 
 export const ConversationRefSchema = z.object({
   n: z.number().int().min(1), kind: z.enum(["reference", "result"]),
   itemId: z.string().nullable(), part: z.string().nullable(),
-  status: z.enum(["ready", "pending", "failed"]), source: z.enum(CONVERSATION_REF_SOURCES), key: z.string(),
+  status: z.enum(["ready", "pending", "failed"]), source: z.enum(CONVERSATION_REF_SOURCES), key: z.string(), running: z.literal(true).optional(),
 });
 export const PICKED_REFS_MAX = 40;
 export const PickedRefsSchema = z.array(z.number().int().min(1).max(1_000_000)).min(1).max(PICKED_REFS_MAX);
@@ -41,10 +43,10 @@ export function itemGridIds(source: string): string[] {
 type Job = Pick<GenJob, "id" | "status" | "itemId" | "approvalKey" | "outcome">;
 interface Building extends ConversationRef { keys?: string[]; refused?: boolean; job?: Job; }
 
-const jobState = (job: Job): Pick<ConversationRef, "status" | "itemId"> =>
+const jobState = (job: Job): Pick<ConversationRef, "status" | "itemId" | "running"> =>
   job.status === "success" && job.outcome !== "unknown" ? { status: "ready", itemId: job.itemId }
     : job.status === "failure" || job.outcome === "unknown" ? { status: "failed", itemId: null }
-    : { status: "pending", itemId: null };
+    : { status: "pending", itemId: null, running: true };
 
 export function conversationRefs(
   messages: readonly ConversationRefMessage[],

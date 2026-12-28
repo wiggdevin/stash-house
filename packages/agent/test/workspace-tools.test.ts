@@ -499,7 +499,9 @@ describe("All 42 Workspace Agent Tools", () => {
         "GET /components/art_42": () => [200, { artifact }],
         "POST /components": () => [201, { artifact }],
         "PATCH /components/art_42": (c) => [200, { artifact: { ...artifact, ...c.body, version: 2 } }],
-        "POST /agent/video-to-component": () => [200, { artifact: { ...artifact, id: "art_vid", title: "Video Widget" }, interactionModel: { states: ["idle", "hover"] }, keyframes: 6, warnings: [] }],
+        "GET /items/v1": () => [200, { item: { id: "v1", kind: "video", title: "Clip", payload: { media: { root: "store", path: "u/v1.mp4" } } } }],
+        "GET /items/v2": () => [200, { item: { id: "v2", kind: "motion", title: "Link only", payload: { media: null } } }],
+        "GET /items/i1": () => [200, { item: { id: "i1", kind: "image", title: "Still" } }],
         "GET /agent/undo": () => [200, { receipts: [{ id: "rec_1", runId: "r_target", scope: "canvas:main", summary: "Moved 2 nodes", createdAt: NOW, undoneAt: null, changes: [] }] }],
         "POST /agent/undo": (c) => [200, { undone: true, summary: `Undid ${c.body.receiptId}` }],
       },
@@ -542,10 +544,11 @@ describe("All 42 Workspace Agent Tools", () => {
     expect(calls.find((c) => c.method === "POST" && c.path === "/components")?.body.boardId).toBe("b1");
     const updatedComp = parseUntrusted(await H.update_component(ctx, { artifactId: "art_42", title: "Spring Button v2" }));
     expect(updatedComp.artifact.version).toBe(2);
-    const vidComp = parseUntrusted(await H.video_to_component(ctx, { itemId: "v1", instructions: "Replicate hover spring", pinToCanvas: true }));
-    expect(vidComp.keyframes).toBe(6);
-    expect(vidComp.pinned.panelId).toBeTruthy();
-    expect(listLivePanels(doc)).toHaveLength(2);
+    const vidComp = parseUntrusted(await H.video_to_component(ctx, { itemId: "v1" }));
+    expect(vidComp).toMatchObject({ itemId: "v1", open: "/motion?item=v1", next: expect.stringContaining("Nothing was made") });
+    await expect(H.video_to_component(ctx, { itemId: "i1" })).rejects.toThrow("is not a video");
+    await expect(H.video_to_component(ctx, { itemId: "v2" })).rejects.toThrow("no video file");
+    expect(listLivePanels(doc)).toHaveLength(1);
 
     // undo_run by receiptId and by direct runId query
     expect(parseUntrusted(await H.undo_run(ctx, { receiptId: "rec_direct" }))).toMatchObject({ undone: true, summary: "Undid rec_direct" });
@@ -640,6 +643,19 @@ describe("All 42 Workspace Agent Tools", () => {
     expect(calls.some((c) => c.method === "PUT" && c.body.scope === "canvas:c_fresh")).toBe(true);
   });
 
+  it("collect_inspiration returns the collection, and a refusal or an odd answer is an error, not a result", async () => {
+    let answer: [number, unknown] = [201, { id: "ic_0123456789abcdef", brief: "wine", sources: [], results: [{ index: 0, source: "Httpster", title: "Vine", pageUrl: "https://httpster.net/website/vine/", imageUrl: "https://httpster.net/a.webp" }] }];
+    const { ctx, calls } = makeTestCtx({ routes: { "POST /inspiration": () => answer as never } });
+    expect(parseUntrusted(await H.collect_inspiration(ctx, { brief: "wine" }))).toMatchObject({ href: "/inspiration/ic_0123456789abcdef", count: 1, results: [{ index: 0, title: "Vine" }] });
+    expect(calls[0]!.body).toEqual({ brief: "wine" });
+    answer = [502, { error: "No gallery could be read: Httpster (refused)" }];
+    await expect(H.collect_inspiration(ctx, { brief: "wine" })).rejects.toThrow("No gallery could be read: Httpster (refused)");
+    for (const odd of [null, {}, { id: "ic_0123456789abcdef" }]) {
+      answer = [201, odd];
+      await expect(H.collect_inspiration(ctx, { brief: "wine" })).rejects.toThrow(/unexpected form/);
+    }
+  });
+
   it("research_web supports url-only inspection without query", async () => {
     const { ctx, calls } = makeTestCtx({
       routes: {
@@ -698,11 +714,11 @@ describe("All 42 Workspace Agent Tools", () => {
     const reordered = parseUntrusted(await H.manage_chrome(freshReorder.ctx, {
       action: "reorder_tools",
       placement: "rail",
-      order: ["fit", "snap"],
+      order: ["delete", "recipe"],
     }));
     expect(reordered.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length);
     const railIds = reordered.config.tools.filter((t: { placement: string }) => t.placement === "rail").map((t: { id: string }) => t.id);
-    expect(railIds.slice(0, 2)).toEqual(["fit", "snap"]);
+    expect(railIds.slice(0, 2)).toEqual(["delete", "recipe"]);
 
     // 5. Removing the sole remaining tool refuses to save an empty toolbar without calling PUT
     const single = makeFresh({

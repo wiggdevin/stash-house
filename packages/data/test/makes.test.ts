@@ -1,10 +1,13 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { ClipTimelineSchema } from "@stash/schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { WritePathError, makePath } from "../src/config";
 import { MakeRevConflict, MakeStore, buildMadeItem } from "../src/makes";
 import { addMakeVersion, commitMakeVersion, getMakeVersion, listMakeVersions } from "../src/make-versions";
 import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getRenderJob, latestRenderJob, setRenderProgress } from "../src/render-jobs";
+import type { Store } from "../src/store";
+import { buildUserItem } from "../src/user-items";
 import { WORKSPACE_SCHEMA } from "../src/workspace-schema";
 import { fixtureStore, hex32, tempDirs } from "./fixture-store";
 
@@ -16,6 +19,28 @@ function setupMake(makeType: "site" | "clip" | "ad" = "site", path = ":memory:")
 }
 
 describe("MakeStore, make versions & render jobs", () => {
+  it("saves the drafts a clip or a site shows to the library with the make, and no other make's sources", () => {
+    const pictures = (store: Store, ...titles: string[]) => titles.map((title, i) => {
+      const item = buildUserItem({ kind: "image", title, payload: { media: { root: "store", path: `uploads/${title}.png` }, width: 64, height: 48 } } as never);
+      return store.putItem({ ...item, provenance: { ...item.provenance, generation: { jobId: `g_${hex32(String(i))}`, mode: "generate", provider: "mock", model: "m", prompt: title, sourceItemIds: [], canvasId: null, draft: true } } } as never).id;
+    });
+    const from = (ids: string[]) => ids.map((itemId) => ({ itemId, part: null, role: "media" as const })), listed = (store: Store) => store.listItems().map((i) => i.title).sort();
+    const { store, make } = setupMake("clip"), ids = pictures(store, "one", "two", "unused");
+    const segments = [ids[0]!, "savee_1", ids[1]!].map((itemId, i) => ({ id: `s${i}`, itemId, part: null, inS: 0, durationS: 2, fit: "cover", transition: "cut" }));
+    const timeline = ClipTimelineSchema.parse({ width: 1280, height: 720, fps: 30, background: "#000000", segments, overlays: [] });
+    new MakeStore(store).update(make.id, { title: "Renamed" }); expect(listed(store)).toEqual([]);
+    new MakeStore(store).update(make.id, { spec: { timeline } }); expect(listed(store)).toEqual(["one", "two"]);
+    store.close();
+
+    const { store: s2, make: site } = setupMake("site"), used = pictures(s2, "hero", "unused");
+    commitMakeVersion(s2, { makeId: site.id, expectRev: 0, kind: "build", json: () => ({}), patch: { spec: {}, madeFrom: from([used[0]!]) } }); expect(listed(s2)).toEqual(["hero"]);
+    s2.close();
+
+    const { store: s3, make: ad } = setupMake("ad"); // its canvas holds what it shows, and the sync server saves that
+    new MakeStore(s3).update(ad.id, { spec: {}, madeFrom: from(pictures(s3, "colours")) }); expect(listed(s3)).toEqual([]);
+    s3.close();
+  });
+
   it("applies maker schema idempotently, manages revs/outputs/Made board, builds made items, and contains makePath", () => {
     const path = join(temps.make("stash-makes-"), "stash.db"), { store: a, make } = setupMake("ad", path);
     a.db.exec(WORKSPACE_SCHEMA); a.close();

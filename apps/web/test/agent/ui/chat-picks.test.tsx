@@ -3,7 +3,7 @@ import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { LibraryAgentDock } from "@/agent-ui/LibraryAgentDock";
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { historyKey, writeHistory } from "@/agent-ui/generation-history";
 import { __resetRunAll, keyTiming } from "@/agent-ui/run-all";
@@ -87,8 +87,9 @@ function fixture(onCanvas = false, options: { waitForOther?: Promise<void>; send
   async function mount() {
     await openThread(scope, CONV);
     if (onCanvas) renderLayer();
-    else render(<QueryClientProvider client={new QueryClient()}><AgentCapabilityProvider capabilities={{ agent: true, generation: true, authorityKey: null, openActorKey: options.actor }}><LibraryAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
-    fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+    else render(<QueryClientProvider client={new QueryClient()}><AgentCapabilityProvider capabilities={{ agent: true, generation: true, authorityKey: null, openActorKey: options.actor }}><GlobalAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
+    if (onCanvas) fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+    else fireEvent.keyDown(document, { key: "a" });
     await screen.findByLabelText("Pick number 3");
   }
   return { mount, finish: () => void (later = true) };
@@ -301,3 +302,5 @@ it("rebuilds stored fix beside parent on reload and avoids redundant conversatio
   await waitFor(() => expect(screen.getAllByLabelText("Pick number 8")).toHaveLength(2));
   expect(requests.find("GET", "/api/agent/conversations/" + CONV)).toHaveLength(1);
 });
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));

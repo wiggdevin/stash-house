@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { fixtureMember, fixtureStore } from "./fixture-store";
 import { ensurePersonalOwner, INSPIRATION_VERSION, openIdentityStore, Store, verifyInspirationSchema } from "../src/index";
 
 const cli = fileURLToPath(new URL("../../../tools/workspaces/migrate.mjs", import.meta.url));
@@ -53,6 +54,20 @@ it("refuses a table of that name with another shape, and leaves the file alone",
   expect([r.code, r.err]).toEqual([1, expect.stringContaining("exists and differs")]);
   expect(readFileSync(path)).toEqual(before);
 }), 30_000);
+
+it("keeps one person's newest collections and the one just made, and nobody else's rows are touched", () => {
+  const s = fixtureStore(), other = fixtureMember(s, "user_b"), day = (n: number) => `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`;
+  try {
+    for (let n = 1; n <= 5; n++) s.writeInspiration(row(`ic_${n}`, day(n)));
+    other.writeInspiration(row("ic_other", day(1)));
+    s.pruneInspiration(3, "ic_5");
+    expect(s.listInspiration(9).map((b) => JSON.parse(b).id)).toEqual(["ic_5", "ic_4", "ic_3"]);
+    s.writeInspiration(row("ic_0", day(3))); // the same moment as another, and last by id
+    s.pruneInspiration(3, "ic_0");
+    expect(s.listInspiration(9).map((b) => JSON.parse(b).id)).toEqual(["ic_5", "ic_4", "ic_0"]);
+    expect(other.listInspiration(9)).toHaveLength(1);
+  } finally { s.close(); }
+});
 
 it("opens an older store and says the table is missing", () => {
   const identity = openIdentityStore(":memory:"), store = new Store(ensurePersonalOwner(identity), identity.db);

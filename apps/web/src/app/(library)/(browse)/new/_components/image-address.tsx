@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type ClipboardEvent } from "react";
+import { Button, Field } from "@/ui";
 import { fetchImageFromUrl, releasePreview } from "../_lib/client";
 import type { LocalMedia } from "../_lib/draft";
-import { Field, TextInput, pillClass } from "./fields";
 
 const ADDRESS = /^https?:\/\/\S+$/i;
 
@@ -40,19 +40,17 @@ export function useImageAddress(onFetched: (media: LocalMedia, address: string) 
 }
 
 export function ImageAddressField({ state }: { state: ReturnType<typeof useImageAddress> }) {
-  const { address, setAddress, busy, error, start } = state;
+  const { address, setAddress, busy, error, start } = state, errorId = useId();
   const fetchNow = () => { if (!busy) void start(address); };
   return (
-    <Field label="or paste an image address">
-      {(id) => (
-        <div className="space-y-1.5">
-          <div className="flex gap-2">
-            <TextInput id={id} data-testid="new-image-address" type="url" inputMode="url" placeholder="https://" value={address} onChange={(e) => setAddress(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); fetchNow(); } }} aria-describedby={error ? `${id}-error` : undefined} />
-            <button type="button" data-testid="new-image-address-fetch" onClick={fetchNow} disabled={busy} aria-busy={busy} className={`${pillClass} h-10 shrink-0`}>{busy ? "Fetching…" : "Fetch"}</button>
-          </div>
-          {error && <p id={`${id}-error`} role="alert" data-testid="new-image-address-error" className="text-xs text-destructive">{error}</p>}
+    <div className="space-y-1.5">
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Field label="Or paste an image address" data-testid="new-image-address" type="url" inputMode="url" placeholder="https://" value={address} onChange={(e) => setAddress(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); fetchNow(); } }} aria-describedby={error ? errorId : undefined} />
         </div>
-      )}
-    </Field>
+        <Button variant="secondary" data-testid="new-image-address-fetch" onClick={fetchNow} disabled={busy} busy={busy}>{busy ? "Fetching…" : "Fetch"}</Button>
+      </div>
+      {error && <p id={errorId} role="alert" data-testid="new-image-address-error" className="text-xs text-destructive">{error}</p>}
+    </div>
   );
 }

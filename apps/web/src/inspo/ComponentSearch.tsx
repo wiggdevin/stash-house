@@ -1,7 +1,9 @@
 "use client";
-import { ArrowUpRight, Loader2 } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { useRef, useState } from "react";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
+import { cn } from "@/lib/cn";
+import { Badge, Button, focusRing, Row } from "@/ui";
 import { inspoApi, type ComponentAnswer } from "./client";
 
 const STRUCTURE_QUERY: Record<string, string> = {
@@ -27,30 +29,30 @@ export function ComponentSearch({ initialQuery }: { initialQuery: string }) {
   };
   const done = state.status === "done" ? state.answer : null;
   return (
-    <section aria-label="Components on 21st.dev" data-testid="inspo-components" className="grid gap-2 border-t border-gray-800 pt-3">
-      <h4 className="text-[10px] leading-3 font-medium tracking-[.08em] text-gray-500 uppercase">Components · 21st.dev</h4>
-      <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <input aria-label="Component to look for" data-testid="inspo-components-query" className="h-7 min-w-0 flex-1 rounded-full border border-gray-800 bg-gray-950 px-3 text-xs text-white placeholder:text-gray-500 max-sm:h-11" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} />
-        <button type="submit" data-testid="inspo-components-search" className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full bg-gray-800 px-3 text-xs text-white transition-colors duration-over hover:bg-gray-700 disabled:opacity-60 max-sm:h-11 max-sm:min-w-11" disabled={!q.trim() || state.status === "busy"}>{state.status === "busy" && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}Search</button>
+    <section aria-label="Components on 21st.dev" data-testid="inspo-components" className="grid grid-cols-1 gap-2 border-t border-border pt-3">
+      <h4 className="text-xs font-medium text-muted-foreground">Components · 21st.dev</h4>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <input aria-label="Component to look for" data-testid="inspo-components-query" className={cn("min-h-control-sm min-w-0 flex-1 rounded-control border border-white/10 bg-field px-3 text-sm text-white max-sm:min-h-11 max-sm:text-base pointer-coarse:min-h-11", focusRing)} maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} />
+        <Button type="submit" size="sm" variant="secondary" data-testid="inspo-components-search" disabled={!q.trim() || state.status === "busy"} busy={state.status === "busy"}>Search</Button>
       </form>
-      {state.status === "error" && <p className="text-xs text-destructive">{state.message}</p>}
+      {state.status === "error" && <p role="alert" className="text-xs text-destructive">{state.message}</p>}
       {done?.mode === "links" && <p data-testid="inspo-components-links" className="text-xs text-muted-foreground">{LINKS_NOTE[done.reason]} <ScopedAnchor className="text-gray-200 underline underline-offset-2" href={done.home} target="_blank" rel="noopener noreferrer">21st.dev</ScopedAnchor> for “{done.query}”.</p>}
       {done?.mode === "results" && (
         <>
           {done.results.length ? (
-            <ol data-testid="inspo-components-results" className="grid">
+            <ol data-testid="inspo-components-results" className="-mx-3 grid">
               {done.results.map((r) => (
-                <li key={r.id} className="border-b border-gray-800 last:border-b-0">
-                  <ScopedAnchor data-testid="inspo-component" href={r.url} target="_blank" rel="noopener noreferrer" className="group flex min-h-10 items-center gap-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] max-sm:min-h-11">
-                    <span className="grid min-w-0 flex-1"><span className="truncate text-[13px] leading-4 text-white">{r.name}</span><span className="truncate text-[11px] leading-4 text-gray-400">{[r.from, r.used].filter(Boolean).join(" · ")}</span></span>
-                    {r.motion && <span className="shrink-0 rounded-full border border-gray-700 px-1.5 text-[10px] leading-4 text-gray-300">Motion</span>}
-                    <ArrowUpRight className="size-3.5 shrink-0 text-gray-500 transition-colors duration-over group-hover:text-white" aria-hidden />
-                  </ScopedAnchor>
+                <li key={r.id}>
+                  <Row data-testid="inspo-component" href={r.url} target="_blank" rel="noopener noreferrer" className="group focus-visible:-outline-offset-2">
+                    <span className="grid min-w-0 flex-1"><span className="truncate text-sm text-white">{r.name}</span><span className="truncate text-xs text-muted-foreground">{[r.from, r.used].filter(Boolean).join(" · ")}</span></span>
+                    {r.motion && <Badge>Motion</Badge>}
+                    <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-white" aria-hidden />
+                  </Row>
                 </li>
               ))}
             </ol>
           ) : <p className="text-xs text-muted-foreground">No components for “{done.query}”.</p>}
-          <p className="text-[11px] leading-4 text-gray-500">Links open 21st.dev. Check each component’s licence before using its code.</p>
+          <p className="text-xs text-muted-foreground">Check each component’s licence before using its code.</p>
         </>
       )}
     </section>

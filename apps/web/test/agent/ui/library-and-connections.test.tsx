@@ -10,8 +10,9 @@ import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
 import { announcement, Part } from "@/agent-ui/ChatPanel";
 import { EstimateConfirm } from "@/agent-ui/EstimateConfirm";
 import { GenerationPlaceholder } from "@/agent-ui/GenerationPlaceholder";
-import { ItemAgentActions, itemIsRemixable } from "@/agent-ui/ItemAgentActions";
-import { LibraryAgentDock } from "@/agent-ui/LibraryAgentDock";
+import { ItemActions } from "@/library/ItemDetail";
+import { itemIsRemixable } from "@/agent-ui/ItemAgentActions";
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
@@ -52,7 +53,7 @@ afterEach(() => {
 function setupLibrary(items: StashItem[], ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const it of items) client.setQueryData(["item", it.id], it);
-  return render(<QueryClientProvider client={client}>{ui}<LibraryAgentDock /></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}>{ui}<GlobalAgentDock /></QueryClientProvider>);
 }
 const chatRoutes = () => ({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": () => ndjson(fixture("chat-run.ndjson")) });
 
@@ -60,7 +61,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
   it("Ask pins item or selection context, Remix checks eligibility, runs estimate->generate->link, and resumes after reload", async () => {
     expect([IMAGE, VIDEO, BARE_VIDEO, FONT].map(itemIsRemixable)).toEqual([true, true, false, false]);
     const f1 = mockFetch(chatRoutes());
-    setupLibrary([IMAGE], <ItemAgentActions item={IMAGE} />);
+    setupLibrary([IMAGE], <ItemActions item={IMAGE} phone={false} file={null} />);
     expect(screen.queryByTestId("agent-dock")).toBeNull();
     // Capsule is hidden (inert) while item view is open; Ask opens the dock over it
     expect(!!screen.getByTestId("agent-pill").closest("[inert]")).toBe(true);
@@ -77,9 +78,9 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
 
     // Library dock rest capsule visible on grid, hidden with item open, restored when closed
     mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }) });
-    const view = setupLibrary([IMAGE], <ItemAgentActions item={IMAGE} />);
+    const view = setupLibrary([IMAGE], <ItemActions item={IMAGE} phone={false} file={null} />);
     expect(!!screen.getByTestId("agent-pill").closest("[inert]")).toBe(true);
-    view.rerender(<QueryClientProvider client={new QueryClient()}><LibraryAgentDock /></QueryClientProvider>);
+    view.rerender(<QueryClientProvider client={new QueryClient()}><GlobalAgentDock /></QueryClientProvider>);
     expect(!!screen.getByTestId("agent-pill").closest("[inert]")).toBe(false);
     cleanup();
 
@@ -108,11 +109,14 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
       "POST /api/generate": () => json({ job: jobOf({ mode: "remix" }) }, 202),
       "GET /api/generate/*": () => json({ job: jobOf({ mode: "remix", status: polls++ ? "success" : "in_progress" }) }),
     });
-    setupLibrary([IMAGE], <ItemAgentActions item={IMAGE} />);
+    setupLibrary([IMAGE], <ItemActions item={IMAGE} phone={false} file={null} />);
+    fireEvent.click(screen.getByTestId("item-more"));
     fireEvent.click(screen.getByTestId("remix-button"));
     fireEvent.change(screen.getByTestId("remix-prompt-input"), { target: { value: "at dusk" } });
     fireEvent.click(screen.getByTestId("remix-continue"));
     const confirm = await screen.findByTestId("estimate-confirm");
+    expect(f3.find("POST", "/api/generate")).toHaveLength(0);
+    await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByTestId("estimate-cancel")));
     expect(within(confirm).getAllByTestId("estimate-media")).toHaveLength(1);
     expect(f3.find("POST", "/api/generate/estimate")[0]!.body).toMatchObject({ mode: "remix", prompt: "at dusk", sources: [{ itemId: IMAGE.id, part: null }] });
     fireEvent.click(within(confirm).getByTestId("estimate-run"));
@@ -150,7 +154,8 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
     const CONTROLS = "button,a[href],input,textarea,select,[role=switch]";
     const unnamed = (el: Element) => !(el.getAttribute("aria-label") || el.getAttribute("title") || (el.id && document.querySelector(`label[for="${el.id}"]`)?.textContent) || el.closest("label")?.textContent || el.textContent)?.trim();
     mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/generate/estimate": () => json({ estimate: estimateOf({ allowed: false, reason: "Cap reached." }) }) });
-    setupLibrary([IMAGE], <><button data-testid="elsewhere">elsewhere</button><ItemAgentActions item={IMAGE} /></>);
+    setupLibrary([IMAGE], <><button data-testid="elsewhere">elsewhere</button><ItemActions item={IMAGE} phone={false} file={null} /></>);
+    fireEvent.click(screen.getByTestId("item-more"));
     fireEvent.click(screen.getByTestId("remix-button"));
     expect(screen.getByTestId("remix-prompt").hasAttribute("data-hotkey-boundary")).toBe(true);
     fireEvent.change(screen.getByTestId("remix-prompt-input"), { target: { value: "x" } });
@@ -164,6 +169,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
     expect(controls.filter(unnamed)).toEqual([]);
     fireEvent.pointerDown(screen.getByTestId("elsewhere"));
     await waitFor(() => expect(screen.queryByTestId("estimate-confirm")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("item-more"));
     cleanup();
 
     // EstimateConfirm modal Escape + announcement
@@ -186,7 +192,7 @@ describe("library dock, item/selection actions, accessibility, and capabilities"
       mockFetch({});
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       qc.setQueryData(["item", IMAGE.id], IMAGE);
-      render(<QueryClientProvider client={qc}><AgentCapabilityProvider capabilities={caps}><ItemAgentActions item={IMAGE} /><SelectionAgentActions itemIds={[IMAGE.id]} /><LibraryAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
+      render(<QueryClientProvider client={qc}><AgentCapabilityProvider capabilities={caps}><ItemActions item={IMAGE} phone={false} file={null} /><SelectionAgentActions itemIds={[IMAGE.id]} /><GlobalAgentDock /></AgentCapabilityProvider></QueryClientProvider>);
       expect([!!screen.queryByTestId("item-ask"), !!screen.queryByTestId("selection-ask"), screen.queryAllByTestId("remix-button").length]).toEqual([caps.agent, caps.agent, caps.generation ? 2 : 0]);
       cleanup();
     }
@@ -214,7 +220,7 @@ describe("RemixPopover draft/race safety and GenerationPlaceholder", () => {
     const client = new QueryClient();
     const inv = vi.spyOn(client, "invalidateQueries");
     render(<QueryClientProvider client={client}>{ids.map((id) => <div key={id} data-testid={`card-${id}`}><RemixPopover sources={[{ itemId: id, part: null }]} placement="down" /></div>)}</QueryClientProvider>);
-    return () => inv.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(["items"]));
+    return () => inv.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(["inbox"]));
   };
   const openEst = async (id: string, text: string) => {
     const card = within(screen.getByTestId(`card-${id}`));
@@ -362,3 +368,5 @@ describe("AgentConnections token persistence and serialized polling", () => {
     expect(open).toBe(0);
   });
 });
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));

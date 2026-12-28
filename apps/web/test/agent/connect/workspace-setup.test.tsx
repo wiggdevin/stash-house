@@ -57,15 +57,20 @@ const grid = (source = false, workspace: string | null = null) => renderWithQuer
   Infinity,
 );
 const select = () => { fireEvent.keyDown(document, { key: "m" }); fireEvent.click(screen.getByTestId("grid-tile-link")); };
-function fill() { button("Setup").focus(); click("Setup"); type("Board name", names.boardTitle); type("Canvas name", names.canvasTitle); type("Agent name", names.agentName); type("Destination", names.client); }
+function openMenu() {
+  const bar = screen.queryByTestId("selection-bar");
+  const more = bar && within(bar).queryByRole("button", { name: "More" });
+  if (more) fireEvent.click(more);
+}
+function fill() { openMenu(); button("Setup").focus(); click("Setup"); type("Board name", names.boardTitle); type("Canvas name", names.canvasTitle); type("Agent name", names.agentName); type("Destination", names.client); }
 async function preview() { fill(); click("Preview"); return screen.findByRole("button", { name: "Approve once" }); }
 
 it("gates Setup, validates picks/size, previews whole items with focus trap, and invalidates on edits/selection change", async () => {
   const { requests } = transport();
-  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "0"); let v = grid(); select(); expect(screen.queryByText("Setup")).toBeNull(); v.unmount();
-  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "1"); v = grid(false, "team"); select(); expect(screen.queryByText("Setup")).toBeNull(); v.unmount();
+  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "0"); let v = grid(); select(); openMenu(); expect(screen.queryByText("Setup")).toBeNull(); v.unmount();
+  vi.stubEnv("NEXT_PUBLIC_STASH_ENABLE_BYOA", "1"); v = grid(false, "team"); select(); openMenu(); expect(screen.queryByText("Setup")).toBeNull(); v.unmount();
   v = grid(); fireEvent.keyDown(document, { key: "m" }); expect(screen.queryByText("Setup")).toBeNull();
-  act(() => selection.set({ active: true, ids: ["gone"] })); expect(button("Setup")).toHaveProperty("disabled", true); expect(requests).toEqual([]); v.unmount();
+  act(() => selection.set({ active: true, ids: ["gone"] })); openMenu(); expect(button("Setup")).toHaveProperty("disabled", true); expect(requests).toEqual([]); v.unmount();
 
   const pick = { itemId: "spring", part: null }, ctrl = render(<SetupControl picks={[pick, pick]} />);
   fill(); expect(screen.getByRole("alert").textContent).toMatch(/once/); click("Preview");
@@ -79,7 +84,7 @@ it("gates Setup, validates picks/size, previews whole items with focus trap, and
   expect(requests).toEqual([{ action: "setupPreview", plan: { ...names, picks: [{ itemId: "spring", part: null }] } }]); expect(dialog().getByText("Whole item")).toBeTruthy();
   const cancel = dialog().getByRole("button", { name: "Cancel" }); cancel.focus(); fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(button("Approve once")); fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  expect(document.activeElement).toBe(button("Setup")); expect(requests.at(-1)).toEqual({ action: "setupCancel", requestId: id(1) }); expect(selection.get().ids).toEqual(["spring"]);
+  expect(document.activeElement).toBe(button("More")); expect(requests.at(-1)).toEqual({ action: "setupCancel", requestId: id(1) }); expect(selection.get().ids).toEqual(["spring"]);
 
   await preview(); click("Edit"); expect(requests.at(-1)).toEqual({ action: "setupCancel", requestId: id(2) });
   type("Board name", " "); expect(button("Preview")).toHaveProperty("disabled", true);
@@ -92,7 +97,7 @@ it("gates Setup, validates picks/size, previews whole items with focus trap, and
 it("preserves exact whole/part saves for Codex and Claude Code, copies once without leaking, and shows completed/stale rows in Connect", async () => {
   vi.stubGlobal("innerWidth", 390);
   const { requests, complete } = transport(), writeText = mockClipboard(), v1 = grid(true);
-  click("Select"); await screen.findByText("Select all 3"); fireEvent.keyDown(screen.getByTestId("grid-tile-link"), { key: " " });
+  click("Select"); await screen.findByRole("button", { name: "Select all 3" }); fireEvent.keyDown(screen.getByTestId("grid-tile-link"), { key: " " });
   fireEvent.click(dialog().getByLabelText("Whole item")); fireEvent.click(dialog().getByLabelText("assets[2]")); click("Apply selection");
   const approve = await preview();
   expect(requests).toEqual([{ action: "setupPreview", plan: { ...names, picks: [{ itemId: "spring", part: null, sourceSaveId: "s_0" }, { itemId: "spring", part: "assets[2]", sourceSaveId: "s_2" }] } }]);
@@ -115,7 +120,7 @@ it("preserves exact whole/part saves for Codex and Claude Code, copies once with
   expect(screen.getByText(/1 added · 1 existing/)).toBeTruthy(); expect(screen.queryByText("Copy invitation")).toBeNull(); conn.unmount();
 
   vi.stubGlobal("innerWidth", 1440); const t2 = transport();
-  grid(true); click("Select"); await screen.findByText("Select all 3"); fireEvent.keyDown(screen.getByTestId("grid-tile-link"), { key: " " });
+  grid(true); click("Select"); await screen.findByRole("button", { name: "Select all 3" }); fireEvent.keyDown(screen.getByTestId("grid-tile-link"), { key: " " });
   fireEvent.click(dialog().getByLabelText("palette")); click("Apply selection");
   fill(); type("Destination", "claude-code"); click("Preview"); await screen.findByText("palette"); expect(dialog().queryByText("Whole item")).toBeNull();
   expect(t2.requests).toEqual([{ action: "setupPreview", plan: { ...names, client: "claude-code", picks: [{ itemId: "spring", part: "palette", sourceSaveId: "s_1" }] } }]);

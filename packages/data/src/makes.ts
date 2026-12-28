@@ -1,7 +1,8 @@
 import {
-  MakeSchema, SAVED_KIND, StashItemSchema, canvasRepresentation, makeRights,
+  ClipTimelineSchema, MakeSchema, SAVED_KIND, StashItemSchema, canvasRepresentation, makeRights,
   type CreateMakeInput, type ItemKind, type Make, type MadeFrom, type MakeOutput, type Rights, type SizedMedia, type StashItem,
 } from "@stash/schema";
+import { isDraft, keepItem } from "./drafts";
 import type { Store } from "./store";
 import { USER_SOURCE, newUserItemId } from "./user-items";
 import { nowIso, uid } from "./util";
@@ -12,6 +13,15 @@ export class MakeRevConflict extends Error { constructor(readonly current: numbe
 function toMake(r: Row): Make {
   const extra = JSON.parse(r.json as string) as { outputs?: unknown; madeFrom?: unknown; spec?: unknown };
   return MakeSchema.parse({ id: r.id, canvasId: r.canvas_id, frameId: r.frame_id, makeType: r.make_type, title: r.title, status: r.status, itemId: r.item_id ?? null, rev: Number(r.rev), outputs: extra.outputs ?? [], madeFrom: extra.madeFrom ?? [], spec: extra.spec ?? null, createdAt: r.created_at, updatedAt: r.updated_at });
+}
+
+/**
+ * A clip's pictures are in its timeline and a site's in its sources: the canvas holds a clip's first picture at most, and
+ * none of a site's. So one that is not in the library yet (drafts.ts) is saved to it here, with the make that uses it.
+ */
+export function keepMakePictures(store: Store, make: Make): void {
+  const timeline = make.makeType === "clip" ? ClipTimelineSchema.safeParse(make.spec?.timeline).data : undefined;
+  for (const { itemId } of timeline?.segments ?? (make.makeType === "site" ? make.madeFrom : [])) if (isDraft(store, itemId)) keepItem(store, itemId);
 }
 
 export class MakeStore {
@@ -43,6 +53,7 @@ export class MakeStore {
       const next = MakeSchema.parse({ ...cur, ...patch, rev: cur.rev + (opts.bumpRev ? 1 : 0), updatedAt: nowIso() });
       this.store.prepare("UPDATE makes SET title=?, status=?, item_id=?, rev=?, json=?, updated_at=? WHERE workspace_id=:workspace AND id=?")
         .run(next.title, next.status, next.itemId, next.rev, JSON.stringify({ outputs: next.outputs, madeFrom: next.madeFrom, spec: next.spec }), next.updatedAt, id);
+      if (patch.spec || patch.madeFrom) keepMakePictures(this.store, next);
       return next;
     });
   }

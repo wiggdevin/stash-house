@@ -29,15 +29,16 @@ it("restyles an AVIF layout and scores real pictures", async () => {
   const submit = vi.spyOn(mockProvider, "submit");
   startRestyle(scope, set.id, { quoteId: set.quote!.id, total: set.quote!.total });
   await settleRestyles();
-  expect((submit.mock.calls[0]![0] as unknown as { sourceFiles: string[] }).sourceFiles[0]).toMatch(/source\.png$/);
+  expect((submit.mock.calls[0]![0] as unknown as { sourceFiles: string[] }).sourceFiles[0]).toMatch(/\.avif\.png$/);
   expect(getRestyle(scope, set.id).rows[0]).toMatchObject({ state: "done", scores: { colour: { score: 1, pass: true }, matches: false } });
 });
 
-it("without ffmpeg refuses the AVIF alone, and leaves colours unchecked on the rest", async () => {
+it("without ffmpeg still makes every layout, and leaves their colours unchecked", async () => {
   tool.missing = true;
   const set = await createRestyle(scope, { style: { itemId: png("Style two", [20, 40, 200]) }, layouts: [{ itemId: avif }, { itemId: png("Plain", [9, 9, 9]) }] });
-  expect(set.quote).toMatchObject({ total: 1, items: [{ credits: null, refused: expect.stringContaining("ffmpeg, which is not installed") }, { credits: 1 }] });
-  startRestyle(scope, set.id, { quoteId: set.quote!.id, total: 1 });
+  expect(set.quote).toMatchObject({ total: 2, items: [{ credits: 1, refused: null }, { credits: 1, refused: null }] });
+  startRestyle(scope, set.id, { quoteId: set.quote!.id, total: 2 });
   await settleRestyles();
-  expect(getRestyle(scope, set.id).rows).toMatchObject([{ state: "failed" }, { state: "done", scores: { colour: null, matches: false, note: expect.stringContaining("ffmpeg is not installed") } }]);
+  const unchecked = { state: "done", scores: { colour: null, matches: false, note: expect.stringContaining("ffmpeg is not installed") } };
+  expect(getRestyle(scope, set.id).rows).toMatchObject([unchecked, unchecked]);
 });

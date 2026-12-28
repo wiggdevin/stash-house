@@ -5,10 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Part, repeatedPlacements } from "@/agent-ui/ChatPanel";
+import { draftState } from "@/agent-ui/drafts";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { turnsFromMessages, type TurnPart } from "@/agent-ui/thread";
 import { ResultCard } from "@/agent-ui/thread/ResultCard";
-import { columnsFor, ResultCards } from "@/agent-ui/thread/ResultCards";
+import { ResultCards } from "@/agent-ui/thread/ResultCards";
 import { ResultCardActionsContext, ToolResultCards } from "@/agent-ui/thread/actions";
 import { markSaved, refreshSaved, resetSaved, savedTo, useSaved } from "@/agent-ui/thread/saved";
 import { CONV, controlledBody, json, mockFetch, ndjson } from "./helpers";
@@ -61,13 +62,15 @@ describe("result cards in the canvas dock and replay", () => {
     const origins: unknown[] = [];
     doc.on("afterTransaction", (t) => origins.push(t.origin));
     const highlightNodeIds = vi.fn();
-    const body = await startRun({ [`GET /api/items/${img.id}`]: () => json({ item: img }) }, { doc, highlightNodeIds, nodes: [node("n_b", { itemId: "item-b" }), node("n_other")] });
+    // The run found a made picture that is not in the library yet: the page learns that only when it is placed.
+    const unsaved = { ...img, provenance: { ...img.provenance, generation: { jobId: "g_1", mode: "generate", provider: "mock", model: "m", prompt: "p", sourceItemIds: [], canvasId: null, draft: true } } };
+    const body = await startRun({ [`GET /api/items/${img.id}`]: () => json({ item: unsaved }), [`POST /api/items/${img.id}/keep`]: () => json({ item: img }) }, { doc, highlightNodeIds, nodes: [node("n_b", { itemId: "item-b" }), node("n_other")] });
 
     const grid = await screen.findByTestId("agent-result-cards");
     expect(grid.parentElement?.parentElement?.querySelector('[data-testid="agent-tool-line"]')?.getAttribute("data-tool")).toBe("search_library");
     const cards = within(grid).getAllByTestId("agent-result-card");
     expect(cards.map((c) => c.dataset.itemId)).toEqual([img.id, "item-b"]);
-    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual(["/media/library/p/a.jpg?w=320", "/media/library/p/a.jpg"]);
+    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual(["/media/library/p/a.jpg?w=640", "/media/library/p/a.jpg"]);
     expect(cards[1]!.querySelector("img")).toBeNull();
 
     fireEvent.pointerEnter(cards[1]!);
@@ -82,6 +85,7 @@ describe("result cards in the canvas dock and replay", () => {
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-place"));
     await waitFor(() => expect(listItemNodes(doc).map((n) => n.itemId)).toEqual([img.id]));
     expect(origins.filter(Boolean)).toEqual(["local-user"]);
+    await waitFor(() => expect(draftState(img.id)).toBe("kept"));
     await waitFor(() => expect(highlightNodeIds).toHaveBeenLastCalledWith([listItemNodes(doc)[0]!.id]));
     fireEvent.pointerLeave(cards[0]!);
     highlightNodeIds.mockClear();
@@ -138,16 +142,14 @@ describe("result cards layout, touch grid, narrow wrap, and ItemGrid placeholder
   const coarse = () => vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)", media: q, addEventListener() {}, removeEventListener() {} }));
   const width = (w: number) => vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(w);
 
-  it("columnsFor, 2-col touch vs 3-col fine grid, arrow nav, coarse actions, wrap, and ItemGrid placeholder", async () => {
-    expect([columnsFor(336, true), columnsFor(379, true), columnsFor(380, true), columnsFor(336, false), columnsFor(0, true)]).toEqual([2, 2, 3, 3, 3]);
+  it("uses two columns for both pointer types, including keyboard movement and loading", async () => {
     width(336);
     const { rerender } = render(<ResultCards items={[item(1), item(2), item(3), item(4)]} reduced onOpen={() => {}} onPlace={() => {}} />);
-    expect(screen.getAllByRole("row")[0]!.className).toMatch(/\bgrid-cols-3\b/);
-    for (const c of screen.getAllByTestId("agent-result-card")) expect(c.className).toMatch(/\baspect-square\b.*\bw-full\b|\bw-full\b.*\baspect-square\b/);
-    expect(screen.getAllByTestId("agent-result-open")[0]!.parentElement!.className).toContain("pointer-coarse:static");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    const fineCards = screen.getAllByTestId("agent-result-card");
+    fireEvent.keyDown(fineCards[0]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(fineCards[2]);
     expect(screen.getAllByTestId("agent-result-open")[0]!.parentElement!.className).toContain("pointer-coarse:opacity-100");
-    expect(screen.getAllByTestId("agent-result-thumb")[0]!.className).toContain("pointer-coarse:aspect-square");
-    expect(screen.getAllByTestId("agent-result-card")[0]!.className).toContain("pointer-coarse:aspect-auto");
     cleanup();
 
     coarse();
@@ -163,7 +165,7 @@ describe("result cards layout, touch grid, narrow wrap, and ItemGrid placeholder
     render(<ResultCard item={{ itemId: "item-a", title: "Blue hour", cover: null }} onPlace={() => {}} onOpen={() => {}} onSave={() => {}} />);
     expect(screen.getByTestId("agent-result-place").parentElement!.className.split(" ")).toEqual(expect.arrayContaining(["flex", "flex-wrap"]));
     for (const id of ["agent-result-place", "agent-result-open", "agent-result-save"])
-      expect(screen.getByTestId(id).className.split(" ")).toEqual(expect.arrayContaining(["h-7", "max-sm:h-11", "max-sm:min-w-11"]));
+      expect(screen.getByTestId(id).className.split(" ")).toEqual(expect.arrayContaining(["min-w-11", "max-sm:min-h-11"]));
     cleanup();
 
     const { ItemGridCards } = await import("@/genui/lib/chat/library");
@@ -201,6 +203,8 @@ describe("Save on result cards", () => {
     const { f } = setup(stored);
     const cards = screen.getAllByTestId("agent-result-card");
     await waitFor(() => expect(within(cards[0]!).getByTestId("agent-result-save").textContent).toBe("Saved"));
+    const done = within(cards[0]!).getByTestId("agent-result-save");
+    expect([done.dataset.saved, !!done.querySelector("svg"), done.classList.contains("bg-white")]).toEqual(["true", true, false]);
     expect(within(cards[1]!).getByTestId("agent-result-save").textContent).toBe("Save");
     expect(f.find("GET", "/api/saves")).toHaveLength(1);
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-save"));
@@ -285,7 +289,7 @@ describe("Save on result cards", () => {
     setup([], true);
     fireEvent.click(within(screen.getAllByTestId("agent-result-card")[0]!).getByTestId("agent-result-save"));
     await act(async () => fireEvent.click(await screen.findByTestId("agent-save-board")));
-    await waitFor(() => expect(within(screen.getByTestId("agent-save-picker")).getByRole("status").textContent).toMatch(/Could not save to Moods/));
+    await waitFor(() => expect(within(screen.getByTestId("agent-save-picker")).getByRole("alert").textContent).toMatch(/Could not save to Moods/));
     expect(within(screen.getAllByTestId("agent-result-card")[0]!).getByTestId("agent-result-save").textContent).toBe("Save");
   });
 });

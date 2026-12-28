@@ -108,7 +108,7 @@ async function runScriptedMcp(stdin, isSeat) {
 const name = basename(process.argv[1], ".mjs"), args = process.argv.slice(2);
 
 if (name.startsWith("codex")) {
-  if (args[0] === "debug" && args[1] === "models") out({ models: [{ slug: "gpt-6.3-astra", shell_type: "local", apply_patch_tool_type: "freeform", supports_search_tool: true }] });
+  if (args[0] === "debug" && args[1] === "models") out({ models: [{ slug: "gpt-6.3-astra", base_instructions: "Codex base text.", shell_type: "local", apply_patch_tool_type: "freeform", supports_search_tool: true }] });
   else if (args[0] === "debug" && args[1] === "prompt-input") {
     const tools = (name === "codex-shell" ? ["search_library", "get_item"] : ["search_library", "get_item", "view_items"]).map((n) => ({ name: n }));
     out([{ type: "additional_tools", tools: [{ type: "function", name: name === "codex-shell" ? "shell" : "list_mcp_resources" }, { type: "namespace", name: "mcp__stash", tools }] }]);
@@ -124,7 +124,8 @@ if (name.startsWith("codex")) {
       out({ type: "item.completed", item: { id: "i2", type: "agent_message", text: "LEAKED" } });
       out({ type: "turn.completed", usage: {} }); hang();
     } else {
-      appendFileSync("codex-runs.jsonl", JSON.stringify({ argv: args, stdin }) + "\n");
+      const file = args.find((a) => a.startsWith("model_instructions_file="))?.slice("model_instructions_file=".length), path = file && JSON.parse(file);
+      appendFileSync("codex-runs.jsonl", JSON.stringify({ argv: args, stdin, ...(path ? { rulesFile: path, rulesMode: statSync(path).mode % 512, rules: readFileSync(path, "utf8") } : {}) }) + "\n");
       const call = { id: "item_1", type: "mcp_tool_call", server: "stash", tool: "search_library", arguments: { q: "blue" } };
       out({ type: "turn.started" });
       out({ type: "item.started", item: { ...call, status: "in_progress" } });
@@ -153,6 +154,7 @@ if (name.startsWith("codex")) {
 } else {
   const stdin = await readStdin();
   if (name !== "telemetry" && name !== "two-errors") record(stdin);
+  if (name === "old-cli" && args.includes("--system-prompt-snapshot")) { process.stderr.write("error: unknown option '--system-prompt-snapshot'\n"); process.exit(1); }
   switch (name) {
     case "adsheet": panelTurn('root = AdContactSheet("Quiet light", ["overlay", "split", "poster"])'); break;
     case "grid": panelTurn('root = ItemGrid(["a"])'); break;

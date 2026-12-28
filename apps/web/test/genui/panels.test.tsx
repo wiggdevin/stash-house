@@ -2,7 +2,8 @@ import { createCanvasDoc, createFrame, frameChildren, getLivePanel, LOCAL, pinLi
 import { ChatEventSchema, mediaUrl, type ChatEvent, type ChatRequest } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { registerPinHost } from "@/genui/canvas/pin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { panelKind, PanelStream, panelRules } from "@/agent-server/genui";
 import { applyEvent, newAssistantTurn, turnsFromMessages } from "@/agent-ui/thread";
@@ -92,9 +93,9 @@ describe("chat library, gate & routing", () => {
     expect(button.disabled).toBe(true);
     ui.rerender(show(PALETTE, false));
     expect((await screen.findByTestId("genui-made-by")).textContent).toBe("Made by the agent · Reef");
-    expect(screen.getByTestId("genui-made-by").className).toContain("text-[11px]");
-    expect(screen.getAllByTestId("genui-swatch").every((s) => /shadow-\[inset_0_0_0_1px/.test(s.className))).toBe(true);
-    expect(button.className).toContain("bg-[#fdfdfd]");
+    expect(screen.getByTestId("genui-made-by").className).toContain("text-xs");
+    expect(screen.getAllByTestId("genui-swatch").every((s) => s.classList.contains("inner-rim"))).toBe(true);
+    expect([...button.classList]).toEqual(expect.arrayContaining(["bg-white", "text-black"]));
     expect(screen.getByTestId("genui-pin-to-canvas").closest("[data-testid=agent-generated-block]")).toBeTruthy();
 
     const origins: unknown[] = [];
@@ -109,6 +110,20 @@ describe("chat library, gate & routing", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Apply to selected frame" }));
     expect(frameChildren(doc, frameId).filter((c) => c.type === "swatch")).toHaveLength(2);
     ui2.unmount(); doc.destroy();
+  });
+
+  it("says why a panel cannot be pinned without a canvas", async () => {
+    render(<GeneratedBlock {...panel} source={PALETTE} />);
+    const pin = screen.getByTestId("genui-pin-to-canvas");
+    expect(pin.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(pin);
+    expect(await screen.findByText("Open a canvas to pin this panel.")).toBeTruthy();
+    act(() => pin.focus());
+    let close = () => {};
+    act(() => { close = registerPinHost({ doc: createCanvasDoc(), frameId: () => null, viewCentre: () => ({ x: 0, y: 0 }), select: () => {}, nodeEl: () => null, reveal: () => {} }); });
+    expect(screen.queryByText("Open a canvas to pin this panel.")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("genui-pin-to-canvas"));
+    act(close);
   });
 
   it("CampaignBriefForm submits once, and GeneratedBlock routes ad/direction/campaign/tray & pinned labels", async () => {
@@ -183,7 +198,7 @@ describe("ItemGrid", () => {
     render(<QueryClientProvider client={new QueryClient()}><ResultCardActionsContext.Provider value={{ place, hover }}><ChatRenderer program={`root = ItemGrid(${JSON.stringify([img.id, other.id, "missing_1"])})`} live={false} /></ResultCardActionsContext.Provider></QueryClientProvider>);
     const cards = within(await screen.findByRole("grid", { name: "Items from the agent" })).getAllByTestId("agent-result-card");
     expect(cards.map((c) => c.dataset.itemId)).toEqual([img.id, other.id]);
-    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual([`${mediaUrl(img.cover.media)}?w=320`, mediaUrl(img.cover.media)]);
+    expect([cards[0]!.querySelector("img")?.getAttribute("src"), cards[0]!.querySelector("img")?.dataset.original]).toEqual([`${mediaUrl(img.cover.media)}?w=640`, mediaUrl(img.cover.media)]);
     fireEvent.pointerEnter(cards[0]!); expect(hover).toHaveBeenCalledWith(expect.objectContaining({ itemId: img.id }));
     fireEvent.click(within(cards[0]!).getByTestId("agent-result-open")); expect(router.push).toHaveBeenCalledWith(`/i/${encodeURIComponent(img.id)}`, { scroll: false });
     fireEvent.click(within(cards[1]!).getByTestId("agent-result-place")); expect(place).toHaveBeenCalledWith(expect.objectContaining({ itemId: other.id }));

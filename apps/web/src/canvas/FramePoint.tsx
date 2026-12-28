@@ -2,6 +2,7 @@ import { Crosshair } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { FrameNode } from "@stash/schema";
 import type { Doc } from "yjs";
+import { Badge } from "@/ui";
 import { usePlayerView } from "@/maker/motion/player";
 import { boxAt, canPoint, markLabel, pointAt, pointProblem, type MarkBox, type PointMark } from "./point-mark";
 import { on } from "./utils";
@@ -88,15 +89,15 @@ export function FramePoint({ frame, mark, viewport, host, generation, cancelDrag
   return (
     <>
       {!mark && (
-        <div data-testid="canvas-point-surface" className="absolute z-10 cursor-crosshair outline-dashed outline-[rgb(var(--brand))]" style={{ left, top, width: frame.width, height: frame.height, outlineWidth: 2 / viewport.zoom }}
+        <div data-testid="canvas-point-surface" className="absolute z-10 cursor-crosshair outline-dashed outline-brand" style={{ left, top, width: frame.width, height: frame.height, outlineWidth: 2 / viewport.zoom }}
           onPointerDown={(e) => { if (e.button === 0 && !press.current && host.current) { e.stopPropagation(); e.preventDefault(); e.currentTarget.setPointerCapture?.(e.pointerId); press.current = { down: e, start: local(e), generation: generation.current }; cancelDrag.current = cancel; } }}
           onPointerMove={(e) => track(e, false)} onPointerUp={(e) => track(e, true)} onPointerCancel={cancel} onLostPointerCapture={cancel} />
       )}
       {shown && (
-        <div data-testid="canvas-point" className="pointer-events-none absolute z-10 origin-top-left text-white" style={{ left: left + shown.x, top: top + shown.y, transform: `scale(${1 / viewport.zoom})` }}>
-          {box ? <div className="absolute border-2 border-white drop-shadow-[0_0_2px_black]" style={{ width: box.w * viewport.zoom, height: box.h * viewport.zoom }} />
+        <div data-testid="canvas-point" className="pointer-events-none absolute z-10 origin-top-left text-paper" style={{ left: left + shown.x, top: top + shown.y, transform: `scale(${1 / viewport.zoom})` }}>
+          {box ? <div className="absolute border-2 border-paper drop-shadow-[0_0_2px_black]" style={{ width: box.w * viewport.zoom, height: box.h * viewport.zoom }} />
             : <Crosshair aria-hidden className="absolute -left-3 -top-3 size-6 drop-shadow-[0_0_2px_black]" />}
-          <span className={`absolute ${box ? "bottom-1 left-0" : "left-3 top-3"} rounded-md bg-gray-950 px-2 py-1 text-xs whitespace-nowrap tabular-nums`}>{markLabel(shown)}</span>
+          <Badge className={`absolute ${box ? "bottom-1 left-0" : "left-3 top-3"} whitespace-nowrap tabular-nums`}>{markLabel(shown)}</Badge>
         </div>
       )}
     </>

@@ -6,6 +6,7 @@ import { SAVED_ITEMS_MAX, MADE_BOARD_ID, StashItemSchema, StoreScopeSchema, type
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
+import { DRAFT_SQL } from "./drafts";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
@@ -16,11 +17,12 @@ import { applyItemInsightsSchema, hasItemInsightsSchema, itemInsightsState, mark
 import { assertNotSmart, freshBoardCreatedAt } from "./smart-boards";
 import { ASSISTANT_SCHEMA } from "./assistant";
 import { ensureAgentFirstTables } from "./agent-first-schema";
+import { ensureMotionTables } from "./motion-schema";
 import { applyAssistantLedgerSchema, hasAssistantLedgerSchema } from "./assistant-ledger";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
 const ASSISTANT_LEDGER_READY = new WeakSet<DatabaseSync>();
-const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
+const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), MOTION_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 /**
  * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
  * transaction, become ready for good when it commits, and are forgotten when the savepoint that made them rolls back.
@@ -313,6 +315,9 @@ export class Store {
   }
   // ---- end assistant ledger ----
   ensureAgentFirstTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }); }
+  ensureMotionTables(): void { runStatement(this.#db, () => { if (!isReady(this.#db, MOTION_READY)) { this.assertActive(); ensureMotionTables(this.#db); markReady(this.#db, MOTION_READY); } }); }
+  /** Whether a lazily made table exists, for a reader that must not make it. */
+  hasTable(name: string): boolean { return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name); }
   /** Read-only access for derived insight projections (item_insights, item_field_marks): this scope must be active. */
   withInsights<T>(fn: (db: DatabaseSync) => T): T { this.assertActive(); return fn(this.#db); }
   /**
@@ -376,6 +381,11 @@ export class Store {
       this.prepare("INSERT INTO inspiration_collections VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
     });
   }
+  /** Deletes this person's oldest collections beyond the newest `keep`; `justMade` always stays, whatever its time. */
+  pruneInspiration(keep: number, justMade: string): void {
+    this.prepare(`DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id IN
+      (SELECT id FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id<>? ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET ?)`).run(justMade, Math.max(0, keep - 1));
+  }
   deleteInspiration(id: string): boolean {
     return Number(this.prepare("DELETE FROM inspiration_collections WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
   }
@@ -422,10 +432,20 @@ export class Store {
     runStatement(this.#db, () => { this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA); this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now); });
   }
   listCanvases() { this.requireCanvasPhase(); return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all(); }
-  listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
+  private canvasSummaryRows(where: string, order: string): Row[] {
     this.requireCanvasPhase();
-    return (this.prepare("SELECT c.id,c.title,c.created_at,(SELECT COUNT(*) FROM makes m WHERE m.workspace_id=c.workspace_id AND m.canvas_id=c.id) AS makes FROM canvases c WHERE c.workspace_id=:workspace AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.id").all() as Row[])
+    return this.prepare(`SELECT c.id,c.title,c.created_at,c.deleted_at,(SELECT COUNT(*) FROM makes m WHERE m.workspace_id=c.workspace_id AND m.canvas_id=c.id) AS makes FROM canvases c WHERE c.workspace_id=:workspace AND ${where} ORDER BY ${order}`).all() as Row[];
+  }
+  listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
+    return this.canvasSummaryRows("c.deleted_at IS NULL", "c.created_at DESC,c.id")
       .map((r) => ({ id: String(r.id), title: String(r.title), createdAt: String(r.created_at), makes: Number(r.makes) }));
+  }
+  /** Every soft-deleted canvas of this workspace, last deleted first. Owner only like deleteCanvas: only who may delete may see or restore them. */
+  listDeletedCanvases(): { id: string; title: string; createdAt: string; makes: number; deletedAt: string }[] {
+    this.requireCanvasPhase();
+    if (strictWorkspace()) this.assertOwner();
+    return this.canvasSummaryRows("c.deleted_at IS NOT NULL", "c.deleted_at DESC,c.id")
+      .map((r) => ({ id: String(r.id), title: String(r.title), createdAt: String(r.created_at), makes: Number(r.makes), deletedAt: String(r.deleted_at) }));
   }
   deleteCanvas(id: string): boolean {
     this.requireCanvasPhase();
@@ -445,6 +465,17 @@ export class Store {
     return this.transaction(() => {
       if (!(Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0)) return false;
       this.prepare("INSERT INTO canvas_restores (workspace_id, canvas_id, n) VALUES (:workspace, ?, 1) ON CONFLICT(workspace_id, canvas_id) DO UPDATE SET n = n + 1").run(id);
+      return true;
+    });
+  }
+  /**
+   * A person's own restore: restoreCanvas, and it closes the trash entries that agent deletions left for the canvas.
+   * With one still open, undoing that run later would bring the canvas back after the person deleted it again.
+   */
+  restoreCanvasByPerson(id: string): boolean {
+    return this.transaction(() => {
+      if (!this.restoreCanvas(id)) return false;
+      this.prepare("UPDATE trash_entries SET restored_at=? WHERE workspace_id=:workspace AND entity_type='canvas' AND entity_id=? AND restored_at IS NULL").run(nowIso(), id);
       return true;
     });
   }
@@ -603,6 +634,8 @@ export class Store {
     return [...out].map(([itemId, boardIds]) => ({ itemId, boardIds }));
   }
   listSaves(boardId: string): Save[] { return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map(this.toSave); }
+  /** The saves on a board that the person in scope made. Other members' saves are left out. */
+  listOwnSaves(boardId: string): Save[] { return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND created_by = :actor AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map(this.toSave); }
   getSave(id: string): Save | null { const r = this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toSave(r) : null; }
   putItem(item: StashItem): StashItem {
     const parsed = StashItemSchema.parse(item);
@@ -611,6 +644,8 @@ export class Store {
       const prev = this.getItem(parsed.id), held = new Set(prev ? itemRefs(prev) : []), now = nowIso();
       for (const ref of new Set(itemRefs(parsed))) if (ref && !held.has(ref)) this.assertItemReference(ref);
       for (const boardId of parsed.boards) this.assertBoardReference(boardId);
+      // An edit made from an earlier read does not take a picture saved since then out of the library again (drafts.ts).
+      if (prev && !prev.provenance.generation?.draft) delete parsed.provenance.generation?.draft;
       this.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT(workspace_id, id) DO UPDATE SET kind=excluded.kind, json=excluded.json, updated_at=excluded.updated_at")
         .run(parsed.id, parsed.kind, JSON.stringify(parsed), parsed.createdAt ?? now, now);
     });
@@ -634,7 +669,8 @@ export class Store {
       return { removedSaves };
     });
   }
-  listItems(): StashItem[] { return (this.prepare("SELECT json FROM items WHERE workspace_id = :workspace ORDER BY created_at DESC").all() as { json: string }[]).map((r) => StashItemSchema.parse(JSON.parse(r.json))); }
+  /** The library's own items, newest first, without drafts (drafts.ts). */
+  listItems(): StashItem[] { return (this.prepare(`SELECT json FROM items i WHERE workspace_id = :workspace AND ${DRAFT_SQL} IS NOT TRUE ORDER BY created_at DESC`).all() as { json: string }[]).map((r) => StashItemSchema.parse(JSON.parse(r.json))); }
   addMembership(m: Omit<Membership, "order">): Membership {
     return this.transaction(() => {
       this.assertItemReference(m.kitId); this.assertItemReference(m.itemId);

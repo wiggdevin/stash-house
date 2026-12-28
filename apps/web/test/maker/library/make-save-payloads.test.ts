@@ -62,7 +62,7 @@ describe("save-back payloads, page-view guards, and helpers", () => {
     const before = ms().update(m2.id, { spec }, { bumpRev: true });
     layoutKit(doc, m2.frameId, updated);
     const bad = await save(m2.id);
-    expect([bad.status, await bad.json(), ms().get(m2.id)]).toEqual([409, { error: "Use Save to make before saving this kit to Made." }, before]);
+    expect([bad.status, await bad.json(), ms().get(m2.id)]).toEqual([409, { error: "Use Save kit before saving this kit to Made." }, before]);
     ms().update(m2.id, { spec: updated }, { bumpRev: true });
     const ok = await save(m2.id), { make: linked, item: i2 } = await ok.json();
     expect([ok.status, i2.colors.includes("#ff0055")]).toEqual([201, true]);

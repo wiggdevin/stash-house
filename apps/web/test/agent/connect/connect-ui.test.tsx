@@ -29,12 +29,12 @@ const PIC_LABEL = "Let this observer request pictures of selected frames", MOT_L
 const LIVE_LABEL = "Let this agent see what I select", TASK_LABEL = "What should the agent help solve? (optional)";
 const pics = () => screen.getByRole<HTMLInputElement>("checkbox", { name: PIC_LABEL });
 const mot = () => screen.getByRole<HTMLInputElement>("checkbox", { name: MOT_LABEL });
-const enableMotion = () => { click(/Observer · read only/); fireEvent.click(pics()); fireEvent.click(mot()); expect(mot().checked).toBe(true); };
+const enableMotion = () => { click("Observer"); fireEvent.click(pics()); fireEvent.click(mot()); expect(mot().checked).toBe(true); };
 const watcher = { id: "o".repeat(32), name: "Watcher", kind: "observer", scope: { type: "canvas", canvasId: "canvas-1" }, expires: Date.now() + 1e6, lastSeen: null, goal: null };
 
 describe("observer, live-optin & companion UI", () => {
   it("discloses observer opt-ins, shows granted instructions, resets on toggle/canvas/kind, and keeps on error", async () => {
-    await mount(); click(/Observer · read only/);
+    await mount(); click("Observer");
     expect(screen.queryByLabelText("Library only (read-only)")).toBeNull(); expect(screen.queryByLabelText(LIVE_LABEL)).toBeNull();
     expect(screen.getByText(/cannot edit the canvas/)).toBeTruthy(); expect([pics().checked, mot().checked, mot().disabled]).toEqual([false, false, true]);
     const muted = () => mot().labels![0]!.classList.contains("text-muted-foreground"); expect(muted()).toBe(true);
@@ -57,7 +57,7 @@ describe("observer, live-optin & companion UI", () => {
       { opt: "partial", conn: { ...watcher, pixels: true, images: { count: 0, lastAt: null } }, wantBody: { action: "create", name: "My agent", kind: "observer", scope: watcher.scope, pixels: true, motion: true }, show: /get_live_canvas and view_live_selection/, hide: [/view_live_motion/] },
     ] as const) {
       cleanup(); reply = { token: "t".repeat(43), connection: c.conn }; await mount();
-      if (c.opt === "bare") click(/Observer · read only/); else if (c.opt === "pic") { click(/Observer · read only/); fireEvent.click(pics()); } else enableMotion();
+      if (c.opt === "bare") click("Observer"); else if (c.opt === "pic") { click("Observer"); fireEvent.click(pics()); } else enableMotion();
       expect(await create()).toStrictEqual(c.wantBody); await screen.findByLabelText("Connection token");
       expect([pics().checked, mot().checked, mot().disabled]).toEqual([false, false, true]);
       expect(screen.getByText(c.show)).toBeTruthy(); for (const h of c.hide) expect(screen.queryByText(h)).toBeNull();
@@ -69,7 +69,7 @@ describe("observer, live-optin & companion UI", () => {
     expect(await create()).toStrictEqual({ action: "create", name: "My agent", kind: "observer", scope: watcher.scope, pixels: true });
     enableMotion(); type("Canvas ID", "canvas-2"); expect(pics().checked).toBe(false); type("Canvas ID", "canvas-1"); expect(mot().checked).toBe(false);
     expect(await create()).not.toMatchObject({ pixels: true });
-    enableMotion(); click(/Existing agent/); click(/Observer · read only/); expect([pics().checked, mot().checked, mot().disabled]).toEqual([false, false, true]);
+    enableMotion(); click(/Existing agent/); click("Observer"); expect([pics().checked, mot().checked, mot().disabled]).toEqual([false, false, true]);
     for (const [label, kind] of [["Existing agent", "mcp"], ["In-app chat", "companion"]] as const) {
       enableMotion(); click(new RegExp(label)); expect(screen.queryByLabelText(PIC_LABEL)).toBeNull(); expect(screen.queryByLabelText(MOT_LABEL)).toBeNull();
       const body = await create(); expect(body.kind).toBe(kind); expect(body).not.toHaveProperty("pixels"); expect(body).not.toHaveProperty("motion");

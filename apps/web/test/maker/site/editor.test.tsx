@@ -35,6 +35,7 @@ function mockFetch(handler: (c: Call) => { status?: number; body: unknown; text?
 }
 const posts = (calls: Call[], suffix: string) => calls.filter((c) => c.method === "POST" && c.url.endsWith(suffix));
 const wrap = (ui: ReactNode, qc = makeQc()) => render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+const openMenu = async () => { fireEvent.click(await screen.findByTestId("site-more")); return screen.getByTestId("site-more-menu"); };
 const stubDom = () => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 const pickMsg = (stashId: string, tag: string, text: string) => ({ type: "stash-site-select", stashId, rect: { x: 0, y: 0, width: 1, height: 1 }, text, tag, editable: true, href: null, alt: null });
 
@@ -86,7 +87,7 @@ describe("SiteEditor", () => {
     mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: current }));
     wrap(<div style={{ width: 390 }}><SiteEditor makeId={MAKE} variant="panel" /></div>);
     const page = await screen.findByRole("button", { name: title });
-    expect(page.className).toContain("max-w-full");
+    expect(page.className).toContain("max-w-60");
     expect(page.querySelector(".truncate")?.textContent).toBe(title);
   });
 
@@ -146,13 +147,17 @@ describe("SiteEditor", () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]);
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "restore"), ...now.versions]), version: ver(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
-    const build = await screen.findByTestId("site-build");
+    await openMenu();
+    const build = screen.getByTestId("site-build");
     expect(editsSinceBuild(now)).toBe(1);
     fireEvent.click(build);
+    expect(screen.getByTestId("site-more-menu").contains(build)).toBe(true);
     expect(build.textContent).toContain("Replace 1 edit?");
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     fireEvent.keyDown(build, { key: "Escape" });
-    expect(build.textContent).toContain("Build again");
+    expect(screen.queryByTestId("site-more-menu")).toBeNull();
+    await openMenu();
+    expect(screen.getByTestId("site-build").textContent).toContain("Build again");
     expect(screen.getByTestId("site-replace").textContent).toContain("Replace from canvas");
     const outer = vi.fn();
     document.addEventListener("keydown", outer);
@@ -160,6 +165,58 @@ describe("SiteEditor", () => {
     document.removeEventListener("keydown", outer);
     expect(outer).not.toHaveBeenCalled();
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/site/versions"))?.body).toEqual({ rev: 2, restoreRev: 1 }));
+  });
+
+  it("keeps every other action in More, and Escape there cancels the question without closing the panel or the selection", async () => {
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]), onClose = vi.fn();
+    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "build"), ...now.versions]), version: ver(3, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+    wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("site-outline-sh1"));
+    const more = screen.getByTestId("site-more");
+    expect(screen.getByTestId("site-step-back").getAttribute("aria-keyshortcuts")).toBe("Meta+Z Control+Z");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    const menu = await openMenu();
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    for (const id of ["site-build", "site-replace", "site-open-preview"]) expect(menu.contains(screen.getByTestId(id))).toBe(true);
+    const link = screen.getByTestId("site-open-preview");
+    expect([link.getAttribute("href"), link.getAttribute("target"), link.textContent]).toEqual([`/makes/site/${MAKE}/2/index.html`, "_blank", "Open preview in a new tab"]);
+    expect(document.activeElement).toBe(screen.getByTestId("site-build"));
+
+    fireEvent.click(screen.getByTestId("site-replace"));
+    expect(screen.getByTestId("site-replace").textContent).toBe("Replace 1 edit?");
+    fireEvent.keyDown(screen.getByTestId("site-replace"), { key: "Escape" });
+    expect(screen.queryByTestId("site-more-menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("site-inspector")).toBeTruthy();
+
+    await openMenu();
+    expect(screen.getByTestId("site-replace").textContent).toBe("Replace from canvas");
+    fireEvent.click(screen.getByTestId("site-replace"));
+    await act(async () => { await new Promise((done) => setTimeout(done, 450)); });
+    fireEvent.click(screen.getByTestId("site-replace"));
+    expect(screen.queryByTestId("site-more-menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+    await waitFor(() => expect(posts(calls, "/site/build").map((c) => c.body)).toEqual([{ source: "canvas", expectRev: 2 }]));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes More and drops its question on a press or a focus move elsewhere, even where the panel stops pointer events", async () => {
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]), calls = mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+    wrap(<div ref={(el) => el?.addEventListener("pointerdown", (e) => e.stopPropagation())}><SiteEditor makeId={MAKE} variant="panel" /></div>);
+    const leave = [() => fireEvent.pointerDown(screen.getByTestId("site-status")), () => act(() => screen.getByTestId("site-device-tab-phone").focus())];
+    for (const go of leave) {
+      await openMenu();
+      fireEvent.pointerDown(screen.getByTestId("site-replace"));
+      fireEvent.click(screen.getByTestId("site-replace"));
+      expect(screen.getByTestId("site-replace").textContent).toBe("Replace 1 edit?");
+      go();
+      expect(screen.queryByTestId("site-more-menu")).toBeNull();
+      await openMenu();
+      expect(screen.getByTestId("site-replace").textContent).toBe("Replace from canvas");
+      fireEvent.click(screen.getByTestId("site-more"));
+    }
+    expect(posts(calls, "/site/build")).toHaveLength(0);
   });
 
   it("explains a conflict and a missing site, and shows export folder", async () => {
@@ -348,7 +405,8 @@ describe("S3b-1 actions, needs_rebuild, and unknown edit count", () => {
     expect(editsSinceBuild(listed)).toBeNull();
     const calls2 = mockFetch(() => ({ body: listed }));
     render(<SiteEditor makeId={MAKE} variant="panel" />, setup(listed));
-    fireEvent.click(await screen.findByTestId("site-replace"));
+    await openMenu();
+    fireEvent.click(screen.getByTestId("site-replace"));
     await waitFor(() => expect(screen.getByTestId("site-replace").textContent).toBe("Replace the edits?"));
     expect(posts(calls2, "/site/build")).toHaveLength(0);
   });

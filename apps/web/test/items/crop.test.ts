@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getIdentityStore, getStore, Store, workspaceMediaPath } from "@stash/data";
 import { MADE_BOARD_ID, StashItemSchema, UploadResponseSchema, type Rights, type StashItem } from "@stash/schema";
@@ -19,6 +20,7 @@ import { fixtureScope } from "../fixture-store";
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 const MAGICK = resolveMagick(), pixelIt = !MAGICK && process.env.CI ? it.skip : it;
+const avifIt = MAGICK && /^\s*AVIF\b.*\br/m.test(execFileSync(MAGICK, ["-list", "format"]).toString()) ? it : it.skip;
 const lib = join(dirname(process.env.STASH_DB!), "library-crop"), base = "http://127.0.0.1:5680";
 const req = (path: string, method = "GET", body?: unknown) => new Request(base + path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) }), store = () => getStore(fixtureScope());
@@ -118,6 +120,18 @@ describe("crop pixels & refusals", () => {
     expect((((await (await savesRoute.GET(req(`/api/saves?boardId=${board.id}`))).json()) as { saves: { itemId: string }[] }).saves).map((s) => s.itemId)).toEqual([saved.id]);
     expect((await itemRoute.DELETE(req(`/api/items/${saved.id}`, "DELETE"), ctx(saved.id))).status).toBe(200);
     expect([existsSync(filePath(saved)), sha(workspaceMediaPath(fixtureScope(), path))]).toEqual([false, uploadBytes]);
+  });
+
+  avifIt("crops an AVIF still into a PNG with the pixels of the chosen area", async () => {
+    const avif = await sharp({ create: { width: 64, height: 48, channels: 3, background: "#0000ff" } })
+      .composite([{ input: await sharp({ create: { width: 32, height: 48, channels: 3, background: "#ff0000" } }).png().toBuffer(), left: 0, top: 0 }]).avif({ quality: 95 }).toBuffer();
+    const still = await userImage(await uploadPng(avif), 64, 48);
+    expect((still.payload as { media: { path: string } }).media.path).toMatch(/\.avif$/);
+    for (const [x, rgb] of [[4, [255, 0, 0]], [44, [0, 0, 255]]] as const) {
+      const file = filePath(await cropOk(still.id, box({ x, y: 8, width: 12, height: 9, sourceUpdatedAt: still.updatedAt })));
+      expect([file.endsWith(".png"), dims(file)]).toEqual([true, "12 9"]);
+      const px = rgba(file).subarray(4 * 54); rgb.forEach((v, i) => expect(Math.abs(px[i]! - v)).toBeLessThan(40));
+    }
   });
 
   it("refuses bad inputs, bounds, media kinds, stale versions, invalid boards, mid-decode races, rollback, and concurrency limit", async () => {

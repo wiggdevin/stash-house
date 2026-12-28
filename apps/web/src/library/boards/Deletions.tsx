@@ -1,21 +1,25 @@
 "use client";
 import { appPath, BoardDeletionImpactSchema } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Circle, Ellipsis, Undo2 } from "lucide-react";
+import { Bot, Check, Circle, Ellipsis, ListChecks, ListFilter, Trash2, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import Link from "@/lib/auth/scoped-link";
+import { cn } from "@/lib/cn";
+import { Button, IconButton, Row } from "@/ui";
 import { api, ApiError, call } from "../api-client";
+import { NewBoardForm } from "../BoardActions";
 import { BoardTile } from "../BoardTile";
-import { Panel, pill } from "../Panel";
+import { Panel } from "../Panel";
 import { Popover } from "../Popover";
 import { useInvalidateLibrary } from "../queries";
 import { showToast } from "../Toast";
 import type { BoardCard } from "../types";
+import { SmartRule } from "./Smart";
 
-export const destructive = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full bg-destructive px-4 text-sm font-medium text-[rgb(var(--base-black))] disabled:opacity-50";
 const receipt = z.object({ id: z.string().regex(/^bd_[a-f0-9]{32}$/), title: z.string(), reason: z.string().optional() });
 type Receipt = z.infer<typeof receipt>;
 const previewSchema = z.object({ impact: BoardDeletionImpactSchema });
@@ -81,9 +85,9 @@ export function useBoardRecovery() {
   return { key, restore, record, dismiss };
 }
 
-export function BoardHistory({ activity = true }: { activity?: boolean }) {
+// Pass onOpen to list this as a menu row. It runs before the panel opens.
+export function BoardHistory({ onOpen }: { onOpen?: () => void }) {
   const { key, restore, dismiss } = useBoardRecovery();
-  const { authorityKey } = useAgentCapabilities();
   const [rows, set] = useState<Receipt[]>([]), [open, toggle] = useState(false);
   const undo = useMutation({ mutationFn: (entry: Receipt) => restore(entry, true) });
   useEffect(() => {
@@ -97,49 +101,71 @@ export function BoardHistory({ activity = true }: { activity?: boolean }) {
       window.removeEventListener("stash:board-history", refresh);
     };
   }, [key]);
-  return <div className="flex flex-wrap gap-2">
-    {activity && !authorityKey && <Link className={pill} href="/connect-assistant#activity">Assistant activity</Link>}
-    {!!rows.length && <button className={pill} onClick={() => toggle(true)}><Undo2 className="size-4" />Deleted boards</button>}
+  const show = () => { onOpen?.(); toggle(true); };
+  return <>
+    {!!rows.length && (onOpen ? <Row aria-haspopup="dialog" onClick={show}><Undo2 aria-hidden className="size-4" />Deleted boards</Row>
+      : <Button variant="secondary" icon={Undo2} onClick={show}>Deleted boards</Button>)}
     {open && <Panel title="Deleted boards" close={() => toggle(false)}>
-      {!rows.length && <p>No deleted boards left.</p>}
-      {rows.map(r => <div key={r.id} className="flex flex-wrap items-center justify-end gap-2">
+      {!rows.length && <p className="text-muted-foreground">No deleted boards left.</p>}
+      {rows.map(r => <div key={r.id} className="flex flex-wrap items-center justify-end gap-float">
         <div className={r.reason ? "w-full break-words" : "min-w-0 flex-1 break-words"}>{r.title}
-          {r.reason && <p role="status" className="mt-1 text-sm">{r.reason} Dismissing removes this entry from the list.</p>}
+          {r.reason && <p role="status" className="mt-1 text-sm text-muted-foreground">{r.reason} Dismissing removes this entry from the list.</p>}
         </div>
-        {r.reason && <button aria-label={`Dismiss ${r.title}`} className={pill} onClick={() => dismiss(r.id)}>Dismiss</button>}
-        <button className={pill} disabled={undo.isPending} onClick={() => undo.mutate(r)}>Undo</button></div>)}
+        {r.reason && <Button variant="quiet" aria-label={`Dismiss ${r.title}`} onClick={() => dismiss(r.id)}>Dismiss</Button>}
+        <Button variant="secondary" disabled={undo.isPending} onClick={() => undo.mutate(r)}>Undo</Button></div>)}
     </Panel>}
-  </div>;
+  </>;
 }
 
-export function BoardManager({ boards, label, canDelete, activity }: { boards: BoardCard[]; label: string; canDelete?: boolean; activity?: boolean }) {
+const HEADER = "";
+export function BoardManager({ boards, label, canDelete, activity = true, heading }: { boards: BoardCard[]; label: string; canDelete?: boolean; activity?: boolean; heading?: ReactNode }) {
   const { authorityKey } = useAgentCapabilities();
-  const allowed = canDelete ?? !authorityKey;
-  const [ids, set] = useState<string[] | null>(null), [deleting, start] = useState<BoardCard[]>([]);
-  const [menu, show] = useState(""), close = useCallback(() => show(""), []);
+  const allowed = canDelete ?? !authorityKey, main = label === "Your boards";
+  const [ids, set] = useState<string[] | null>(null), [deleting, start] = useState<BoardCard[]>([]), [smart, rule] = useState(false);
+  const [menu, show] = useState<string | null>(null), opener = useRef<HTMLElement>(null), trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => { opener.current?.focus({ preventScroll: true }); show(null); }, []);
+  const open = (id: string) => (e: MouseEvent<HTMLElement>) => { opener.current = e.currentTarget; if (menu === id) close(); else show(id); };
+  const stop = () => { flushSync(() => { start([]); set(null); }); trigger.current?.focus({ preventScroll: true }); };
   const toggle = (id: string) => set(s => s?.includes(id) ? s.filter(x => x !== id) : [...(s ?? []), id]);
+  const selecting = allowed && !!ids, selectable = allowed && !!boards.length;
   return <>
-    <div className="flex flex-wrap items-center gap-2">
-      {allowed && label === "Your boards" && <BoardHistory activity={activity} />}
-      {allowed && !!boards.length && <button className={pill} onClick={() => set(ids ? null : [])}>{ids ? "Cancel" : "Select boards"}</button>}
-      {allowed && !!ids?.length && <button className={destructive} onClick={() => start(boards.filter(b => ids.includes(b.id)))}>Delete {ids.length}</button>}
+    <div className="flex min-h-11 flex-wrap items-center gap-x-float gap-y-stack">
+      <div className="mr-auto min-w-0">{heading}</div>
+      {main && <NewBoardForm className={cn("w-full max-sm:order-last sm:w-80", selecting && "hidden")} />}
+      {selecting ? <>
+        <Button variant="danger" disabled={!ids.length} onClick={() => start(boards.filter(b => ids.includes(b.id)))}>{ids.length ? `Delete ${ids.length}` : "Delete"}</Button>
+        <Button variant="quiet" onClick={stop}>Cancel</Button>
+      </> : main ? (
+        <div className="relative">
+          <IconButton ref={trigger} size="md" label="More" icon={Ellipsis} aria-haspopup="dialog" aria-expanded={menu === HEADER} onClick={open(HEADER)} />
+          {/* Mounted while closed so the panels its rows open stay alive. */}
+          <Popover keepMounted open={menu === HEADER} onClose={close} label="Boards menu" className="w-56 border-0 bg-raised">
+            <Row aria-haspopup="dialog" onClick={() => { close(); rule(true); }}><ListFilter aria-hidden className="size-4" />Smart board</Row>
+            {selectable && <Row onClick={() => { close(); set([]); }}><ListChecks aria-hidden className="size-4" />Select boards</Row>}
+            {allowed && <BoardHistory onOpen={close} />}
+            {allowed && activity && !authorityKey && <Row asChild><Link href="/connect-assistant#activity"><Bot aria-hidden className="size-4" />Assistant activity</Link></Row>}
+          </Popover>
+        </div>
+      ) : selectable && <Button ref={trigger} variant="quiet" size="sm" onClick={() => set([])}>Select boards</Button>}
     </div>
-    {!boards.length && <p className="text-sm text-muted-foreground">No boards yet. Create one or keep a search as a smart board.</p>}
+    <SmartRule open={smart} close={() => rule(false)} />
+    {!boards.length && <p className="text-sm2 text-muted-foreground">No boards yet.</p>}
     <ul aria-label={label} className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
-      {boards.map(b => <li key={b.id} className="relative">
-        <div inert={allowed && !!ids}><BoardTile board={b} /></div>
-        {!allowed ? null : ids ? <button aria-label={`Select ${b.title}`} aria-pressed={ids.includes(b.id)} className="absolute inset-x-0 top-0 flex aspect-[4/3] w-full items-start justify-end rounded-grid p-2 aria-pressed:ring-2 aria-pressed:ring-white aria-pressed:ring-offset-2 aria-pressed:ring-offset-page" onClick={() => toggle(b.id)}>
-          {ids.includes(b.id) ? <Check className="size-8 rounded-full bg-white p-2 text-black" /> : <Circle className="size-8 rounded-full bg-gray-900 p-1 text-gray-400" />}
-        </button> : <div className="absolute top-1 right-1">
-          <button aria-label={`Options for ${b.title}`} aria-expanded={menu === b.id} className="grid size-11 place-items-center rounded-full bg-gray-950/85 text-white" onClick={() => show(menu === b.id ? "" : b.id)}><Ellipsis className="size-5" /></button>
-          <Popover label="Board options" open={menu === b.id} onClose={close} className="w-36">
-            <button className="min-h-11 w-full" onClick={() => { close(); set([b.id]); }}>Select</button>
-            <button className="min-h-11 w-full" onClick={e => { (e.currentTarget.parentElement?.previousElementSibling as HTMLElement)?.focus(); close(); start([b]); }}>Delete board</button>
+      {boards.map((b, i) => <li key={b.id} className="group relative">
+        <div inert={selecting}><BoardTile board={b} /></div>
+        {!allowed ? null : ids ? <Row aria-label={`Select ${b.title}`} aria-pressed={ids.includes(b.id)} autoFocus={ids.length ? ids[0] === b.id : !i}
+          className="absolute inset-x-0 top-0 aspect-[4/3] items-start justify-end rounded-grid p-2 aria-pressed:bg-transparent aria-pressed:ring-2 aria-pressed:ring-white aria-pressed:ring-offset-2 aria-pressed:ring-offset-page" onClick={() => toggle(b.id)}>
+          {ids.includes(b.id) ? <Check aria-hidden className="size-8 rounded-control bg-white p-2 text-black" /> : <Circle aria-hidden className="size-8 rounded-control bg-gray-900 p-1 text-gray-400" />}
+        </Row> : <div className={cn("absolute top-1 right-1", menu !== b.id && "ui-card-actions")}>
+          <IconButton variant="secondary" label={`Options for ${b.title}`} icon={Ellipsis} aria-haspopup="dialog" aria-expanded={menu === b.id} onClick={open(b.id)} />
+          <Popover label="Board options" open={menu === b.id} onClose={close} className="w-40 border-0 bg-raised">
+            <Row onClick={() => { close(); set([b.id]); }}><ListChecks aria-hidden className="size-4" />Select</Row>
+            <Row className="text-destructive" aria-haspopup="dialog" onClick={() => { close(); start([b]); }}><Trash2 aria-hidden className="size-4" />Delete board</Row>
           </Popover>
         </div>}
       </li>)}
     </ul>
-    {allowed && !!deleting.length && <DeletePanel boards={deleting} close={() => start([])} done={() => { start([]); set(null); }} />}
+    {allowed && !!deleting.length && <DeletePanel boards={deleting} close={() => start([])} done={stop} />}
   </>;
 }
 
@@ -174,15 +200,15 @@ export function DeletePanel({ boards, close, done }: { boards: Pick<BoardCard, "
   const impact = preview.data?.impact;
   return <Panel title={ids.length === 1 ? "Delete board?" : `Delete ${ids.length} boards?`} busy={remove.isPending} close={close}>
     <p className="break-words">{title}</p>
-    {blocked ? <p role="alert">{problem(error)}</p> : preview.isPaused || remove.isPaused ? <p role="status">Offline. Reconnect to continue.</p> : preview.isFetching ? <p role="status">Checking boards…</p>
-      : preview.isError ? <p role="alert">{problem(preview.error)} <button className={pill} onClick={() => void preview.refetch()}>Retry</button></p>
+    {blocked ? <p role="alert" className="text-destructive">{problem(error)}</p> : preview.isPaused || remove.isPaused ? <p role="status">Offline. Reconnect to continue.</p> : preview.isFetching ? <p role="status">Checking boards…</p>
+      : preview.isError ? <div role="alert" className="grid justify-items-start gap-stack text-destructive">{problem(preview.error)}<Button variant="secondary" onClick={() => void preview.refetch()}>Retry</Button></div>
       : impact && <div className="space-y-1">
         <p>{impact.boardIds.length} {impact.boardIds.length === 1 ? "board" : "boards"} will be deleted{impact.subBoards ? `, including ${impact.subBoards} nested` : ""}.</p>
         <p>{impact.keptItems === 1 ? "The item stays" : impact.keptItems ? `All ${impact.keptItems} items stay` : "Items stay"} in your library and on other boards.</p>
         {!!impact.removedSaves && <p className="text-muted-foreground">{impact.removedSaves} {impact.removedSaves === 1 ? "save" : "saves"} on these boards.</p>}
       </div>}
-    {!blocked && remove.error && <p data-testid="board-action-error" role="alert">{problem(remove.error)}</p>}
-    <div className="flex justify-end gap-2"><button data-testid="board-delete-cancel" data-autofocus className={pill} disabled={remove.isPending} onClick={close}>Cancel</button>
-      {!blocked && <button data-testid="board-delete-confirm" className={destructive} disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => impact && remove.mutate(impact.digest)}>{remove.isPending ? "Deleting…" : "Delete"}</button>}</div>
+    {!blocked && remove.error && <p data-testid="board-action-error" role="alert" className="text-destructive">{problem(remove.error)}</p>}
+    <div className="flex justify-end gap-float"><Button variant="quiet" data-testid="board-delete-cancel" data-autofocus disabled={remove.isPending} onClick={close}>Cancel</Button>
+      {!blocked && <Button variant="danger" data-testid="board-delete-confirm" disabled={!preview.isSuccess || preview.isFetching || remove.isPending || preview.isPaused} onClick={() => impact && remove.mutate(impact.digest)}>{remove.isPending ? "Deleting…" : "Delete"}</Button>}</div>
   </Panel>;
 }

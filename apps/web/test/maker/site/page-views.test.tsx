@@ -140,6 +140,8 @@ describe("page views: inspector, ensure(), and Google mode", () => {
   });
 });
 
+const openMenu = (id: string) => fireEvent.click(screen.getByTestId(`site-bar-more-${id}`));
+
 describe("page views: overlay Show all pages and view bar", () => {
   function setup({ pages = THREE, google = false, withOwner = true } = {}) {
     const doc = createCanvasDoc(), ownerId = createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Site", x: 0, y: 0, makeId: MAKE }, LOCAL);
@@ -158,6 +160,7 @@ describe("page views: overlay Show all pages and view bar", () => {
   it("Show all pages creates missing views in one isolated undo step, resets owner page, and refuses with toast when out of room", () => {
     const single = setup({ pages: [THREE[0]!] });
     render(single.ui([single.ownerId]));
+    openMenu(single.ownerId);
     expect(screen.queryByTestId(`site-bar-show-pages-${single.ownerId}`)).toBeNull();
     cleanup();
 
@@ -166,11 +169,13 @@ describe("page views: overlay Show all pages and view bar", () => {
     setSiteSelection({ makeId: MAKE, rev: 2, page: "programs", stashId: "s1", tag: "h1", text: "Hi" }, { surface: "canvas", canvasId: "c1", frameId: s.ownerId });
     const { rerender } = render(s.ui([s.ownerId], undo));
     const before = createFrame(s.doc, { makeType: "site", presetId: "site-desktop", name: "Before", x: 0, y: 5000 }, LOCAL);
+    openMenu(s.ownerId);
     fireEvent.click(screen.getByTestId(`site-bar-show-pages-${s.ownerId}`));
     const after = createFrame(s.doc, { makeType: "site", presetId: "site-desktop", name: "After", x: 0, y: 8000 }, LOCAL);
     expect(views(s.doc).map((v) => [v.sitePage, v.name, v.makeId])).toEqual([["programs", "Programs", MAKE], ["contact", "Contact", MAKE]]);
     expect([getFramePage(s.ownerId), getSiteSelection()]).toEqual(["index", null]);
     rerender(s.ui([s.ownerId], undo));
+    openMenu(s.ownerId);
     fireEvent.click(screen.getByTestId(`site-bar-show-pages-${s.ownerId}`));
     expect(views(s.doc)).toHaveLength(2);
     act(() => undo.undo()); expect(getFrame(s.doc, after)).toBeFalsy(); expect(views(s.doc)).toHaveLength(2);
@@ -181,6 +186,7 @@ describe("page views: overlay Show all pages and view bar", () => {
     const spy = vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);
     s2.doc.getMap<Y.Map<unknown>>("artboards").get(s2.ownerId)!.set("top", WORLD_LIMIT - 100);
     render(s2.ui([s2.ownerId]));
+    openMenu(s2.ownerId);
     fireEvent.click(screen.getByTestId(`site-bar-show-pages-${s2.ownerId}`));
     expect(views(s2.doc)).toHaveLength(0);
     expect(spy).toHaveBeenCalledWith({ message: expect.stringMatching(/room/) });
@@ -191,6 +197,7 @@ describe("page views: overlay Show all pages and view bar", () => {
     showSitePages(s.doc, s.ownerId, THREE, LOCAL);
     const v = views(s.doc)[0]!;
     render(s.ui([v.id]));
+    openMenu(v.id);
     expect(screen.getByTestId(`site-bar-open-${v.id}`).getAttribute("href")).toContain(`/makes/site/${MAKE}/2/programs.html`);
     for (const gone of ["build", "export", "page", "devices", "ask", "show-pages", "source", "built"]) expect(screen.queryByTestId(`site-bar-${gone}-${v.id}`)).toBeNull();
     fireEvent.click(screen.getByTestId(`site-bar-select-owner-${v.id}`));
@@ -201,6 +208,7 @@ describe("page views: overlay Show all pages and view bar", () => {
     cleanup();
     s.qc.setQueryData(siteKey(MAKE), { ...s.state, frameId: v.id });
     render(s.ui([v.id]));
+    openMenu(v.id);
     for (const gone of ["open", "export", "show-pages", "build", "unavailable"]) expect(screen.queryByTestId(`site-bar-${gone}-${v.id}`)).toBeNull();
     expect(screen.getByTestId(`site-bar-owner-gone-${v.id}`).textContent).toContain("Site owner unavailable");
 
@@ -208,6 +216,7 @@ describe("page views: overlay Show all pages and view bar", () => {
     const noOwn = setup({ withOwner: false });
     const vid = createFrame(noOwn.doc, { makeType: "site", presetId: "site-desktop", name: "Programs", x: 2000, y: 0, makeId: MAKE, sitePage: "programs" }, LOCAL);
     render(noOwn.ui([vid]));
+    openMenu(vid);
     expect(screen.queryByTestId(`site-bar-interact-${vid}`)).toBeNull();
     expect(screen.getByTestId(`site-bar-owner-gone-${vid}`).textContent).toBe("Site owner unavailable");
     cleanup();

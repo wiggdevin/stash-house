@@ -4,7 +4,7 @@ export interface MasonryTile { id: string; aspect: number; }
 export interface MasonrySettings { columnsRatio: number; spacingRatio: number; }
 export const DEFAULT_MASONRY: MasonrySettings = { columnsRatio: 0.5, spacingRatio: 0.75 };
 export const DEFAULT_ASPECT = 4 / 5;
-export const GRID_GUTTER = "px-3 min-[600px]:px-page min-[1025px]:px-[34px] min-[1600px]:px-page";
+export const GRID_GUTTER = "px-4 min-[600px]:px-page min-[1025px]:px-[34px] min-[1600px]:px-page";
 
 type MasonrySlot = { id: string; column: number; x: number; y: number; width: number; height: number };
 export interface MasonryLayout { columns: number; gapPx: number; columnWidth: number; slots: string[][]; rects: Map<string, MasonrySlot>; height: number; width: number; }
@@ -23,7 +23,7 @@ const SPACING_SCALES = [0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4, 2, 2.5] as const;
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);
 
 export const spacingScale = (ratio: number) => SPACING_SCALES[Math.min(SPACING_SCALES.length - 1, Math.floor(clamp01(ratio) * 8))]!;
-export const pageMargin = (w: number) => (w >= 1600 ? 48 : w >= 1025 ? 34 : w >= 600 ? 22 : 12);
+export const pageMargin = (w: number) => (w >= 1600 ? 48 : w >= 1025 ? 34 : w >= 600 ? 22 : 16);
 export const tileSize = (columnWidth: number): TileSize => (columnWidth < 230 ? "small" : columnWidth < 375 ? "medium" : "large");
 
 export function columnsFor(viewport: { width: number; height: number }, columnsRatio = DEFAULT_MASONRY.columnsRatio): number {

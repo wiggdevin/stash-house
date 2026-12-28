@@ -1,5 +1,5 @@
 import type { Save } from "@stash/schema";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { DEFAULT_MASONRY, type MasonrySettings } from "./masonry";
 
 function createStore<T>(initial: T) {
@@ -54,3 +54,21 @@ export function nudgeColumns(delta: number): void {
 
 export const infoPanel = createStore<boolean>(true);
 export const useInfoPanel = () => useStore(infoPanel, true);
+
+export type TrayMode = "Filters" | "Colour" | "View";
+export function useTrayMode(viewer: string, filters: boolean) {
+  const key = `stash.tray.${filters ? "library" : "board"}.${viewer}`;
+  const initial = filters ? "Filters" : "View";
+  const store = useMemo(() => {
+    let saved = null;
+    try { if (typeof window !== "undefined") saved = window.localStorage.getItem(key); } catch { /* storage blocked */ }
+    const open = filters ? saved !== "closed" : saved === "open";
+    return createStore<TrayMode | null>(open ? initial : null);
+  }, [key, initial, filters]);
+  const snapshot = useSyncExternalStore<TrayMode | null | undefined>(store.subscribe, store.get, () => undefined);
+  function setMode(next: TrayMode | null) {
+    store.set(next);
+    try { window.localStorage.setItem(key, next ? "open" : "closed"); } catch { /* storage blocked */ }
+  }
+  return { mode: snapshot === undefined ? initial : snapshot, setMode, key, hydrating: snapshot === undefined };
+}

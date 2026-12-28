@@ -11,5 +11,5 @@ await esbuild.build({ entryPoints: [join(dir, "companion.ts")], outfile: join(ou
 copyFileSync(join(dir, "mcp-bridge.mjs"), join(out, "mcp-bridge.mjs"));
 writeFileSync(join(out, "README.txt"), "Stash House Companion\nRequires Node 24+ and Claude Code, Codex, Antigravity or Grok Build CLI installed and signed in locally.\nOpen a terminal in this folder and run: node stash-house-companion.mjs\nEnter your Stash House URL, your connection token from the app, and agent choice (claude, codex, agy, grok). Approve each request in your terminal. Ctrl-C disconnects.\nYour AI credentials stay on your computer. The connection token expires and can be revoked in Stash House.\n");
 rmSync(archive, { force: true });
-execFileSync("/usr/bin/zip", ["-j", archive, join(out, "stash-house-companion.mjs"), join(out, "mcp-bridge.mjs"), join(out, "README.txt")], { stdio: "ignore" });
+execFileSync("/usr/bin/zip", ["-j", archive, join(out, "stash-house-companion.mjs"), join(out, "mcp-bridge.mjs"), join(out, "README.txt")], { stdio: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
 console.log("Packaged companion at tools/agent-connect/dist/stash-house-companion.zip");

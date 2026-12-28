@@ -53,4 +53,12 @@ describe("MasonryGrid page offset", () => {
     await act(async () => { for (const o of observers) o.cb(); await new Promise((r) => setTimeout(r, 10)); });
     expect(scrollTo).not.toHaveBeenCalled();
   });
+
+  it("uses the real page width when wide content has stretched a phone's innerWidth", () => {
+    cleanup(); setScroll(0);
+    vi.stubGlobal("innerWidth", 1388);
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(390);
+    render(wrap(<MasonryGrid items={items} trackOrder={false} />));
+    expect(screen.getByTestId("masonry-grid").dataset.columns).toBe("4");
+  });
 });

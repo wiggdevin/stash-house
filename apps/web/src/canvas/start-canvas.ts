@@ -4,6 +4,7 @@ import { canvasDocName, createCanvasDoc, hasNode, listItemNodes, LOCAL, partSize
 import { appPath, CARD_MAX_EDGE, type StashItem } from "@stash/schema";
 import type * as Y from "yjs";
 import { z } from "zod";
+import { noteDraft } from "@/agent-ui/drafts";
 import { fetchItem } from "./CanvasNode";
 import { contentRect } from "./cull";
 import { resolvePart } from "./part";
@@ -24,7 +25,7 @@ export interface StartCanvasReceipt {
   canvasId: string; title: string; registered: boolean; grid: { left: number; top: number; columns: number } | null; picks: StartCanvasReceiptPick[];
 }
 export interface StartCanvasResult { canvasId: string; url: string; placed: string[]; failed: { itemId: string; reason: string }[]; receipt: StartCanvasReceipt }
-export interface StartCanvasOptions { timeoutMs?: number; syncUrl?: string }
+export interface StartCanvasOptions { timeoutMs?: number; syncUrl?: string; signal?: AbortSignal }
 export type PlaceOnCanvasOptions = StartCanvasOptions;
 export class StartCanvasError extends Error { constructor(message: string, readonly receipt: StartCanvasReceipt) { super(message); this.name = "StartCanvasError"; } }
 class CanvasRoomRefused extends Error {}
@@ -44,13 +45,15 @@ const PicksSchema = z.array(z.strictObject({ itemId: z.string().min(1).max(200),
 
 const pageWorkspace = () => { const base = appPath("/"); return base === "/" ? { base, workspaceId: "personal", mode: "open" as const } : { base, workspaceId: base.slice(3), mode: "google" as const }; };
 
-function startCall(timeoutMs: number): Guard {
+function startCall(timeoutMs: number, signal?: AbortSignal): Guard {
   const { base, workspaceId, mode } = pageWorkspace(), deadline = Date.now() + timeoutMs, abort = new AbortController(), cancel = () => abort.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", cancel);
   const off = typeof window === "undefined" ? () => {} : on([window, "pagehide", cancel], [window, "popstate", () => { if (appPath("/") !== base) cancel(); }]);
   return {
     base, workspaceId, mode, abort, left: () => Math.max(0, deadline - Date.now()),
     current: () => { if (abort.signal.aborted || appPath("/") !== base) throw new Error("Canvas workspace changed"); },
-    dispose: () => { abort.abort(); off(); },
+    dispose: () => { signal?.removeEventListener("abort", cancel); abort.abort(); off(); },
   };
 }
 
@@ -99,7 +102,7 @@ async function waitForAck(room: Room, guard: Guard, label: string): Promise<void
 const requireSyncUrl = (override?: string) => { const url = syncUrl(override); if (!url) throw new Error("Canvas sync is not available on this page origin"); return url; };
 
 export async function placeOnCanvas(itemId: string, canvasId?: string, opts: PlaceOnCanvasOptions = {}): Promise<string> {
-  const url = requireSyncUrl(opts.syncUrl), guard = startCall(opts.timeoutMs ?? 10_000), { workspaceId, mode, abort, left, current } = guard;
+  const url = requireSyncUrl(opts.syncUrl), guard = startCall(opts.timeoutMs ?? 10_000, opts.signal), { workspaceId, mode, abort, left, current } = guard;
   try {
     const id = canvasId ?? await withTimeout(resolveRecentCanvas(workspaceId, mode, abort.signal), left(), "Could not list canvases", abort);
     current();
@@ -107,6 +110,7 @@ export async function placeOnCanvas(itemId: string, canvasId?: string, opts: Pla
     if (!CANVAS_ID_RE.test(id)) throw new Error("bad canvas id");
     const item = await withTimeout(fetchItem(itemId, abort.signal), left(), "placeOnCanvas: the item did not load in time", abort);
     if (!item) throw new Error(`placeOnCanvas: item ${itemId} not found`);
+    noteDraft(item);
     const s = summaryFromItem(item); current();
     const room = await openRoom(url, id, guard, "placeOnCanvas");
     try {
@@ -172,7 +176,7 @@ async function run(receipt: StartCanvasReceipt, picks: { itemId: string; part: s
     }
     return entry;
   });
-  const guard = startCall(opts.timeoutMs ?? 20_000), fail = (msg: string) => new StartCanvasError(msg, receipt);
+  const guard = startCall(opts.timeoutMs ?? 20_000, opts.signal), fail = (msg: string) => new StartCanvasError(msg, receipt);
   try {
     if (guard.workspaceId !== receipt.workspaceId || guard.mode !== receipt.mode) throw new Error("Canvas workspace changed");
     if (register && !receipt.registered) {

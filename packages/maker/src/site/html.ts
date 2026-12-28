@@ -1,28 +1,12 @@
 import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { attrVal, elementsInOrder, escAttr, escText, isEl, kids, type HtmlElement, type HtmlNode } from "./nodes";
 import { SCROLL_BODY_TAGS, SCROLL_HEAD_TAGS } from "./scroll";
 export { safeSiteHref as safeHref } from "@stash/schema";
+export * from "./nodes";
 
-export type HtmlNode = DefaultTreeAdapterMap["node"];
-export type HtmlElement = DefaultTreeAdapterMap["element"];
-export const isEl = (n: HtmlNode): n is HtmlElement => "tagName" in n;
-export const kids = (n: HtmlNode): HtmlNode[] => ("childNodes" in n ? (n.childNodes as HtmlNode[]) : []);
-export const attrVal = (el: HtmlElement, name: string): string | undefined => el.attrs.find((a) => a.name === name)?.value;
 export const stashIdOf = (el: HtmlElement) => attrVal(el, "data-stash-id");
-export const escText = (s: string): string => s.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
-export const escAttr = (s: string): string => s.replace(/[&<>"]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&quot;"));
 export const pageFile = (path: string): string => `${path}.html`;
 
-export function elementsInOrder(root: HtmlNode, includeTemplates = false): HtmlElement[] {
-  const out: HtmlElement[] = [], stack: HtmlNode[] = [root];
-  while (stack.length) {
-    const n = stack.pop()!;
-    if (isEl(n)) out.push(n);
-    const ch = isEl(n) && n.tagName === "template" && !includeTemplates ? [] : kids(n);
-    if (includeTemplates && "content" in n && n.content) stack.push(n.content as HtmlNode);
-    for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i]!);
-  }
-  return out;
-}
 export function elementRecords(html: string): Map<string, { el: HtmlElement; parent: string | null }> {
   const out = new Map<string, { el: HtmlElement; parent: string | null }>();
   const walk = (n: HtmlNode, parent: string | null) => {

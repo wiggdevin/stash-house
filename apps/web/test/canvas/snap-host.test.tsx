@@ -10,6 +10,7 @@ import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { fixtureGrant } from "../../../sync/test/fixture";
+import { moreTool } from "./more-tool";
 import { CanvasHost, SNAP_STORAGE_KEY } from "@/canvas/CanvasHost";
 import { snapResize } from "@/maker-canvas/snap";
 import { rectOf, renderHost, stubFetch } from "./helpers";
@@ -31,7 +32,13 @@ const press = (tid: string, x: number, y: number, extra: Record<string, unknown>
 const move = (x: number, y: number, extra: Record<string, unknown> = {}) => fireEvent.pointerMove(host(), { clientX: x, clientY: y, pointerId: 1, ...extra });
 const up = (x: number, y: number, extra: Record<string, unknown> = {}) => fireEvent.pointerUp(host(), { clientX: x, clientY: y, pointerId: 1, ...extra });
 const guides = () => screen.queryAllByTestId("canvas-guide").map((g) => `${g.dataset.axis}${g.dataset.at}`).sort();
-const snapBtn = () => screen.getByTestId("canvas-tool-snap");
+const snapBtn = () => moreTool("canvas-tool-snap");
+const snapState = () => {
+  const at = document.activeElement as HTMLElement | null, on = snapBtn().getAttribute("aria-checked");
+  fireEvent.click(screen.getByTestId("canvas-tool-more"));
+  if (at === document.body) (document.activeElement as HTMLElement | null)?.blur(); else at?.focus();
+  return on;
+};
 const zoomTwice = (x: number, y: number) => fireEvent.wheel(host(), { clientX: x, clientY: y, deltaY: -100 * Math.LN2, ctrlKey: true });
 const watchers = (doc: Y.Doc) => ["artboards", "sections"].reduce((n, k) => n + (doc.getMap(k) as unknown as { _dEH: { l: unknown[] } })._dEH.l.length, 0);
 
@@ -73,8 +80,8 @@ describe("snapping in CanvasHost (N5)", () => {
     expect(guides()).toEqual(["x100"]);
     // Mid-drag toggle, S, Alt, blur
     fireEvent.click(snapBtn()); expect([guides(), boxOf(doc, b).left]).toEqual([[], 104]);
-    expect(screen.getByTestId("canvas-snap-off-mark")).toBeTruthy();
-    fireEvent.click(snapBtn()); expect([guides(), boxOf(doc, b).left]).toEqual([["x100"], 100]);
+    const snapRow = snapBtn(); expect(screen.getByTestId("canvas-snap-off-mark")).toBeTruthy();
+    fireEvent.click(snapRow); expect([guides(), boxOf(doc, b).left]).toEqual([["x100"], 100]);
     fireEvent.keyDown(window, { key: "Alt", altKey: true }); expect(boxOf(doc, b).left).toBe(104);
     fireEvent.keyUp(window, { key: "Alt" }); expect(boxOf(doc, b).left).toBe(100);
     fireEvent(window, new Event("blur")); expect(guides()).toEqual([]);
@@ -100,13 +107,13 @@ describe("snapping in CanvasHost (N5)", () => {
     expect(window.localStorage.getItem(SNAP_STORAGE_KEY)).toBe("off");
     first.unmount();
     mkHost(doc);
-    await waitFor(() => expect(snapBtn().getAttribute("aria-pressed")).toBe("false"));
-    host().focus(); fireEvent.keyDown(host(), { key: "s" }); expect(snapBtn().getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(snapState()).toBe("false"));
+    host().focus(); fireEvent.keyDown(host(), { key: "s" }); expect(snapState()).toBe("true");
     for (const [t, init] of [[host(), { isComposing: true }], [host(), { keyCode: 229 }], [document.body, { isComposing: true }], [host(), { metaKey: true }]] as const) {
-      fireEvent.keyDown(t, { key: "s", ...init }); expect(snapBtn().getAttribute("aria-pressed")).toBe("true");
+      fireEvent.keyDown(t, { key: "s", ...init }); expect(snapState()).toBe("true");
     }
     (document.activeElement as HTMLElement | null)?.blur();
-    fireEvent.keyDown(document.body, { key: "s" }); expect(snapBtn().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.keyDown(document.body, { key: "s" }); expect(snapState()).toBe("false");
   });
 
   it("handles three-edge frame example (outside cards & inside layers), frame move/resize limits, zoom mid-drag, swap & jitter", async () => {

@@ -10,7 +10,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => router }));
 const { CanvasTray } = await import("@/canvas/CanvasTray");
 const { TRAY_DRAG_MAX } = await import("@/canvas/CanvasHost");
 const { summaryFromItem } = await import("@/canvas/summary");
-const { clearPicks, getPicks } = await import("@/maker/picks");
+const { addPick, clearPicks, getPicks } = await import("@/maker/picks");
 const { dragItems, rangeSelected, toggleSelected } = await import("@/tray/selection");
 const { TRAY_WIDTH_KEY, clampTrayWidth, keyWidth, readTrayWidth, trayColumns, writeTrayWidth } = await import("@/tray/width");
 const { splitColumns } = await import("@/tray/columns");
@@ -114,6 +114,8 @@ describe("tray helpers & CanvasTray v2", () => {
     stub();
     const h = renderTray();
     await screen.findByTestId("canvas-tray-item-it_1");
+    const star = screen.getByTestId("favorite-it_1"), select = screen.getByTestId("canvas-tray-select-it_1");
+    expect([star.getAttribute("aria-label"), ...[star, select].map((b) => [b.classList.contains("actionable:hover:bg-transparent"), b.classList.contains("actionable:hover:bg-gray-800")])]).toEqual(["Add to favourites · Item 1", [true, false], [true, false]]);
     const tab = (id: string) => screen.getByTestId(`canvas-tray-tab-${id}`);
     expect([tab("all").tabIndex, tab("made").tabIndex, screen.getByTestId("canvas-tray").hasAttribute("data-hotkey-boundary")]).toEqual([0, -1, true]);
     tab("all").focus();
@@ -133,10 +135,11 @@ describe("tray helpers & CanvasTray v2", () => {
     fireEvent.click(screen.getByTestId("canvas-tray-kind-image"));
     const latest = () => itemCalls().at(-1)!;
     await waitFor(() => expect([latest().get("kind"), latest().get("favorite")]).toEqual(["image", "1"]));
+    expect(tab("favourites").getAttribute("aria-description")).toBe("Remove Favourites filter");
     fireEvent.click(tab("favourites"));
     await waitFor(() => expect([latest().has("favorite"), latest().get("board"), latest().get("kind")]).toEqual([false, "b_mine", "image"]));
     fireEvent.click(tab("made"));
-    expect((await screen.findByTestId("canvas-tray-empty")).textContent).toMatch(/^Nothing made yet/);
+    expect((await screen.findByTestId("canvas-tray-empty")).textContent).toBe("Nothing made yet.");
     fireEvent.keyDown(screen.getByTestId("canvas-tray-search"), { key: "Escape" });
     expect(h.onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(tab("all"), { key: "Escape" });
@@ -151,8 +154,13 @@ describe("tray helpers & CanvasTray v2", () => {
     await screen.findByTestId("canvas-tray-item-it_1");
     const tray = screen.getByTestId("canvas-tray"), search = screen.getByRole("search", { name: "Assets" }), list = screen.getByTestId("canvas-tray-list");
     expect([tray.querySelector("select"), screen.queryByTestId("canvas-tray-close"), list.classList.contains("pb-20"), !!(list.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING)]).toEqual([null, null, true, true]);
-    fireEvent.click(within(search).getByRole("button", { name: "Select all 5" }));
+    const all = within(search).getByRole("button", { name: "Select all 5" });
+    fireEvent.pointerMove(all, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Select all 5");
+    expect([all.textContent, all.getAttribute("aria-pressed")]).toEqual(["", "false"]);
+    fireEvent.click(all);
     expect((await screen.findByTestId("canvas-tray-selection")).textContent).toContain("5 selected");
+    expect([document.contains(all), all.getAttribute("aria-pressed")]).toEqual([true, "true"]);
     fireEvent.click(within(search).getByRole("button", { name: "Deselect all" }));
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
     viewport.height = 530; act(() => { viewport.dispatchEvent(new Event("resize")); });
@@ -177,7 +185,9 @@ describe("tray helpers & CanvasTray v2", () => {
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
     fireEvent.click(t1, { metaKey: true });
     fireEvent.click(screen.getByTestId("canvas-tray-item-it_3"), { shiftKey: true });
-    fireEvent.click(screen.getByRole("button", { name: "Deselect Item 2" }));
+    const on = screen.getByRole("button", { name: "Deselect Item 2" }), tile2 = screen.getByTestId("canvas-tray-item-it_2");
+    expect([on.getAttribute("aria-pressed"), on.classList.contains("bg-pressed"), tile2.querySelectorAll(".ring-white").length, tile2.className.includes("outline")]).toEqual(["true", false, 1, false]);
+    fireEvent.click(on);
     fireEvent.pointerDown(screen.getByTestId("canvas-tray-item-it_3"), { button: 0 });
     expect(onDragStart.mock.calls[0]![0].map((s: ItemSummary) => s.id)).toEqual(["it_3", "it_1"]);
     fireEvent.pointerDown(screen.getByTestId("canvas-tray-item-it_2"), { button: 0 });
@@ -204,6 +214,62 @@ describe("tray helpers & CanvasTray v2", () => {
     expect(getPicks("cv1").map((p) => `${p.itemId}:${p.role}`)).toEqual(["it_1:background", "it_2:component"]);
     act(() => fireEvent.click(screen.getByTestId("canvas-tray-picks-clear")));
     expect(getPicks("cv1")).toHaveLength(0);
+  });
+});
+
+describe("failures and unloaded picks", () => {
+  const failFirst = (path: string) => {
+    const real = fetch;
+    let failed = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (failed || new URL(String(input), "http://127.0.0.1").pathname !== path) return real(input);
+      failed = true;
+      return Response.json({ error: "boom" }, { status: 500 });
+    }));
+  };
+
+  it("reports a failed library and loads it again", async () => {
+    failFirst("/api/items");
+    renderTray();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The library did not load.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("canvas-tray-item-it_1");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reports failed boards instead of an empty list and loads them again", async () => {
+    failFirst("/api/boards");
+    renderTray();
+    fireEvent.click(screen.getByTestId("canvas-tray-tab-boards"));
+    const alert = await screen.findByRole("alert");
+    expect(screen.queryByTestId("canvas-tray-boards-empty")).toBeNull();
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("canvas-tray-board-b_mine")).toBeTruthy();
+  });
+
+  it("names picks that no loaded page holds, and asks only for those", async () => {
+    const real = fetch, asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const id = /\/api\/items\/(\w+)$/.exec(String(input))?.[1];
+      if (!id) return real(input);
+      asked[asked.length] = id;
+      return Response.json({ item: { ...FIXTURES.image, id, title: "Red chair" } });
+    }));
+    addPick("cv1", { itemId: "far_away", role: "component" });
+    addPick("cv1", { itemId: "it_1", role: "component" });
+    renderTray({ canvasId: "cv1" });
+    expect(await screen.findByRole("button", { name: "Remove Red chair from picks" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove Item 1 from picks" })).toBeTruthy();
+    expect(screen.getByTestId("canvas-tray-picks").textContent).not.toContain("far_away");
+    expect(asked).toEqual(["far_away"]);
+    // A search that is still loading keeps the title.
+    const loaded = fetch, searched = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).includes("q=red") ? searched() : loaded(input)));
+    fireEvent.change(screen.getByTestId("canvas-tray-search"), { target: { value: "red" } });
+    await waitFor(() => expect(searched).toHaveBeenCalled());
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.getByRole("button", { name: "Remove Red chair from picks" })).toBeTruthy();
   });
 });
 

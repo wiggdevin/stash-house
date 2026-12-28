@@ -1,0 +1,62 @@
+.studio-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: var(--radius-control);
+  background: var(--color-foreground);
+}
+.studio-range::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border: none;
+  border-radius: var(--radius-control);
+  background: var(--color-foreground);
+}
+
+/* The browse shell normally reserves space for the global assistant. */
+main:has(> .motion-studio) {
+  padding-bottom: 0;
+}
+.motion-studio {
+  height: calc(100dvh - var(--bar-height, 60px));
+  padding-bottom: calc(var(--spacing-float) + env(safe-area-inset-bottom));
+}
+.studio-pane {
+  container-type: size;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  place-items: center;
+  overflow: hidden;
+}
+@media (width < 48rem), (width < 64rem) and (height <= 50rem) {
+  .motion-studio:has(.studio-panel) .studio-versions { display: none; }
+}
+/* Below the side-panel breakpoint the panel yields to the stage and dock. */
+@media (width < 64rem) {
+  .studio-panel {
+    max-height: 40dvh;
+    min-height: calc(2 * var(--spacing-control-lg) + var(--spacing-panel));
+  }
+}
+@media (width >= 64rem) {
+  /* Let the stage determine the row height even for a long list of parts. */
+  .studio-panel {
+    contain: size;
+  }
+}
+@media (width >= 64rem) and (height <= 50rem) {
+  /* Trade 4px from each of the two gaps for 8px in the header.
+     Keep the stage height independent of marker count and pointer type. */
+  .motion-studio > header {
+    height: var(--spacing-control-lg);
+    margin-block: calc(var(--spacing-stack) / 2);
+  }
+  .studio-labels { margin-bottom: calc(var(--spacing-float) / 2); }
+  .studio-dock { padding-top: calc(var(--spacing-float) / 2); }
+  @media (pointer: fine) {
+    .studio-markers, .studio-markers button, .studio-scrub {
+      height: var(--spacing-control-sm);
+      min-height: var(--spacing-control-sm);
+    }
+  }
+}

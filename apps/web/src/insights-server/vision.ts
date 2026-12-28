@@ -133,10 +133,21 @@ export function descriptorSimilarity(a: readonly number[], b: readonly number[])
  */
 export const PALETTE_FAR = 0.25;
 export function paletteSimilarity(a: ReadonlyArray<{ hex: string; weight: number }>, b: ReadonlyArray<{ hex: string; weight: number }>): number {
+  return labPaletteSimilarity(labPalette(a), labPalette(b));
+}
+/** The same closeness for palettes already converted, for comparing many pictures with many. */
+export type LabPalette = readonly { lab: Lab; weight: number }[];
+export const labPalette = (p: ReadonlyArray<{ hex: string; weight: number }>): LabPalette => p.map(({ hex, weight }) => ({ lab: hexToOklab(hex), weight }));
+export function labPaletteSimilarity(a: LabPalette, b: LabPalette): number {
   if (!a.length || !b.length) return 0;
-  const bl = b.map((p) => hexToOklab(p.hex)), wsum = a.reduce((s, p) => s + p.weight, 0) || 1;
+  const wsum = a.reduce((s, p) => s + p.weight, 0) || 1;
   let s = 0;
-  for (const p of a) { const l = hexToOklab(p.hex), d = Math.min(...bl.map((q) => labDistance(l, q))); s += p.weight * Math.max(0, 1 - d / PALETTE_FAR); }
+  for (const p of a) {
+    const [L, A, B] = p.lab;
+    let d = Infinity; // squared until the nearest is known: labDistance here is four times slower
+    for (const { lab: q } of b) d = Math.min(d, (L - q[0]) ** 2 + (A - q[1]) ** 2 + (B - q[2]) ** 2);
+    s += p.weight * Math.max(0, 1 - Math.sqrt(d) / PALETTE_FAR);
+  }
   return s / wsum;
 }
 

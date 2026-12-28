@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { CLIP_LIMITS, type ClipTimeline } from "@stash/schema";
 import { buildClipArgs, type SegmentInput } from "./graph";
 import { rasterOverlays, type OverlayFont, type OverlayLaunch } from "./overlays";
-import { ClipInputError, ClipUnavailableError, probeMedia, progressStdout, resolveFfmpeg, runTool, timeLeft, ToolRunError, type MediaProbe } from "./run";
+import { ClipInputError, ClipUnavailableError, FFMPEG_MISSING, probeMedia, progressStdout, resolveFfmpeg, runTool, timeLeft, ToolRunError, type MediaProbe } from "./run";
 
 interface RenderSource { path: string; kind: "image" | "video"; }
 interface RenderClipInput { timeline: ClipTimeline; sources: readonly RenderSource[]; fonts?: ReadonlyMap<string, OverlayFont>; tmpPath: string; finalPath: string; onProgress?: (fraction: number) => void; signal?: AbortSignal; }
@@ -22,7 +22,7 @@ export function checkOutput(probe: MediaProbe, bytes: number, t: ClipTimeline, e
 const MAX_SOURCE_SIDE = 8192, MAX_SOURCE_PIXELS = 36_000_000;
 export async function renderClip(input: RenderClipInput, deps: RenderClipDeps = {}): Promise<RenderClipResult> {
   const bins = deps.bins === undefined ? resolveFfmpeg() : deps.bins;
-  if (!bins) throw new ClipUnavailableError("ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
+  if (!bins) throw new ClipUnavailableError(FFMPEG_MISSING);
   const t = input.timeline;
   if (input.sources.length !== t.segments.length) throw new ClipInputError("one source per segment");
   if (dirname(input.tmpPath) !== dirname(input.finalPath)) throw new ClipInputError("temp and final output must share a folder");

@@ -1,5 +1,5 @@
 import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getStore, latestRenderJob, makePath } from "@stash/data";
-import { ClipUnavailableError, resolveFfmpeg, ToolRunError } from "@stash/maker/clip";
+import { ClipUnavailableError, FFMPEG_MISSING, resolveFfmpeg, ToolRunError } from "@stash/maker/clip";
 import { resolveChromium } from "@stash/maker/export";
 import { MotionRenderError, MotionUnavailableError, renderMotion, type RenderMotionDeps } from "@stash/maker/motion";
 import { MOTION_DEFAULTS, type Make, type RenderJob, type StoreScope } from "@stash/schema";
@@ -38,7 +38,7 @@ async function readMotionFrame(make: Make): Promise<FrameSnapshot> {
 
 export async function startMotionRender(storeScope: StoreScope, make: Make, origin: string): Promise<RenderJob> {
   sweepStaleJobs(storeScope);
-  if (!resolveFfmpeg()) throw new AgentHttpError(503, "ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
+  if (!resolveFfmpeg()) throw new AgentHttpError(503, FFMPEG_MISSING);
   const chromium = motionTestHooks().deps?.executablePath;
   if (!(chromium === undefined ? resolveChromium() : chromium)) throw new AgentHttpError(503, "headless Chromium is not installed (set STASH_CHROMIUM_PATH)");
   const g = clipGlobals(), store = getStore(storeScope);

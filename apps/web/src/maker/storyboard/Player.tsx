@@ -4,6 +4,7 @@ import { Pause, Play } from "lucide-react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "@/lib/cn";
+import { IconButton } from "@/ui";
 import { focusRing } from "../clip/ui";
 import { shotAt, type Shot, type ShotTime } from "./model";
 import { ShotPicture } from "./ShotPicture";
@@ -32,15 +33,13 @@ export function PlayerView({ shots, kids, layout, time, width, playhead }: { sho
   const at = shotAt(layout, time), shot = shots[at.index], prev = at.fadeIn < 1 ? shots[at.index - 1] : undefined;
   const first = shots[0]?.frame, height = Math.min(Math.round(width * (first ? first.height / first.width : 9 / 16)), 240);
   return (
-    <div className="relative overflow-hidden rounded-[14px] bg-black" style={{ width, height }} data-testid="sb-player" data-shot={at.index + 1}>
+    <div className="relative overflow-hidden rounded-row bg-page" style={{ width, height }} data-testid="sb-player" data-shot={at.index + 1}>
       {prev && <ShotPicture testId="sb-player-prev" frame={prev.frame} kids={kids.get(prev.id) ?? []} width={width} height={height} className="absolute inset-0" style={{ position: "absolute", background: "transparent" }} />}
       {shot && <ShotPicture testId="sb-player-shot" frame={shot.frame} kids={kids.get(shot.id) ?? []} width={width} height={height} className="absolute inset-0" style={{ position: "absolute", opacity: at.fadeIn, background: "transparent" }} />}
-      <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/70 to-transparent px-2 pt-6 pb-2">
-        <button type="button" data-testid="sb-play" aria-label={playhead.playing ? "Pause" : "Play the board"} onClick={playhead.playing ? playhead.pause : playhead.play} className={cn("grid size-8 place-items-center rounded-full bg-white/15 text-[#fdfdfd] backdrop-blur-md transition-colors duration-150 hover:bg-white/25 max-sm:size-11", focusRing)}>
-          {playhead.playing ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
-        </button>
-        <span className="text-[11px] text-white/80 tabular-nums" data-testid="sb-clock">
-          {shot ? playhead.playing ? <span className="font-medium text-amber-300">{`Playing shot ${at.index + 1} · `}</span> : `Shot ${at.index + 1} · ` : ""}{clock(time)} / {clock(layout.totalS)}
+      <div className="inner-rim absolute bottom-2 left-2 flex items-center gap-1 rounded-control bg-surface pr-3">
+        <IconButton data-testid="sb-play" icon={playhead.playing ? Pause : Play} label={playhead.playing ? "Pause" : "Play the board"} onClick={playhead.playing ? playhead.pause : playhead.play} />
+        <span className="text-xs whitespace-nowrap text-gray-300 tabular-nums" data-testid="sb-clock">
+          {shot ? playhead.playing ? <span className="font-medium text-white">{`Playing shot ${at.index + 1} · `}</span> : `Shot ${at.index + 1} · ` : ""}{clock(time)} / {clock(layout.totalS)}
         </span>
       </div>
     </div>
@@ -52,13 +51,27 @@ export function ScrubBar({ shots, layout, time, current, onSeek }: { shots: read
   const seekAt = (cx: number) => { const r = bar.current?.getBoundingClientRect(); if (r) onSeek(((cx - r.left) / r.width) * layout.totalS); };
   const down = (e: ReactPointerEvent<HTMLDivElement>) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); seekAt(e.clientX); } };
   return (
-    <div ref={bar} role="slider" tabIndex={0} aria-label="Board time" aria-valuemin={0} aria-valuemax={Math.round(layout.totalS * 10) / 10} aria-valuenow={Math.round(time * 10) / 10} aria-valuetext={`${time.toFixed(1)} of ${layout.totalS.toFixed(1)} seconds`} data-testid="sb-scrub" onPointerDown={down} onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && seekAt(e.clientX)} onKeyDown={(e) => { const d = e.key === "ArrowLeft" ? -0.5 : e.key === "ArrowRight" ? 0.5 : 0; if (d) { e.preventDefault(); onSeek(time + d); } }} className={cn("relative h-7 cursor-pointer touch-none rounded-[8px] max-sm:h-11", focusRing)}>
-      {layout.segments.map((s, i) => (
-        <div key={s.id} data-testid={`sb-seg-${i + 1}`} className={cn("absolute top-1 bottom-1 rounded-[6px] transition-colors duration-100", shots[i]?.id === current ? "bg-white/30" : "bg-white/[0.09]")} style={{ left: `calc(${(s.startS / total) * 100}% + 1px)`, width: `calc(${((s.endS - s.startS) / total) * 100}% - 2px)` }}>
-          <span className="absolute top-1/2 left-1.5 -translate-y-1/2 text-[10px] text-white/70 tabular-nums">{i + 1}</span>
-        </div>
-      ))}
-      <div aria-hidden className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-[#fdfdfd]" style={{ left: `${(time / total) * 100}%` }} data-testid="sb-playhead" />
+    <div
+      ref={bar} role="slider" tabIndex={0} data-testid="sb-scrub"
+      aria-label="Board time" aria-valuemin={0} aria-valuemax={Math.round(layout.totalS * 10) / 10} aria-valuenow={Math.round(time * 10) / 10} aria-valuetext={`${time.toFixed(1)} of ${layout.totalS.toFixed(1)} seconds`}
+      onPointerDown={down} onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && seekAt(e.clientX)}
+      onKeyDown={(e) => { const d = e.key === "ArrowLeft" ? -0.5 : e.key === "ArrowRight" ? 0.5 : 0; if (d) { e.preventDefault(); onSeek(time + d); } }}
+      className={cn("relative h-7 cursor-pointer touch-none rounded-row max-sm:h-11 pointer-coarse:h-11", focusRing)}
+    >
+      {layout.segments.map((s, i) => {
+        const on = shots[i]?.id === current;
+        return (
+          <div
+            key={s.id} data-testid={`sb-seg-${i + 1}`}
+            className={cn("@container absolute top-1 bottom-1 rounded-media transition-colors duration-100", on ? "bg-white/30" : "bg-white/10")}
+            style={{ left: `calc(${(s.startS / total) * 100}% + 1px)`, width: `calc(${((s.endS - s.startS) / total) * 100}% - 2px)` }}
+          >
+            {/* A segment too narrow for its number shows none; the slider still names the time. */}
+            <span className={cn("absolute top-1/2 left-1.5 hidden -translate-y-1/2 text-xs tabular-nums", i < 9 ? "@min-[18px]:block" : "@min-[28px]:block", on ? "text-white" : "text-gray-300")}>{i + 1}</span>
+          </div>
+        );
+      })}
+      <div aria-hidden className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white" style={{ left: `${(time / total) * 100}%` }} data-testid="sb-playhead" />
     </div>
   );
 }

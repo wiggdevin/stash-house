@@ -2,7 +2,8 @@
 import { ScopedImg } from "@/lib/auth/scoped-tags";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
 import { cn } from "@/lib/cn";
-import { CardShell, chipToggleCls, DetailShell, displayUrl, PosterTile, ratioOf, sheetDetail, SheetShell, viewString, viewWriter } from "../shared/ui";
+import { FilterChip } from "@/ui";
+import { CardShell, DetailShell, displayUrl, PosterTile, ratioOf, sheetDetail, SheetShell, viewString, viewWriter } from "../shared/ui";
 
 export const ImageCard = ({ summary, inView }: CardProps) => <CardShell summary={summary}><PosterTile summary={summary} inView={inView} playable="none" /></CardShell>;
 const imageSrc = (item: DetailProps<"image">["item"]) => displayUrl(item.payload.media, item.cover?.media ?? null);
@@ -31,12 +32,12 @@ export function ImageSheet({ item, node, screenWidth, onViewChange }: SheetProps
         {src && <ScopedImg data-testid="image-sheet-media" src={src} alt={item.title} className={cn("h-full w-full", crop === "free" ? "object-contain" : "object-cover")} />}
       </div>
       {detail === "full" && (
-        <div role="group" aria-label="Crop" className="flex flex-wrap gap-1.5">
-          {CROPS.map((c) => <button key={c} type="button" data-testid={`image-crop-${c}`} aria-label={`Crop ${c}`} aria-pressed={crop === c} onClick={() => set("viewCrop", c)} className={chipToggleCls(crop === c)}>{c}</button>)}
+        <div role="group" aria-label="Crop" className="flex flex-wrap gap-2">
+          {CROPS.map((c) => <FilterChip key={c} selected={crop === c} data-testid={`image-crop-${c}`} aria-label={`Crop ${c}`} onClick={() => set("viewCrop", c)}>{c}</FilterChip>)}
         </div>
       )}
       {detail === "full" && item.colors.length > 0 && (
-        <div className="flex gap-1.5" aria-label="Dominant colours">{item.colors.slice(0, 8).map((c) => <span key={c} title={c} className="h-5 w-5 rounded-full border border-white/10" style={{ backgroundColor: c }} />)}</div>
+        <div role="group" className="flex gap-2" aria-label="Dominant colours">{item.colors.slice(0, 8).map((c) => <span key={c} title={c} className="size-6 rounded-control border border-white/10" style={{ backgroundColor: c }} />)}</div>
       )}
     </SheetShell>
   );

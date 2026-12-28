@@ -6,7 +6,9 @@ import { memo, useCallback, useEffect, useMemo, useLayoutEffect, useRef, type CS
 import { coarseHit, Handles } from "@/canvas/Handles";
 import { ReferencePin } from "@/canvas/ReferenceEditor";
 import { LockMark } from "@/canvas/LockMark";
+import { SelectionRing } from "@/canvas/SelectionRing";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
+import { Badge } from "@/ui";
 import { frameDecor } from "./frame-decor";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { useFrameWorking } from "@/agent-ui/store";
@@ -22,17 +24,24 @@ import type { Guide } from "./snap";
 
 const SITE_NOTE = { unavailable: "Preview not available here. Open the site panel.", unreadable: "Preview could not load. Open the site panel.", "page-gone": "Page no longer available", "owner-gone": "Site owner unavailable", unbuilt: "Site not built yet" } as const;
 const SITE_MARK = { ready: "Build ready, source view", stale: "Build ready, source view (may be out of date)", unreadable: "Preview could not load" } as const;
-const SITE_BADGE = "pointer-events-none absolute top-2 right-2 rounded-full bg-black/70 px-2 py-0.5 text-[11px] whitespace-nowrap text-white";
+const CORNER = "pointer-events-none absolute top-2 right-2 whitespace-nowrap";
+
+// Laid out in screen pixels, then scaled back, so the text wraps to the frame at every zoom.
+const FrameNote = ({ frame, px, children, ...data }: { frame: FrameNode; px: number; children: string; "data-testid": string; "data-state"?: string }) => (
+  <p {...data} className="pointer-events-none absolute top-0 left-0 grid origin-top-left place-items-center p-2 text-center text-xs text-muted-foreground" style={{ width: frame.width / px, height: frame.height / px, transform: `scale(${px})` }}>
+    <span className="inner-rim rounded-row bg-surface px-3 py-1.5">{children}</span>
+  </p>
+);
 
 function FrameSiteBuild({ frame, makeId, canvasId, source, px, fallback, ownerOf }: { frame: FrameNode; makeId: string | null; canvasId: string | undefined; source: boolean; px: number; fallback: ReactNode; ownerOf: (frameId: string) => FrameNode | undefined }) {
   const { data, error, gone } = useSiteBinding(makeId), stale = !!error && !gone, builtView = useFrameBuiltView(frame.id), framePage = useFramePage(frame.id);
   const google = useAgentCapabilities().authorityKey !== null, badgeStyle = { transform: `scale(${px})`, transformOrigin: "top right" };
   if (source && !builtView) {
     const state = gone ? "unreadable" : data && data.rev >= 1 ? (stale ? "stale" : "ready") : null;
-    return state ? <span data-testid={`maker-frame-source-mark-${frame.id}`} data-state={state} className={SITE_BADGE} style={badgeStyle}>{SITE_MARK[state]}</span> : null;
+    return state ? <Badge data-testid={`maker-frame-source-mark-${frame.id}`} data-state={state} className={CORNER} style={badgeStyle}>{SITE_MARK[state]}</Badge> : null;
   }
   const cover = (body: ReactNode) => (source ? <div data-testid={`maker-frame-built-${frame.id}`} className="absolute inset-0" style={{ background: frame.background ?? "#fff" }}>{body}</div> : body);
-  const note = (state: keyof typeof SITE_NOTE) => <p data-testid={`maker-frame-site-state-${frame.id}`} data-state={state} className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground" style={{ fontSize: 13 * px }}>{SITE_NOTE[state]}</p>;
+  const note = (state: keyof typeof SITE_NOTE) => <FrameNote frame={frame} px={px} data-testid={`maker-frame-site-state-${frame.id}`} data-state={state}>{SITE_NOTE[state]}</FrameNote>;
   const pageView = isSitePageView(frame);
   if (gone || (!data && error)) return cover(note(pageView ? "owner-gone" : "unreadable"));
   if (pageView && google && (!makeId || data)) return note("unavailable");
@@ -50,7 +59,7 @@ function FrameSiteBuild({ frame, makeId, canvasId, source, px, fallback, ownerOf
         <CanvasPreview target={{ canvasId, frameId: frame.id, makeId, page: page.path, rev: data.rev, device: "desktop" }} file={page.file} title={`Site preview: ${title}`} width={frame.width} height={frame.height} testid={`maker-frame-site-${frame.id}`} />
       )}
       <span data-testid={`maker-frame-site-status-${frame.id}`} className="sr-only">{`Site preview: ${title}, revision ${data.rev}`}</span>
-      {stale && <span data-testid={`maker-frame-site-stale-${frame.id}`} className={SITE_BADGE} style={badgeStyle}>Preview may be out of date</span>}
+      {stale && <Badge data-testid={`maker-frame-site-stale-${frame.id}`} className={CORNER} style={badgeStyle}>Preview may be out of date</Badge>}
     </>,
   );
 }
@@ -96,31 +105,32 @@ const FrameView = memo(function FrameView(p: FrameViewProps) {
     : <NativeView key={n.id} frame={f} node={n} zoom={zoom} openReference={p.openReference} covered={covered} out={draggedOut?.has(n.id)} onNodeDown={p.onNodeDown} onEditText={p.onEditText} />);
   const face = !kids.length && f.makeType === "storyboard" ? shotFaceLevel(f, zoom) : null;
   const hint = face ? (face === "none" ? null : <ShotFace frame={f} level={face} />) : !kids.length && frameSelected && !siteCard && !isSitePageView(f)
-    ? <p data-testid={`maker-frame-empty-${f.id}`} className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground" style={{ fontSize: 13 * px }}>Drop library items here, or add text and shapes from the toolbar.</p> : null;
+    ? <FrameNote frame={f} px={px} data-testid={`maker-frame-empty-${f.id}`}>Drop references here</FrameNote> : null;
   const coarse = coarseHit(12, px), s = 12 * px;
   return (
     <div data-testid={`maker-frame-${f.id}`} data-make-type={f.makeType} data-selected={frameSelected || undefined} role="group" aria-roledescription="frame" aria-label={`Frame ${f.name}, ${Math.round(f.width)} by ${Math.round(f.height)}`} tabIndex={0} onPointerDown={(e) => p.onNodeDown(e, f.id)} className={`${f.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-none`} style={{ left: f.left - f.width / 2, top: f.top - f.height / 2, width: f.width, height: f.height, cursor: f.locked ? "default" : "grab", visibility: f.visible === false ? "hidden" : undefined }}>
-      <div data-testid={`maker-frame-label-${f.id}`} aria-hidden className={"absolute bottom-full left-0 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap " + (zoom >= 0.5 && (f.makeType === "motion" || f.makeType === "ad") ? "pt-[15px] pointer-coarse:pt-[27px] " : "") + (frameSelected ? "text-white" : "text-muted-foreground")} style={{ width: barRoom && !labelHidden ? f.width * zoom - (barRoom + 8) : f.width * zoom, visibility: labelHidden ? "hidden" : undefined, transform: `scale(${px})`, transformOrigin: "bottom left" }}>
-        <span className="font-medium">{f.name}</span><span className="ml-1.5 tabular-nums opacity-70">{Math.round(f.width)} × {Math.round(f.height)}</span>
+      <div data-testid={`maker-frame-label-${f.id}`} aria-hidden className={"absolute bottom-full left-0 truncate pb-1.5 text-xs leading-none whitespace-nowrap " + (zoom >= 0.5 && (f.makeType === "motion" || f.makeType === "ad") ? "pt-[13px] pointer-coarse:pt-[25px] " : "") + (frameSelected ? "text-white" : "text-muted-foreground")} style={{ width: barRoom && !labelHidden ? f.width * zoom - (barRoom + 8) : f.width * zoom, visibility: labelHidden ? "hidden" : undefined, transform: `scale(${px})`, transformOrigin: "bottom left" }}>
+        <span className="font-medium">{f.name}</span><span className="ml-1.5 text-muted-foreground tabular-nums">{Math.round(f.width)} × {Math.round(f.height)}</span>
       </div>
-      {decor?.bezel ? <div data-testid={`maker-frame-bezel-${f.id}`} aria-hidden className="pointer-events-none absolute" style={{ inset: -decor.bezel, borderRadius: decor.radius + decor.bezel, background: "#0b0b0c", boxShadow: "0 0 0 1px rgb(var(--gray-800) / 0.8)" }} /> : null}
-      <div data-testid={`maker-frame-clip-${f.id}`} className="relative size-full overflow-hidden" style={{ background: f.background ?? NO_FILL_CANVAS, boxShadow: "0 0 0 1px rgb(var(--gray-800) / 0.6)", borderRadius: decor?.radius }}>
+      {decor?.bezel ? <div data-testid={`maker-frame-bezel-${f.id}`} aria-hidden className="pointer-events-none absolute ring-1 ring-gray-800/80" style={{ inset: -decor.bezel, borderRadius: decor.radius + decor.bezel, background: "#0b0b0c" }} /> : null}
+      <div data-testid={`maker-frame-clip-${f.id}`} className="relative size-full overflow-hidden ring-1 ring-gray-800/60" style={{ background: f.background ?? NO_FILL_CANVAS, borderRadius: decor?.radius }}>
         {f.makeType === "site" && f.makeId && f.visible !== false && kids.length ? <CoverableKids frameId={f.id} makeId={f.makeId}>{layers}</CoverableKids> : layers(false)}
         {f.makeType === "site" && (f.makeId || isSitePageView(f)) && f.visible !== false ? <FrameSiteBuild frame={f} makeId={f.makeId} canvasId={canvasId} source={kids.length > 0} px={px} fallback={hint} ownerOf={ownerOf} /> : hint}
-        {(busy || working) && <span data-testid={`maker-frame-busy-${f.id}`} role="status" className="pointer-events-none absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] whitespace-nowrap text-white" style={{ transform: `scale(${px})`, transformOrigin: "top right" }}><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />{working ? "Working" : "Generating"}</span>}
+        {(busy || working) && <Badge data-testid={`maker-frame-busy-${f.id}`} role="status" className={CORNER + " inline-flex items-center gap-1"} style={{ transform: `scale(${px})`, transformOrigin: "top right" }}><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />{working ? "Working" : "Generating"}</Badge>}
       </div>
       <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>
-        {(frameSelected || dropTarget) && <div className="absolute inset-0" style={{ boxShadow: `0 0 0 ${(dropTarget ? 3 : 2) * px}px rgb(var(--brand))`, borderRadius: decor?.radius }} />}
-        {frameSelected && decor && (["safeTop", "safeBottom"] as const).filter((k) => decor[k] > 0).map((k) => <div key={k} data-testid={`maker-frame-safe-${k === "safeTop" ? "top" : "bottom"}-${f.id}`} className="absolute right-0 left-0" style={{ [k === "safeTop" ? "top" : "bottom"]: decor[k], borderTop: `${px}px dashed rgb(var(--brand) / 0.6)` }} />)}
-        {dropTarget && <span className="absolute top-2 left-2 rounded-full bg-[rgb(var(--brand))] px-2 py-0.5 text-[11px] text-white" style={{ transform: `scale(${px})`, transformOrigin: "top left" }}>Drop as layer</span>}
+        {(frameSelected || dropTarget) && <SelectionRing width={(dropTarget ? 3 : 2) * px} style={{ borderRadius: decor?.radius }} />}
+        {frameSelected && decor && (["safeTop", "safeBottom"] as const).filter((k) => decor[k] > 0).map((k) => <div key={k} data-testid={`maker-frame-safe-${k === "safeTop" ? "top" : "bottom"}-${f.id}`} className="absolute right-0 left-0 border-t border-dashed border-brand/60" style={{ [k === "safeTop" ? "top" : "bottom"]: decor[k], borderTopWidth: px }} />)}
+        {dropTarget && <Badge className="absolute top-2 left-2 whitespace-nowrap" style={{ transform: `scale(${px})`, transformOrigin: "top left" }}>Drop as layer</Badge>}
         {kids.filter((k) => selected.has(k.id)).map((k) => (
-          <div key={k.id} className="absolute" style={{ ...frameLocalBox(f, k), boxShadow: `0 0 0 ${1.5 * px}px rgb(var(--brand))` }}>
-            {handles && !k.locked && editingId !== k.id && <button type="button" data-testid={`maker-resize-${k.id}`} aria-label={`Resize ${NODE_LABEL[k.type]} ${k.name}`} onPointerDown={(e) => p.onResizeDown(e, k.id)} className={"pointer-events-auto absolute cursor-nwse-resize rounded-sm border-white bg-[rgb(var(--brand))] " + coarse.className} style={{ ...coarse.style, width: s, height: s, right: -s / 2, bottom: -s / 2, borderWidth: px }} />}
+          <div key={k.id} className="absolute" style={frameLocalBox(f, k)}>
+            <SelectionRing width={1.5 * px} />
+            {handles && !k.locked && editingId !== k.id && <button type="button" data-testid={`maker-resize-${k.id}`} aria-label={`Resize ${NODE_LABEL[k.type]} ${k.name}`} onPointerDown={(e) => p.onResizeDown(e, k.id)} className={"pointer-events-auto absolute cursor-nwse-resize border-paper bg-brand " + coarse.className} style={{ ...coarse.style, width: s, height: s, right: -s / 2, bottom: -s / 2, borderWidth: px }} />}
           </div>
         ))}
         {f.locked && <LockMark testId={`maker-frame-lock-mark-${f.id}`} zoom={zoom} shown={frameSelected} />}
         {handles && frameSelected && !f.locked && <div className="pointer-events-auto"><Handles zoom={zoom} label={`Resize frame ${f.name}`} testId={(h) => (h === "se" ? `maker-resize-${f.id}` : `maker-resize-${f.id}-${h}`)} onDown={(e, h) => p.onResizeDown(e, f.id, h)} /></div>}
-        {childSelected && guides.map((g, i) => <div key={i} data-testid="maker-guide" className="absolute bg-[rgb(var(--like))]" style={g.axis === "x" ? { left: g.at - (f.left - f.width / 2), top: 0, width: px, height: f.height } : { top: g.at - (f.top - f.height / 2), left: 0, height: px, width: f.width }} />)}
+        {childSelected && guides.map((g, i) => <div key={i} data-testid="maker-guide" className="absolute bg-like" style={g.axis === "x" ? { left: g.at - (f.left - f.width / 2), top: 0, width: px, height: f.height } : { top: g.at - (f.top - f.height / 2), left: 0, height: px, width: f.width }} />)}
       </div>
     </div>
   );
@@ -170,6 +180,6 @@ function TextEditor({ frame, node, onCommit, onCancel }: { frame: FrameNode; nod
     if (onCommit(node.id, el.value, el.scrollHeight) === false) done.current = false;
   };
   return (
-    <textarea ref={ref} data-testid={`maker-text-editor-${node.id}`} aria-label={`Edit text ${node.name}`} defaultValue={node.text} maxLength={TEXT_NODE_MAX} spellCheck={false} onInput={grow} onBlur={commit} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); } }} style={{ ...(css as CSSProperties), resize: "none", border: 0, padding: 0, margin: 0, background: "transparent", outline: "none", overflow: "hidden", caretColor: "rgb(var(--brand))", boxShadow: "0 0 0 1.5px rgb(var(--brand))" }} />
+    <textarea ref={ref} data-testid={`maker-text-editor-${node.id}`} aria-label={`Edit text ${node.name}`} defaultValue={node.text} maxLength={TEXT_NODE_MAX} spellCheck={false} className="caret-brand ring-[1.5px] ring-brand" onInput={grow} onBlur={commit} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); } }} style={{ ...(css as CSSProperties), resize: "none", border: 0, padding: 0, margin: 0, background: "transparent", outline: "none", overflow: "hidden" }} />
   );
 }

@@ -39,7 +39,7 @@ export function MotionAuditionPanel({ doc, panelId, program, locked }: { doc: Y.
   return (
     <MotionContext.Provider value={host}>
       <MotionRenderer program={program} />
-      <p data-testid="motion-audition-status" role="status" className={note?.tone === "error" ? "mt-2 text-xs text-destructive" : "mt-2 text-xs text-muted-foreground"}>{note?.text ?? (frame ? `Applies to ${frame.name}` : "Its motion frame was deleted")}</p>
+      <p data-testid="motion-audition-status" role="status" className={note?.tone === "error" ? "mt-stack text-xs text-destructive" : "mt-stack text-xs text-muted-foreground"}>{note?.text ?? (frame ? `Applies to ${frame.name}` : "Its motion frame was deleted")}</p>
     </MotionContext.Provider>
   );
 }

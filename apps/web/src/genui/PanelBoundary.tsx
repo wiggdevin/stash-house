@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/ui";
 import { Component, createContext, Fragment, useContext, useMemo, type ReactNode } from "react";
 
 type RendererError = { source?: string; code?: string; message?: string };
@@ -22,7 +23,7 @@ export class PanelBoundary extends Component<Props, State> {
     return (
       <div data-testid="agent-generated-block" data-library={this.props.library} data-failed="" role="status" className="text-xs text-muted-foreground">
         This panel could not be shown.
-        {this.state.attempt < 1 && <> <button type="button" className="underline max-sm:min-h-11" onClick={this.retry}>Try again</button></>}
+        {this.state.attempt < 1 && <> <Button size="sm" variant="quiet" onClick={this.retry}>Try again</Button></>}
       </div>
     );
   }

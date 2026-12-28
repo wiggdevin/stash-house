@@ -24,7 +24,7 @@ export function recipeSize(options: GenOptions | null, choice: GenChoice | null,
   const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(aspect ?? "");
   if (!m || !options || !choice) return null;
   const w = Number(m[1]), h = Number(m[2]);
-  if (!(w > 0 && h > 0) || w === h) return null;
+  if (!(w > 0 && h > 0)) return null;
   const model = findModel(options, choice.model), long = levelSide(model?.resolution ? choice.resolution : model?.quality?.level ? choice.quality : null) ?? 1024;
   const r = w / h, clamp = (v: number) => Math.max(GEN_SIDE_MIN, Math.min(GEN_SIDE_MAX, Math.round(v)));
   return r >= 1 ? { width: clamp(long), height: clamp(long / r) } : { width: clamp(long * r), height: clamp(long) };

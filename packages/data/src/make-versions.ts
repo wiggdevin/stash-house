@@ -1,5 +1,5 @@
 import { MakeSchema, type Make, type MadeFrom } from "@stash/schema";
-import { MakeRevConflict, MakeStore } from "./makes";
+import { keepMakePictures, MakeRevConflict, MakeStore } from "./makes";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
@@ -30,6 +30,7 @@ export function commitMakeVersion(store: Store, input: { makeId: string; expectR
     const next = MakeSchema.parse({ ...cur, ...input.patch, rev: cur.rev + 1, updatedAt: now });
     store.prepare("UPDATE makes SET rev = ?, json = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(next.rev, JSON.stringify({ outputs: next.outputs, madeFrom: next.madeFrom, spec: next.spec }), now, input.makeId);
     store.prepare(INS).run(input.makeId, next.rev, input.kind, JSON.stringify(input.json(next.rev)), now);
+    if (input.patch) keepMakePictures(store, next);
     return next;
   });
 }

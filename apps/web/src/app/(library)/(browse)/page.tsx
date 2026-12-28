@@ -17,8 +17,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   return (
     <>
       <h1 className="sr-only">Library{pill ? `: ${pill.label}` : ""}</h1>
-      <PillRow active={pill?.slug ?? "all"} initial={listPills(store)} query={query} />
-      <LibraryGrid key={JSON.stringify(query)} query={query} initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }} label={pill ? pill.label : "Library"} empty={pill ? `Nothing in ${pill.label} yet.` : undefined} />
+      <LibraryGrid filters={<PillRow active={pill?.slug ?? "all"} initial={listPills(store)} query={query} />}
+        query={query} initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }} label={pill ? pill.label : "Library"} empty={pill ? `Nothing in ${pill.label} yet.` : undefined} />
     </>
   );
 }

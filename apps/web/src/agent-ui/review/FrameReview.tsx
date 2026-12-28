@@ -3,8 +3,9 @@ import { MessageSquareText } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { reviewAction, REVIEW_TTL_MS, type ReviewAction, type ReviewPreview, type ReviewRecipient, type ReviewShareResult } from "@/contracts/frame-review";
 import type { MakerNodes } from "@/maker-canvas/useMakerNodes";
+import { Button, Field } from "@/ui";
 import { discard, establishOwner, failure, request, ReviewError, useExpired, usePersonalReviews } from "./connect";
-import { clients, Comparison, field, FrozenImage, primary, ReviewDialog, target } from "./Reviews";
+import { clients, Comparison, FrozenImage, ReviewDialog } from "./Reviews";
 
 type Share = Extract<ReviewAction, { action: "reviewShare" }>;
 type Source = { canvasId: string; frameId: string; signature: string };
@@ -52,11 +53,11 @@ export function useFrameReview(canvasId: string, maker: MakerNodes, selection: s
   }
 
   return {
-    controls: frame && <div className="flex gap-1 border-b border-white/[.06] px-2 py-1"><button type="button" className={target} aria-haspopup="dialog" onClick={start}><MessageSquareText className="mr-2 inline size-4" aria-hidden />Review</button>{shared?.canvasId === canvasId && shared.frameId === frame.id && <button type="button" className={target} onClick={() => setCompare(true)}>Compare</button>}</div>,
+    controls: frame && <div className="flex gap-1 px-2 py-1"><Button variant="quiet" size="sm" icon={MessageSquareText} aria-haspopup="dialog" onClick={start}>Review</Button>{shared?.canvasId === canvasId && shared.frameId === frame.id && <Button variant="quiet" size="sm" onClick={() => setCompare(true)}>Compare</Button>}</div>,
     dialog: draft ? (
       <ReviewDialog title="Review frame" busy={busy} close={cancel}>
         {draft.preview ? <Approval key={draft.preview.previewId} preview={draft.preview} name={draft.name} busy={busy} stale={!sameFrame || draft.stale || signature(maker, draft.frameId) !== draft.signature} error={draft.error} refresh={sameFrame ? start : undefined} share={share} />
-          : draft.error ? <><p role="alert">{draft.error}</p>{sameFrame && <button type="button" className={primary} onClick={start}>Retry preview</button>}</> : <p role="status">Preparing preview…</p>}
+          : draft.error ? <><p role="alert" className="text-destructive">{draft.error}</p>{sameFrame && <Button onClick={start}>Retry preview</Button>}</> : <p role="status">Preparing preview…</p>}
       </ReviewDialog>
     ) : compare && shared ? <Comparison initial={shared.review} invitations={shared.invitations} preview={shared.preview} earlier={signature(maker, shared.frameId) !== shared.signature} close={(review) => { setShared({ ...shared, review, invitations: [] }); setCompare(false); }} /> : null,
   };
@@ -72,29 +73,28 @@ function Approval({ preview, name, busy, stale, error, refresh, share }: { previ
     <>
       <div className="grid items-start gap-4 sm:grid-cols-2">
         <figure><FrozenImage preview={preview} onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} /><figcaption className="mt-2 text-xs text-muted-foreground">JPEG · {preview.image.width} × {preview.image.height} · Revision {preview.revision.slice(0, 12)}</figcaption></figure>
-        <fieldset disabled={busy} className="min-w-0 space-y-2">
-          <label className="block space-y-1 text-xs">Label<input className={field} value={label} maxLength={120} onChange={(e) => { setLabel(e.target.value); setConfirmed(false); }} /></label>
-          {!label.trim() && <p role="status" className="text-xs text-amber-200">Enter a label for the reviewers.</p>}
-          <div className="grid grid-cols-[1fr_8rem] gap-2 text-xs text-muted-foreground"><span>Reviewer name</span><span>Direct MCP</span></div>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <Field label="Label" value={label} maxLength={120} onChange={(e) => { setLabel(e.target.value); setConfirmed(false); }} />
+          {!label.trim() && <p role="status" className="text-xs">Enter a label for the reviewers.</p>}
           {rows.map((row, i) => (
-            <div key={i} className="grid grid-cols-[minmax(0,1fr)_8rem] gap-2">
-              <input className={field} aria-label={`Reviewer ${i + 1}`} placeholder={`Reviewer ${i + 1}`} autoComplete="off" maxLength={60} value={row.name} onChange={(e) => edit(rows.map((r) => (r === row ? { ...r, name: e.target.value } : r)))} />
-              <select className={field} aria-label={`Destination ${i + 1}`} value={row.client} onChange={(e) => edit(rows.map((r) => (r === row ? { ...r, client: e.target.value as ReviewRecipient["client"] } : r)))}>{Object.entries(clients).map(([k, text]) => <option key={k} value={k}>{text}</option>)}</select>
+            <div key={i} className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-2">
+              <Field label={`Reviewer ${i + 1}`} autoComplete="off" maxLength={60} value={row.name} onChange={(e) => edit(rows.map((r) => (r === row ? { ...r, name: e.target.value } : r)))} />
+              <Field as="select" label={`Destination ${i + 1}`} value={row.client} onChange={(e) => edit(rows.map((r) => (r === row ? { ...r, client: e.target.value as ReviewRecipient["client"] } : r)))}>{Object.entries(clients).map(([k, text]) => <option key={k} value={k}>{text}</option>)}</Field>
             </div>
           ))}
-          {rows.every((r) => r.name.trim()) && label.trim() && !parsed.success && <p role="alert" className="text-xs text-amber-200">Use a different name for each reviewer.</p>}
-          <button type="button" className={target} onClick={() => edit(rows.length === 2 ? [...rows, { name: "", client: "codex" }] : rows.slice(0, 2))}>{rows.length === 2 ? "Add reviewer" : "Remove third reviewer"}</button>
+          {rows.every((r) => r.name.trim()) && label.trim() && !parsed.success && <p role="alert" className="text-xs text-destructive">Use a different name for each reviewer.</p>}
+          <Button variant="quiet" size="sm" onClick={() => edit(rows.length === 2 ? [...rows, { name: "", client: "codex" }] : rows.slice(0, 2))}>{rows.length === 2 ? "Add reviewer" : "Remove third reviewer"}</Button>
         </fieldset>
       </div>
-      <div className="space-y-2 border-t border-white/[.06] pt-3 text-[13px] leading-5">
-        <p>Invitations last up to {REVIEW_TTL_MS / 60_000} minutes and end on restart. Each grants access to this image and label, including visible text and people. A remote model may process them. Delivered pixels cannot be recalled.</p>
-        <p>Existing library or canvas pairings keep their broader access. You deliver each invitation privately. Anyone with its token can use it.</p>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2 font-medium text-white"><input type="checkbox" className="size-4 shrink-0 accent-white" checked={confirmed} disabled={busy} onChange={(e) => setConfirmed(e.target.checked)} />I confirmed each destination uses a fresh, image-capable client.</label>
+      <div className="space-y-2">
+        <p>Each invitation gives direct MCP access to this image and label, including visible text and people. A remote model may process them. Delivered pixels cannot be recalled.</p>
+        <p>You deliver each invitation privately. Anyone with its token can use it for up to {REVIEW_TTL_MS / 60_000} minutes or until restart. Existing library or canvas pairings keep their broader access.</p>
+        <label className="flex min-h-11 cursor-pointer items-center gap-2 font-medium"><input type="checkbox" className="size-4 shrink-0 accent-white" checked={confirmed} disabled={busy} onChange={(e) => setConfirmed(e.target.checked)} />I confirmed each destination uses a fresh, image-capable client.</label>
       </div>
       <div className="flex items-center justify-end gap-3">
-        {(error || problem) && <p className="flex-1 text-xs text-amber-200" role="alert">{error || problem}</p>}
-        {problem ? refresh && <button type="button" className={primary} disabled={busy} onClick={refresh}>Fresh preview</button>
-          : <button type="button" className={primary} disabled={busy || !loaded || !confirmed || !parsed.success} onClick={() => { if (parsed.success && parsed.data.action === "reviewShare") share(parsed.data); }}>{busy ? "Sharing…" : "Share"}</button>}
+        {(error || problem) && <p className="flex-1 text-sm text-destructive" role="alert">{error || problem}</p>}
+        {problem ? refresh && <Button disabled={busy} onClick={refresh}>Fresh preview</Button>
+          : <Button busy={busy} disabled={!loaded || !confirmed || !parsed.success} onClick={() => { if (parsed.success && parsed.data.action === "reviewShare") share(parsed.data); }}>Share</Button>}
       </div>
     </>
   );

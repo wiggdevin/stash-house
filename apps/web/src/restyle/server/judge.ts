@@ -7,7 +7,7 @@ import { readBodyCapped } from "@/agent-server/providers/types";
  * and a status only: never the key, a picture, a file name or the answer's text.
  */
 const URL_ = "https://api.typesafe.ai/v1/systemone", MODEL = "jev-latest", TIMEOUT_MS = 60_000, ANSWER_MAX = 1024 * 1024;
-const SIDE_MIN = 280, SIDE_MAX = 1568, INPUT_PIXELS = 64_000_000, FORMATS: ReadonlySet<string> = new Set(["png", "jpeg", "webp", "heif"]);
+const SIDE_MIN = 280, SIDE_MAX = 1568, INPUT_PIXELS = 64_000_000, FORMATS: ReadonlySet<string> = new Set(["png", "jpeg", "webp", "heif", "gif"]);
 export const JUDGE_SHARING = "The layout, the style and each result are also sent to TypeSafe (api.typesafe.ai), which scores how well the layout was kept and the look moved.";
 
 const judgeKey = (): string | null => { const k = process.env.STASH_JEV_KEY?.trim() ?? ""; return /^[\x21-\x7e]{8,512}$/.test(k) ? k : null; };

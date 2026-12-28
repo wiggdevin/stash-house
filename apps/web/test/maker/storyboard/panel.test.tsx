@@ -16,6 +16,7 @@ import { beatSheetFromMessage, beatSheetMessage, userMessageLine } from "@/maker
 import { addShot, readShots, setShotStill, STILL_SLOT } from "@/maker/storyboard/model";
 import { StoryboardLivePanel, StoryboardPanelHost } from "@/maker/storyboard/PanelHost";
 import { boardView, useBoard } from "@/maker/storyboard/store";
+import { Strip } from "@/maker/storyboard/Strip";
 import { makeBoard, peerDoc } from "./helpers";
 
 vi.mock("@/agent-ui/CanvasAgentLayer", () => ({ CanvasAgentLayer: () => null }));
@@ -138,6 +139,28 @@ describe("StoryboardPanelHost & generated panels", () => {
     outputs = [{ kind: "mp4", media: { root: "store", path }, width: 640, height: 360, bytes: 10, rev: 1, createdAt: "t" }];
     render(panel);
     expect((await screen.findByRole("link", { name: "Open animatic" })).getAttribute("href")).toBe(`/media/store/${path}`);
+  });
+});
+
+describe("Strip drag", () => {
+  it("moves the dragged thumbnail in the DOM, reorders on release and keeps the thumbnail an option", async () => {
+    vi.stubGlobal("PointerEvent", class extends MouseEvent { pointerId: number; pointerType: string; constructor(t: string, i: PointerEventInit = {}) { super(t, i); this.pointerId = i.pointerId ?? 1; this.pointerType = i.pointerType ?? "mouse"; } });
+    const { doc, ids } = board(3), onReorder = vi.fn(), onSelect = vi.fn(), had = Object.hasOwn(Element.prototype, "setPointerCapture");
+    if (!had) Element.prototype.setPointerCapture = () => {};
+    render(<Strip shots={readShots(doc, MAKE)} kids={new Map()} current={ids[0]!} playingId={ids[1]} onSelect={onSelect} onReorder={onReorder} />);
+    const thumb = screen.getByRole("option", { name: /^Shot 1 of 3: / });
+    expect([thumb.tagName, thumb.getAttribute("aria-selected"), thumb.dataset.shotId, thumb.style.touchAction]).toEqual(["BUTTON", "true", ids[0], "none"]);
+    expect(within(screen.getByRole("option", { name: /^Shot 2 of 3: / })).getByTestId("sb-thumb-playing").textContent).toBe("Playing");
+    const list = screen.getByRole("listbox", { name: "Shots" });
+    list.getBoundingClientRect = () => new DOMRect(0, 0, 400, 80);
+    fireEvent.pointerDown(thumb, { button: 0, clientX: 10, pointerId: 1 });
+    fireEvent.pointerMove(list, { clientX: 130, pointerId: 1 });
+    expect(thumb.dataset.dragging).toBe("true");
+    await waitFor(() => { expect(thumb.style.transform).toContain("translateX(120px)"); expect(thumb.style.transform).toContain("scale(1.06)"); expect(thumb.style.boxShadow).toContain("24px"); });
+    fireEvent.pointerUp(list, { clientX: 130, pointerId: 1 });
+    expect(onReorder).toHaveBeenCalledWith([ids[1], ids[0], ids[2]]);
+    expect(onSelect).toHaveBeenCalledWith(ids[0]);
+    if (!had) delete (Element.prototype as Partial<Element>).setPointerCapture;
   });
 });
 

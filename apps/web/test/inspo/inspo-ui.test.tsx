@@ -43,7 +43,7 @@ describe("ComponentSearch errors", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Search failed" }, { status: 500 })));
     render(<ComponentSearch initialQuery="bento grid" />);
     fireEvent.click(screen.getByTestId("inspo-components-search"));
-    expect(await screen.findByText("Search failed")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe("Search failed");
     expect(screen.queryByTestId("inspo-components-links")).toBeNull();
   });
 });

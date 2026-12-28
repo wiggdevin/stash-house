@@ -7,7 +7,7 @@ export interface ModelEntry extends ModelRow { settings: readonly CatalogSetting
 export interface ProviderTable { provider: GenProvider; livePrice: boolean; defaults: Record<GenMode, string>; models: readonly ModelEntry[]; }
 export interface GenChoice { model: string; resolution: string | null; quality: string | null; aspect: string; sourceCount: number; }
 export class ChoiceError extends Error {}
-interface ChoiceRequest { model?: string; resolution?: string; quality?: string; width?: number; height?: number; frame?: { width: number; height: number }; sourceCount: number; }
+interface ChoiceRequest { model?: string; resolution?: string; quality?: string; width?: number; height?: number; aspect?: string; frame?: { width: number; height: number }; sourceCount: number; }
 
 function catalogEntry(row: ModelRow): ModelEntry {
   const settings: CatalogSetting[] = [
@@ -57,9 +57,10 @@ export function normalizeChoice(table: ProviderTable, mode: GenMode, req: Choice
   const resolution = pick("resolution", entry.resolution, req.resolution), quality = pick("quality", entry.quality, req.quality);
   if (req.sourceCount > entry.maxSources)
     throw new ChoiceError(entry.maxSources ? `${entry.label} takes at most ${entry.maxSources} source ${entry.maxSources === 1 ? "image" : "images"}` : `${entry.label} takes no source images`);
+  const [aw, ah] = (req.aspect ?? "").split(":").map(Number), shape = req.frame ?? (aw && ah ? { width: aw, height: ah } : { width: req.width, height: req.height });
   const choice: GenChoice = {
     model: entry.id, resolution, quality, sourceCount: req.sourceCount,
-    aspect: req.frame ? nearestAspect(req.frame.width, req.frame.height, entry.aspects) : nearestAspect(req.width, req.height, entry.aspects),
+    aspect: nearestAspect(shape.width, shape.height, entry.aspects),
   };
   const lp = levelParam(entry), p = lp && entry[lp];
   if (req.frame && lp && p && req[lp] === undefined && frameFit(table, choice, req.frame).smaller) {

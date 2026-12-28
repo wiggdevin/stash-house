@@ -34,7 +34,7 @@ const [mergeRoute, savesRoute, saveByIdRoute, batchRoute, chromeRoute, undoRoute
   import("@/app/api/chrome/route"),
   import("@/app/api/agent/undo/route"),
 ]);
-const [boardsRoute, boardByIdRoute, reorderRoute, itemsRoute, itemByIdRoute, componentsRoute, componentByIdRoute, picksRoute, canvasRoute, videoRoute, v2c] = await Promise.all([
+const [boardsRoute, boardByIdRoute, reorderRoute, itemsRoute, itemByIdRoute, componentsRoute, componentByIdRoute, picksRoute, canvasRoute] = await Promise.all([
   import("@/app/api/boards/route"),
   import("@/app/api/boards/[id]/route"),
   import("@/app/api/boards/reorder/route"),
@@ -44,8 +44,6 @@ const [boardsRoute, boardByIdRoute, reorderRoute, itemsRoute, itemByIdRoute, com
   import("@/app/api/components/[id]/route"),
   import("@/app/api/picks/route"),
   import("@/app/api/canvases/[canvasId]/route"),
-  import("@/app/api/agent/video-to-component/route"),
-  import("@/agent-server/video-to-component"),
 ]);
 
 const store = () => getStore(fixtureScope());
@@ -122,7 +120,7 @@ function writes() {
 
 /**
  * The agent writes that recorded their (legacy) change after committing until this round: boards, items,
- * components, picks, canvases and video-to-component. Each now records inside its write.
+ * components, picks and canvases. Each now records inside its write.
  */
 function otherWrites() {
   const [x, y, z] = items(3);
@@ -146,10 +144,6 @@ function otherWrites() {
     canvases: store().listCanvasSummaries(),
     trash: new ReceiptStore(store()).listTrash(undefined, 200),
   });
-  const video = vi.spyOn(v2c, "videoToComponent").mockImplementation(async (_scope, _input, commit = (w) => w()) => ({
-    artifact: commit(() => new ComponentStore(store()).create({ title: "From video", runtime: "html", code: "<div>v</div>" })),
-    interactionModel: null, keyframes: 0, observed: null, coverage: null, warnings: [],
-  }) as never);
   const calls: Array<[string, (runId: string) => Promise<Response>]> = [
     ["create board", (r) => boardsRoute.POST(req("/api/boards", "POST", { title: uniq("Made") }, r))],
     ["update board", (r) => boardByIdRoute.PATCH(req(`/api/boards/${b1}`, "PATCH", { title: uniq("Renamed") }, r), idCtx(b1))],
@@ -171,9 +165,8 @@ function otherWrites() {
     ["remove pick", (r) => picksRoute.DELETE(req("/api/picks", "DELETE", { canvasId, itemId: z }, r))],
     ["rename canvas", (r) => canvasRoute.PATCH(req(`/api/canvases/${canvasId}`, "PATCH", { title: uniq("Renamed canvas") }, r), { params: Promise.resolve({ canvasId }) })],
     ["delete canvas", (r) => canvasRoute.DELETE(req(`/api/canvases/${canvasId}`, "DELETE", undefined, r), { params: Promise.resolve({ canvasId }) })],
-    ["video to component", (r) => videoRoute.POST(req("/api/agent/video-to-component", "POST", { itemId: x }, r))],
   ];
-  return { state, calls, video };
+  return { state, calls };
 }
 
 describe("an agent write commits only with its recorded change", () => {
@@ -240,9 +233,9 @@ describe("an agent write commits only with its recorded change", () => {
     expect(run.changeLabels ?? []).toEqual([]);
   });
 
-  it("refuses the board, item, component, pick, canvas and video writes too, whole, when the run is full or has no journal", async () => {
+  it("refuses the board, item, component, pick and canvas writes too, whole, when the run is full or has no journal", async () => {
     for (const journal of ["full", "null"] as const) {
-      const { state, calls, video } = otherWrites();
+      const { state, calls } = otherWrites();
       const run = liveRun(journal === "null" ? "null" : "none");
       if (journal === "full") run.changes = Array.from({ length: MAX_RUN_CHANGES }, (_, i) => ({ action: "noop", i }));
       const before = state();
@@ -253,8 +246,6 @@ describe("an agent write commits only with its recorded change", () => {
       }
       expect(state()).toBe(before);
       expect(run.changes ?? []).toHaveLength(journal === "full" ? MAX_RUN_CHANGES : 0);
-      // The video route refuses before the frame work starts.
-      expect(video).not.toHaveBeenCalled();
       vi.restoreAllMocks();
     }
   });
@@ -273,7 +264,7 @@ describe("an agent write commits only with its recorded change", () => {
     expect(actions).toEqual([
       "create_board", "update_board", "reorder_boards", "delete_board", "create_item", "update_item", "delete_item",
       "create_component", "update_component", "delete_component", "update_picks", "update_picks", "update_picks", "update_picks",
-      "rename_canvas", "delete_canvas", "create_component",
+      "rename_canvas", "delete_canvas",
     ]);
     expect(run.changes).toHaveLength(calls.length);
     // The same writes without a run header record nothing and are not refused.

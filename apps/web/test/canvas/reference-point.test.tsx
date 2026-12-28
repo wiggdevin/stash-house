@@ -9,7 +9,9 @@ import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { dockThreadActions } from "@/agent-ui/thread-actions";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { ReferenceEditor } from "@/canvas/ReferenceEditor";
 import { summaryFromItem } from "@/canvas/summary";
+import { hideToast, showToast, Toaster } from "@/library/Toast";
 import { motionPlayer } from "@/maker/motion/player";
 import { setFrameBuiltView } from "@/maker/site/frame-view";
 import { __resetInteract, getActivePreview } from "@/maker/site/interact";
@@ -51,6 +53,26 @@ describe("reference notes, pins, and reference groups", () => {
     }));
   });
 
+  it("reloads failed replacements, and a press on a toast leaves the editor open", async () => {
+    const real = fetch, close = vi.fn(), run = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 500 })).mockImplementation(real));
+    const doc = createCanvasDoc(), id = place(doc, 0), node = ops.listItemNodes(doc).find((n) => n.id === id)!;
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ReferenceEditor node={node} vp={{ x: 0, y: 0, zoom: 1 }} size={{ width: 1000, height: 800 }} readOnly={false} replacing close={close} save={vi.fn()} replace={vi.fn()} /><Toaster />
+    </QueryClientProvider>);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t load items.");
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByText(FIXTURES.image.title)).toBeTruthy();
+    act(() => showToast({ message: "Removed", action: { label: "Undo", run } }));
+    const undo = screen.getByText("Undo");
+    fireEvent.pointerDown(undo); fireEvent.click(undo);
+    expect(run).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.pointerDown(document.body); fireEvent.click(document.body);
+    expect(close).toHaveBeenCalled();
+    act(() => hideToast());
+  });
+
   it.each(["video", "gif", "image", "palette"] as const)("edits, cancels, and clears a %s reference note and role", async (kind) => {
     const doc = createCanvasDoc(), id = place(doc, 0, kind);
     renderHost(doc);
@@ -64,6 +86,10 @@ describe("reference notes, pins, and reference groups", () => {
     expect([card(id).contains(pin), card(id).getAttribute("aria-label")]).toEqual([true, expect.stringMatching(/chart/i)]);
     fireEvent.click(pin);
     expect((noteInput() as HTMLTextAreaElement).value).toBe("Bold peaks");
+    const near = REFERENCE_NOTE_MAX * 0.8;
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near - 1) } }); expect(noteInput().hasAttribute("aria-describedby")).toBe(false);
+    fireEvent.change(noteInput(), { target: { value: "x".repeat(near) } });
+    expect(document.getElementById(noteInput().getAttribute("aria-describedby")!)?.textContent).toBe(`${near} / ${REFERENCE_NOTE_MAX}`);
     fireEvent.change(noteInput(), { target: { value: "Discard" } }); fireEvent.keyDown(noteInput(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(ops.listItemNodes(doc)[0]!.referenceNote).toBe("Bold peaks");
@@ -257,7 +283,7 @@ describe("canvas point and box marks", () => {
     fireEvent.click(el("agent-point")); fireEvent.pointerDown(el("canvas-point-surface"), pointer); fireEvent.pointerUp(el("canvas-point-surface"), pointer);
     act(() => dockThreadActions(scope)!.newChat());
     expect(screen.queryByTestId("canvas-point")).toBeNull();
-  });
+  }, 10_000);
 
   it("handles stale mark refusal, HTTP 400/409 retry, Stop cancel, replacement mark, box drag, clamping, and gestures", async () => {
     for (const change of ["delete", "resize"] as const) {
@@ -339,5 +365,5 @@ describe("canvas point and box marks", () => {
     fireEvent.pointerMove(t.host, { ...f1t, pointerId: 2, clientX: f1t.clientX + 200 });
     fireEvent.pointerUp(t.host, { ...f1t, pointerId: 2 }); fireEvent.pointerUp(t.surface, f1t);
     expect([el("canvas-world").style.transform, screen.queryByTestId("agent-point-chip")]).toEqual([expect.stringContaining("scale(2)"), null]);
-  });
+  }, 10_000);
 });

@@ -310,7 +310,7 @@ describe("parallel dock", () => {
     expect(w3.first.cancelled || sec.cancelled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Stop Dusk" }));
     await waitFor(() => expect(sec.cancelled).toBe(true));
-    cleanup(); __resetAgentStores();
+    cleanup(); __resetAgentStores(); localStorage.clear(); // the next chat starts clean, not on the New chat above
 
     let reply!: (r: Response) => void;
     const s4 = await setup(() => new Promise<Response>((r) => (reply = r)));

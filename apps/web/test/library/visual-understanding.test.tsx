@@ -1,5 +1,7 @@
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeBoard, makeSummary, wrap } from "./_ui";
 
@@ -7,14 +9,14 @@ const router = vi.hoisted(() => ({ path: "/", push: vi.fn(), replace: vi.fn(), r
 vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => router.path, useSearchParams: () => new URLSearchParams() }));
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
 
-const { SearchBar, searchPath } = await import("@/library/SearchBar");
+const { searchPath } = await import("@/library/SearchBar");
 const { ExactColour } = await import("@/library/ExactColour");
 const { LibraryGrid } = await import("@/library/LibraryGrid");
-const { usePictures } = await import("@/agent-ui/dock/Pictures");
-const { Inbox } = await import("@/library/Inbox");
-const { SmartButton, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
+const { Picture, usePictures } = await import("@/agent-ui/dock/Pictures");
+const { Inbox, InboxCount } = await import("@/library/Inbox");
+const { SmartRule, searchRule, SmartPicks, PickButtons } = await import("@/library/boards/Smart");
 const { BoardManager } = await import("@/library/boards/Deletions");
-const { Activity } = await import("@/app/connect-assistant/Activity");
+const { Activity } = await import("@/app/(library)/(browse)/connect-assistant/Activity");
 const { InfoPanel } = await import("@/library/InfoPanel");
 const { Gallery } = await import("@/agent-ui/thread/Gallery");
 const { hideToast } = await import("@/library/Toast");
@@ -31,38 +33,70 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); hideToast(); fetcher.mockReset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const button = (name: string) => screen.getByRole("button", { name });
+const boardsMenu = () => fireEvent.click(button("More"));
 
-it("searches as you type and only hands the draft to chat on request", async () => {
-  const receive = vi.fn((e: Event) => e.preventDefault());
-  window.addEventListener("stash:ask-draft", receive);
-  try {
-    render(wrap(<SearchBar />));
-    const input = screen.getByRole("searchbox");
-    fireEvent.focus(input); fireEvent.change(input, { target: { value: "mist" } });
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
-    fireEvent.submit(input.closest("form")!);
-    expect(router.push).toHaveBeenCalledTimes(2);
-    expect(receive).not.toHaveBeenCalled();
-    fireEvent.focus(input);
-    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
-    fireEvent.keyDown(input, { key: "Enter", shiftKey: true, isComposing: true });
-    expect(receive).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(document.activeElement?.textContent).toContain("Shift+Enter");
-    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
-    expect((receive.mock.calls[0]![0] as CustomEvent).detail).toEqual({ text: "mist", files: [] });
-  } finally { window.removeEventListener("stash:ask-draft", receive); }
+it("refines an existing search after composition without a model request", async () => {
+  router.path = "/search";
+  render(wrap(<GlobalAgentDock />));
+  const input = screen.getByRole("searchbox");
+  fireEvent.focus(input);
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "mist" } });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(router.push).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input);
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=mist", { scroll: false }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(router.replace).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes("/api/agent/"))).toEqual([]);
+});
+
+it("clears typed search, cancels the debounce and refocuses the field", () => {
+  router.path = "/search";
+  render(wrap(<GlobalAgentDock />));
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "ink" } });
+  fireEvent.click(button("Clear search"));
+  expect(document.activeElement).toBe(input);
+  expect(input).toMatchObject({ value: "" });
+  expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+  expect(router.replace).toHaveBeenCalledWith("/search", { scroll: false });
+});
+
+it.each([0, 3])("only shows a nonzero Inbox count (%i)", async total => {
+  fetcher.mockResolvedValue(Response.json({ entries: [], pageInfo: { ...pageInfo, total }, dismissed: 0 }));
+  const { container } = render(wrap(<InboxCount />));
+  await waitFor(() => expect(container.textContent).toBe(total ? String(total) : ""));
 });
 
 it("keeps only the latest pasted picture and never sends two ranking requests together", async () => {
   let first!: (r: Response) => void;
   fetcher.mockImplementationOnce(() => new Promise(resolve => { first = resolve; })).mockResolvedValueOnce(Response.json({ imageQueryId: "latest_id" }));
-  render(wrap(<SearchBar />));
+  render(wrap(<GlobalAgentDock />));
   for (let i=0;i<2;i++) fireEvent.paste(document.body, { clipboardData: { files: [file] } });
   await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=latest_id", { scroll: false }));
   await act(async () => first(Response.json({ imageQueryId: "older_id" })));
   expect(router.push).toHaveBeenCalledTimes(1);
   expect(searchPath("nearColor=abcdef&kind=image", "", "latest_id")).toBe("/search?kind=image&imageQueryId=latest_id");
+});
+
+it.each(["study.heic", "study.tif"])("shows progress, never a broken picture, while a picked %s is turned into a JPEG", async name => {
+  const drawn: string[] = [], broken = () => screen.queryAllByLabelText("Picture unavailable").length + document.querySelectorAll(".lucide-image-off").length;
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = (f: File) => (drawn.push(f.name), `blob:${f.name}`); static revokeObjectURL = vi.fn(); });
+  let converted!: (r: Response) => void, flashed = 0;
+  fetcher.mockImplementation(async url => url.includes("/uploads/convert") ? new Promise<Response>(resolve => { converted = resolve; }) : Response.json({ imageQueryId: "q_1" }));
+  render(wrap(<GlobalAgentDock />));
+  const watch = new MutationObserver(() => { flashed += broken(); });
+  watch.observe(document.body, { childList: true, subtree: true });
+  fireEvent.change(screen.getByTestId("search-file"), { target: { files: [new File(["x"], name)] } });
+  const slot = await screen.findByRole("button", { name: "Remove search picture" });
+  await waitFor(() => expect(converted).toBeDefined());
+  expect([slot.querySelectorAll("img").length, slot.querySelectorAll(".lucide-loader-circle").length, broken()]).toEqual([0, 1, 0]);
+  await act(async () => converted(new Response("jpeg", { headers: { "content-type": "image/jpeg" } })));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/search?imageQueryId=q_1", { scroll: false }));
+  watch.disconnect();
+  // A browser cannot draw the HEIC itself: a tag for it would fail and show the broken picture.
+  expect([drawn, flashed]).toEqual([["study.jpg"], 0]);
 });
 
 it("shows an expired image instead of an empty results message", async () => {
@@ -84,7 +118,7 @@ it("leaves word matches in place beside a separately counted visual group", asyn
   fetcher.mockImplementation(async url => url.includes("semantic") ? Response.json({ group: "semantic", items: [makeSummary("similar")], pageInfo: { ...pageInfo, total: 8 }, coverage: { analysed: 12, total: 12 } }) : Response.json({}));
   render(wrap(<LibraryGrid query={{ q: "mist" }} initial={{ items: [makeSummary("word")], pageInfo }} />));
   expect((await screen.findByText(/Looks or feels like it/)).textContent).toContain("8");
-  expect(screen.getByTestId("grid-count").textContent).toBe("Matches 1");
+  expect(screen.getByTestId("grid-count").textContent).toBe("1 save");
 });
 
 it("limits pictures, isolates failures and obtains fresh handles for a reused file", async () => {
@@ -127,6 +161,62 @@ it("tells which pictures of a waiting send are still attached", async () => {
   expect(atSend.held(sent).map(p => p.id)).toEqual([sent[1]!.id]);
 });
 
+it("stops only the conversion of the picture that is removed, and drops one that was uploaded meanwhile", async () => {
+  const signals = new Map<string, AbortSignal>(), dropped: string[] = [], converted = new Map<string, () => void>(), uploaded = new Map<string, () => void>();
+  fetcher.mockImplementation(async (url, init) => {
+    if (init?.method === "DELETE") { dropped.push(url.split("/").at(-1)!); return Response.json({}); }
+    const { name } = (init!.body as FormData).get("file") as File;
+    if (init?.signal) signals.set(name, init.signal);
+    if (!url.includes("/uploads/convert")) return new Promise<Response>(resolve => uploaded.set(name, () => resolve(Response.json({ attachmentId: "ia_" + name }))));
+    return new Promise<Response>(resolve => converted.set(name, () => resolve(new Response("jpeg", { headers: { "content-type": "image/jpeg" } }))));
+  });
+  const { result } = renderHook(() => usePictures());
+  act(() => result.current.add([new File(["a"], "a.heic"), new File(["b"], "b.heic")]));
+  await waitFor(() => expect(converted.has("a.heic")).toBe(true));
+  await act(async () => converted.get("a.heic")!());
+  await waitFor(() => expect([converted.has("b.heic"), uploaded.has("a.jpg")]).toEqual([true, true]));
+  act(() => result.current.remove(result.current.entries[0]!)); // a.jpg is on its way to the server
+  expect([signals.get("b.heic")!.aborted, signals.get("a.jpg")?.aborted ?? false]).toEqual([false, false]);
+  await act(async () => uploaded.get("a.jpg")!());
+  await waitFor(() => expect(dropped).toEqual(["ia_a.jpg"]));
+  await act(async () => converted.get("b.heic")!());
+  await waitFor(() => expect(uploaded.has("b.jpg")).toBe(true));
+  await act(async () => uploaded.get("b.jpg")!());
+  await waitFor(() => expect(result.current.ready.map(p => p.id)).toEqual(["ia_b.jpg"]));
+});
+
+it("draws nothing, not a broken picture, before a picked picture has its address", () => {
+  expect(renderToString(<Picture file={file} className="size-8" />)).toBe('<span class="size-8"></span>');
+});
+
+it.each(["removed", "left with the page"])("stops converting a picture that was %s, so the next one does not wait for it", async how => {
+  const signals = new Map<string, AbortSignal>(), attached: string[] = [];
+  // The first conversion never ends by itself. Conversions run one at a time.
+  fetcher.mockImplementation(async (url, init) => {
+    const { name } = (init!.body as FormData).get("file") as File;
+    if (!url.includes("/uploads/convert")) { attached.push(name); return Response.json({ attachmentId: "ia_" + name }); }
+    signals.set(name, init!.signal!);
+    if (name === "slow.heic") return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
+    return new Response("jpeg", { headers: { "content-type": "image/jpeg" } });
+  });
+  const first = renderHook(() => usePictures()), second = renderHook(() => usePictures());
+  act(() => first.result.current.add([new File(["a"], "slow.heic")]));
+  await waitFor(() => expect(signals.has("slow.heic")).toBe(true));
+  act(() => second.result.current.add([new File(["b"], "next.heic")]));
+  expect([signals.get("slow.heic")!.aborted, signals.has("next.heic")]).toEqual([false, false]);
+  if (how === "removed") act(() => first.result.current.remove(first.result.current.entries[0]!)); else first.unmount();
+  expect(signals.get("slow.heic")!.aborted).toBe(true);
+  await waitFor(() => expect(second.result.current.ready).toHaveLength(1));
+  expect([attached, signals.get("next.heic")!.aborted]).toEqual([["next.jpg"], false]);
+});
+
+it("omits a zero count from the Inbox heading", async () => {
+  fetcher.mockResolvedValue(Response.json({ entries: [], pageInfo: { ...pageInfo, total: 0 }, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  await screen.findByText(/No saves to sort/);
+  expect(screen.getByRole("heading").textContent).toBe("Inbox");
+});
+
 it("moves focus to the next Inbox card, supports selection and undoes dismissal", async () => {
   const hidden = new Set<string>();
   fetcher.mockImplementation(async (url, init) => {
@@ -146,6 +236,20 @@ it("moves focus to the next Inbox card, supports selection and undoes dismissal"
   expect(hidden.size).toBe(2);
   fireEvent.keyDown(document.activeElement!, { key: "u" }); await screen.findByText("Tile a");
   expect(hidden.size).toBe(0);
+});
+
+it("marks an Inbox picture that is not in the library yet, saves it and keeps the keyboard on its row", async () => {
+  let saved = false;
+  fetcher.mockImplementation(async (url) => {
+    if (url.endsWith("/a/keep")) { saved = true; return Response.json({ item: FIXTURES.image }); }
+    return Response.json({ entries: ["a", "b"].map(id => ({ item: makeSummary(id), suggestions: [], ...(id === "a" && !saved ? { unsaved: true } : {}) })), pageInfo, dismissed: 0 });
+  });
+  render(wrap(<Inbox />));
+  expect(await screen.findAllByText("Not in your library yet")).toHaveLength(1);
+  const save = button("Save to library"); save.focus(); fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByText("Not in your library yet")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Save to library" })).toBeNull();
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Tile a"));
 });
 
 it("loads an Inbox picture only when its row comes near the screen", async () => {
@@ -198,10 +302,10 @@ it("distinguishes denied Inbox access from an empty or offline Inbox", async () 
 it("previews valid rules and exposes pin and exclude only on smart boards", async () => {
   const board = makeBoard("smart", "Study", { kind: "smart" });
   fetcher.mockImplementation(async url => Response.json(url.includes("/items") ? { items: [makeSummary("a")], pageInfo } : { board, rule: { q: "mist" }, pins: [], excludes: [], semantic: "none" }));
-  render(wrap(<><SmartButton /><SmartPicks id="smart"><PickButtons id="a" /></SmartPicks></>));
+  render(wrap(<><BoardManager boards={[]} label="Your boards" /><SmartPicks id="smart"><PickButtons id="a" /></SmartPicks></>));
   fireEvent.click(await screen.findByRole("button", { name: "Pin" }));
   await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.body === '{"itemId":"a","mode":"pin"}')).toBe(true));
-  fireEvent.click(button("Smart board")); fireEvent.change(screen.getByLabelText("Contains words"), { target: { value: "mist" } });
+  boardsMenu(); fireEvent.click(button("Smart board")); fireEvent.change(screen.getByLabelText("Contains words"), { target: { value: "mist" } });
   expect(await screen.findByText("1 match")).toBeTruthy();
   expect(searchRule({ q: "mist", favorite: "1" })).toBeNull();
   expect(searchRule({ q: "mist", kind: "image" })).toMatchObject({ q: "mist", kinds: ["image"] });
@@ -213,7 +317,9 @@ it("confirms the exact preview and can restore from history without a toast", as
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
   fireEvent.click(button("Options for One")); fireEvent.click(button("Delete board"));
   await screen.findByText(/4 items stay/); fireEvent.click(button("Delete"));
-  fireEvent.click(await screen.findByText("Deleted boards")); fireEvent.click(button("Undo"));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete board?" })).toBeNull());
+  expect(document.activeElement).toBe(button("More"));
+  boardsMenu(); fireEvent.click(button("Deleted boards")); fireEvent.click(button("Undo"));
   await screen.findByText("No deleted boards left.");
   expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["a"], digest: impact.digest }));
   expect(fetcher.mock.calls[2]?.[0]).toContain(id + "/undo");
@@ -363,6 +469,88 @@ it("keeps filing Undo through a view change and removes only fresh saves", async
   fireEvent.click(button("Undo Saved to Mood"));
   expect(fetcher.mock.calls.find(([,init]) => init?.method === "DELETE")?.[1]?.body).toBe('{"saveIds":["fresh"]}');
 });
+it("keeps the rest of an Inbox selection after acting on one save", async () => {
+  inboxFixture();
+  fireEvent.click(await screen.findByText("Select all shown"));
+  expect(screen.getByText("Deselect 2")).toBeTruthy();
+  fireEvent.click(button("Dismiss Tile a"));
+  expect(screen.getByText("Deselect 1")).toBeTruthy();
+  const label = await screen.findByText("Dismissed");
+  expect([label.getAttribute("role"), label.closest("button")]).toEqual(["status", null]);
+  expect(button("Undo Dismissed")).toBeTruthy();
+});
+it("keeps focus on the Inbox controls that change under it, so its shortcuts still work", async () => {
+  inboxFixture();
+  const all = await screen.findByRole("button", { name: "Select all shown" });
+  all.focus(); fireEvent.click(all);
+  expect([document.activeElement, all.textContent, all.getAttribute("aria-keyshortcuts")]).toEqual([all, "Deselect 2", "Escape"]);
+  const bulk = screen.getAllByRole("button", { name: "Choose board" })[0]!;
+  bulk.focus(); fireEvent.keyDown(bulk, { key: "Escape" });
+  expect([document.activeElement, all.textContent]).toEqual([all, "Select all shown"]);
+  fireEvent.click(all); fireEvent.keyDown(all, { key: "b" });
+  expect(screen.getByRole("dialog", { name: "Choose board" })).toBeTruthy();
+  fireEvent.click(await screen.findByText("Mood", { selector: "[role=dialog] button" }));
+  const undo = await screen.findByRole("button", { name: "Undo Saved to Mood" });
+  let removed!: (r: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise(resolve => { removed = resolve; }));
+  undo.focus(); fireEvent.click(undo);
+  expect([undo.isConnected, !!document.activeElement?.closest("[data-hotkey-boundary]")]).toEqual([false, true]);
+  await act(async () => removed(Response.json({ removed: 1 })));
+  const view = button("Dismissed · 0");
+  view.focus(); fireEvent.click(view);
+  expect(document.activeElement).toBe(button("Back to Inbox"));
+});
+it("keeps focus in Inbox while Retry loads", async () => {
+  fetcher.mockRejectedValueOnce(new TypeError("offline")).mockImplementation(() => new Promise(() => {}));
+  render(wrap(<Inbox />));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  retry.focus(); fireEvent.click(retry);
+  await waitFor(() => expect(retry.isConnected).toBe(false));
+  expect(document.activeElement?.hasAttribute("data-hotkey-boundary")).toBe(true);
+});
+it("renders only the Inbox row that changed", async () => {
+  const seen = new Set<string>();
+  const watch = (id: string) => ({ ...makeSummary(id), get title() { seen.add(id); return "Tile " + id; } });
+  const client = (await import("./_ui")).qc();
+  fetcher.mockImplementation(() => new Promise(() => {}));
+  client.setQueryDefaults(["inbox"], { structuralSharing: false });
+  client.setQueryData(["inbox", false], { entries: ["a","b","c"].map(id => ({ item: watch(id), suggestions: [] })), pageInfo, dismissed: 0 });
+  render(wrap(<Inbox />, client));
+  const row = screen.getByRole("article", { name: "Tile b" });
+  seen.clear(); fireEvent.keyDown(row, { key: "x" });
+  expect([...seen]).toEqual(["b"]);
+});
+it("leaves room for an Inbox title beside three suggestions and keeps their digits legible", async () => {
+  const suggestions = ["One","Two","Three"].map(title => ({ boardId: title, title, score: 1, reasons: [] }));
+  fetcher.mockImplementation(async () => Response.json({ entries: [{ item: makeSummary("a"), suggestions }], pageInfo, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  const shown = (await screen.findAllByText(/^(One|Two|Three)$/)).map(el => el.closest("button")!);
+  expect(shown.map(b => b.classList.contains("max-lg:hidden"))).toEqual([false, true, true]);
+  expect(screen.getByRole("article").className).toContain("sm:grid-cols-[auto_auto_minmax(10rem,1fr)_auto_auto]");
+  for (const b of shown) expect([...b.querySelector("kbd")!.classList].filter(c => /^(opacity|text-muted)/.test(c))).toEqual(["text-muted-foreground"]);
+});
+it("lists suggested boards first and files to the first match on Enter", async () => {
+  const entry = { item: makeSummary("a"), suggestions: [{ boardId: "z", title: "Study zinc", score: 1, reasons: [] }] };
+  fetcher.mockImplementation(async (url, init) => url === "/api/boards" ? Response.json({ boards: [makeBoard("m","Study mood"), makeBoard("z","Study zinc")] })
+    : init?.method === "POST" ? Response.json({ saves: [], createdIds: [], created: false }) : Response.json({ entries: [entry], pageInfo, dismissed: 0 }));
+  render(wrap(<Inbox />));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose board" }));
+  const input = await screen.findByLabelText("Find a board");
+  await waitFor(() => expect([...screen.getByRole("dialog").querySelectorAll("button")].map(b => b.textContent).filter(t => t?.startsWith("Study"))).toEqual(["Study zinc", "Study mood"]));
+  fireEvent.change(input, { target: { value: "study" } }); fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByText("Already on Study zinc")).toBeTruthy();
+  expect(JSON.parse(String(fetcher.mock.calls.find(([u]) => u === "/api/saves")?.[1]?.body))).toMatchObject({ boardId: "z", itemIds: ["a"] });
+});
+it("drops an Inbox selection that leaves the list", async () => {
+  let ids = ["a","b"];
+  fetcher.mockImplementation(async () => Response.json({ entries: ids.map(id => ({ item: makeSummary(id), suggestions: [] })), pageInfo, dismissed: 0 }));
+  const client = (await import("./_ui")).qc();
+  render(wrap(<Inbox />, client));
+  fireEvent.click(await screen.findByText("Select all shown"));
+  ids = ["b"];
+  await act(async () => { await client.invalidateQueries({ queryKey: ["inbox"] }); });
+  expect(await screen.findByText("Deselect 1")).toBeTruthy();
+});
 it("offers no undo for saves already on the board", async () => {
   inboxFixture([]);
   fireEvent.click((await screen.findAllByText("Mood"))[0]!);
@@ -372,7 +560,7 @@ it("offers no undo for saves already on the board", async () => {
 
 it("keeps the history entry while refining an existing search", async () => {
   router.path = "/search";
-  render(wrap(<SearchBar />));
+  render(wrap(<GlobalAgentDock />));
   const input = screen.getByRole("searchbox");
   fireEvent.change(input, { target: { value: "cloud" } });
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/search?q=cloud", { scroll: false }));
@@ -421,7 +609,7 @@ it("keeps a saved multi-kind rule and avoids double-counting overlapping results
   const page = { items: [makeSummary("same")], pageInfo };
   fetcher.mockImplementation(async url => Response.json(url.includes("/smart") ? { board, rule: { kinds: ["image","gif"], semantic: "mist" }, pins: [], excludes: [], semantic: "ready" }
     : url.includes("semantic") ? { group: "semantic", ...page, coverage: { analysed: 1, total: 1 } } : page));
-  render(wrap(<SmartButton id="smart" />)); fireEvent.click(button("Edit rule"));
+  render(wrap(<SmartRule id="smart" open close={vi.fn()} />));
   const kind = await screen.findByLabelText(/^Kind/);
   fireEvent.change(kind,{ target: { value: "image,gif" } });
   expect((kind as HTMLSelectElement).value).toBe("image,gif");
@@ -488,34 +676,69 @@ it("shows and keeps what another tab records while this one cannot store its own
 });
 
 it("checks board page impact and confirms using its digest", async () => {
-  const { BoardActions } = await import("@/library/BoardActions");
+  const { BoardTools } = await import("@/library/boards/BoardTools");
   const impact = { boardIds: ["one","two"], subBoards: 1, removedSaves: 5, keptItems: 3, digest: "a".repeat(64) };
   fetcher.mockImplementation(async () => Response.json({ impact, undoId: "bd_" + "a".repeat(32) }));
-  render(wrap(<BoardActions board={makeBoard("one","Root")} subBoardCount={1} />));
+  render(wrap(<BoardTools board={makeBoard("one","Root")} canDelete />));
+  fireEvent.click(button("More board actions"));
   fireEvent.click(button("Delete board"));
   await screen.findByText(/2 boards will be deleted/);
   expect(screen.getByText(/3 items stay/)).toBeTruthy();
   fireEvent.click(button("Delete"));
-  await waitFor(() => expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["one"], digest: impact.digest })));
-  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/boards/deletions");
+  await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === "/api/boards/deletions")[1]?.[1]?.body).toBe(JSON.stringify({ boardIds: ["one"], digest: impact.digest })));
 });
 it("hides owner controls and assistant activity without permission", async () => {
   const { AgentCapabilityProvider } = await import("@/agent-ui/capabilities");
   render(wrap(<AgentCapabilityProvider capabilities={{ agent: false, generation: false, authorityKey: "member" }}>
     <BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />
   </AgentCapabilityProvider>));
+  boardsMenu();
+  expect(button("Smart board")).toBeTruthy();
   expect(screen.queryByText("Select boards")).toBeNull();
   expect(screen.queryByLabelText("Options for One")).toBeNull();
   expect(screen.queryByText("Assistant activity")).toBeNull();
+  cleanup();
+  render(wrap(<BoardManager boards={[]} label="Your boards" />));
+  boardsMenu();
+  expect(screen.getByRole("link", { name: "Assistant activity" }).getAttribute("href")).toBe("/connect-assistant#activity");
 });
 it("checks only selected board thumbnails", () => {
   render(wrap(<BoardManager boards={[{ ...makeBoard("a","One"), coverUrl: null }]} label="Your boards" />));
-  fireEvent.click(button("Select boards"));
+  boardsMenu(); fireEvent.click(button("Select boards"));
   const choice = button("Select One");
+  expect(document.activeElement).toBe(choice);
   expect(choice.querySelector(".lucide-check")).toBeNull();
   fireEvent.click(choice);
   expect(choice.querySelector(".lucide-check")).toBeTruthy();
   expect(choice.className).toContain("aspect-[4/3]");
+  expect(button("Delete 1")).toBeTruthy();
+  fireEvent.click(button("Cancel"));
+  expect(document.activeElement).toBe(button("More"));
+});
+it("keeps focus on a board tile when its options close or start a selection", () => {
+  render(wrap(<BoardManager boards={["One","Two"].map(t => ({ ...makeBoard(t,t), coverUrl: null }))} label="Sub-boards" />));
+  fireEvent.click(button("Options for Two"));
+  const select = button("Select");
+  select.focus(); fireEvent.keyDown(select, { key: "Escape" });
+  expect(document.activeElement).toBe(button("Options for Two"));
+  fireEvent.click(button("Options for Two")); fireEvent.click(button("Select"));
+  expect(document.activeElement).toBe(button("Select Two"));
+  fireEvent.click(button("Cancel"));
+  expect(document.activeElement).toBe(button("Select boards"));
+});
+it("names smart boards on their tiles", () => {
+  render(wrap(<BoardManager boards={[{ ...makeBoard("a","One",{ kind: "smart" }), coverUrl: null }, { ...makeBoard("b","Two",{ itemCount: 1 }), coverUrl: null }]} label="Your boards" />));
+  expect(screen.getAllByTestId("board-tile").map(t => t.getAttribute("aria-label"))).toEqual(["One, 0 items, smart board", "Two, 1 item"]);
+});
+it("ignores empty entries in comma-separated smart rules", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], pageInfo: { ...pageInfo, total: 0 } }));
+  render(wrap(<SmartRule open close={vi.fn()} />));
+  fireEvent.change(screen.getByLabelText("Board name"), { target: { value: "Study" } });
+  fireEvent.change(screen.getByLabelText(/^Tags/), { target: { value: "mist, ," } });
+  const create = button("Create smart board") as HTMLButtonElement;
+  expect(create.disabled).toBe(false);
+  fireEvent.click(create);
+  await waitFor(() => expect(fetcher.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body).toBe('{"title":"Study","rule":{"tags":["mist"]}}'));
 });
 
 it("moves the dock aside for a gallery, collapses when narrow and restores the trigger", () => {
@@ -562,6 +785,7 @@ it("shows a neutral picker and removable colour filter", () => {
   render(wrap(<><ExactColour apply={vi.fn()} /><LibraryGrid query={{ nearColor: "abcdef" }} initial={{items: [],pageInfo}} /></>));
   expect((screen.getByLabelText("Pick a colour") as HTMLInputElement).value).toBe("#7b7b7b");
   expect(screen.getByLabelText(/Colour code/)).toBeTruthy();
+  fireEvent.click(button("Colour"));
   fireEvent.click(button("Remove colour #abcdef"));
   expect(router.push).toHaveBeenCalledWith("/", { scroll: false });
 });
@@ -635,6 +859,13 @@ it("recovers a related ranking without replacing the first tile", async () => {
   fireEvent.click(button("More like this"));
   await screen.findByLabelText("Tile next");
   expect(screen.getByLabelText("Tile first")).toBe(first);
+});
+it("renders nothing when no picture is related", async () => {
+  const { RelatedMatches } = await import("@/library/RelatedMatches");
+  fetcher.mockImplementation(async () => Response.json({ group: "semantic", items: [], pageInfo: { ...pageInfo, total: 0 }, coverage: { analysed: 12, total: 12 } }));
+  const { container } = render(wrap(<RelatedMatches query={{ q: "warm" }} />));
+  expect(screen.getByText("Looking for similar pictures…")).toBeTruthy();
+  await waitFor(() => expect(container.childElementCount).toBe(0));
 });
 it("retries pending facets using just one ranking", async () => {
   const { useFacets } = await import("@/library/pills/use-pills");

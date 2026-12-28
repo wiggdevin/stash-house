@@ -1,8 +1,9 @@
 import { brandKitPayload, deriveBrandKit } from "@stash/maker/brand";
 import type { CanvasItemNode, StashItem } from "@stash/schema";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { KindRenderer } from "@/contracts";
 import { fillPrompt } from "@/kinds/prompt";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { Player } from "@/kinds/shared/player";
@@ -104,5 +105,53 @@ describe("fillPrompt, parts naming & design-kit specimen", () => {
     cleanup();
     render(<Detail item={{ ...FIXTURES["design-kit"], payload: { ...FIXTURES["design-kit"].payload, palette: FIXTURES["design-kit"].payload.palette.slice(0, 1) } }} part={null} />);
     expect(screen.queryByTestId("kit-specimen")).toBeNull();
+  });
+});
+
+describe("detail actions without the library", () => {
+  const detail = (item: StashItem) => {
+    const Detail = (KIND_RENDERERS[item.kind] as KindRenderer).Detail;
+    return render(<Detail item={item} part={null} onPartChange={() => undefined} />);
+  };
+
+  it("copies a kit token from its icon and says when copying failed", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const kit = FIXTURES["design-kit"];
+    detail({ ...kit, payload: { ...kit.payload, tokens: [{ token: "--radius", value: "4px" }] } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy token --radius" }));
+    expect(writeText).toHaveBeenCalledWith("--radius: 4px");
+    await waitFor(() => expect(screen.getByTestId("kit-token-copy-0").dataset.state).toBe("copied"));
+    cleanup();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    detail(FIXTURES.palette);
+    fireEvent.click(screen.getByRole("button", { name: "Copy all hex values" }));
+    await waitFor(() => expect(screen.getByTestId("palette-copy-all").textContent).toBe("Copy failed"));
+  });
+
+  it("expands the build prompt and opens the demo and the PDF in a new tab", () => {
+    const site = FIXTURES["site-template"], guide = FIXTURES["brand-guideline"];
+    detail({ ...site, payload: { ...site.payload, prompt: "Build a site.", demoUrl: "https://example.com/demo" } });
+    const toggle = screen.getByRole("button", { name: "Expand prompt" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Collapse prompt" }).getAttribute("aria-expanded")).toBe("true");
+    const demo = screen.getByTestId("site-demo");
+    expect([demo.getAttribute("href"), demo.getAttribute("target"), demo.getAttribute("rel")]).toEqual(["https://example.com/demo", "_blank", "noopener noreferrer"]);
+    cleanup();
+    detail({ ...site, payload: { ...site.payload, demoUrl: "javascript:alert(1)" } });
+    expect(screen.queryByTestId("site-demo")).toBeNull();
+    cleanup();
+    detail({ ...guide, payload: { ...guide.payload, pdf: { root: "remote", url: "https://example.com/guide.pdf" } } });
+    expect(screen.getByTestId("guideline-pdf").getAttribute("href")).toBe("https://example.com/guide.pdf");
+  });
+
+  it("lets a tall canvas sheet scroll, but not a tiny one", () => {
+    const Sheet = KIND_RENDERERS.video.Sheet, item = FIXTURES.video;
+    for (const [width, scrolls] of [[600, true], [100, false]] as const) {
+      render(<Sheet item={item} node={nodeFor(item)} screenWidth={width} onViewChange={() => undefined} />);
+      expect(screen.getByTestId("item-sheet").classList.contains("overflow-auto")).toBe(scrolls);
+      cleanup();
+    }
   });
 });

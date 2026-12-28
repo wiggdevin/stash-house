@@ -110,8 +110,8 @@ describe("GET /api/items?favorite=1 & search page", () => {
 
     const { default: SearchPage } = await import("@/app/(library)/(browse)/search/page");
     const gridOf = async (sp: Record<string, string>) => {
-      const tree = (await SearchPage({ searchParams: Promise.resolve(sp) })) as { props: { children: { props: unknown }[] } };
-      return tree.props.children.at(-1)!.props as { query: Record<string, unknown>; initial: ItemsPage; empty: string };
+      const tree = (await SearchPage({ searchParams: Promise.resolve(sp) })) as { props: unknown };
+      return tree.props as { query: Record<string, unknown>; initial: ItemsPage; empty: string };
     };
     const favs = await gridOf({ favorite: "1" });
     expect(favs.initial.items.map((s) => s.id)).toEqual(expect.arrayContaining([image.id, font.id]));

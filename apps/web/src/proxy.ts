@@ -6,7 +6,9 @@ import { publicHostAllowed, readAuthConfig } from "@/lib/auth/config";
 import { actorMemberships, requestSession, resolveRequestContext, workspacePath, WORKSPACE_HEADER } from "@/lib/auth/context";
 import { runMarked, runOnlyPath } from "@/lib/auth/run-context";
 import { operatorAllowed } from "@/lib/auth/context";
+import { HEALTH_PATH, localHealthCheck } from "@/lib/auth/local-health";
 import { matchingPage, pathPolicy } from "@/lib/auth/route-policy";
+import { readSignedMedia } from "@/lib/auth/signed-media";
 
 export function hostAllowed(host: string | null): boolean {
   return loopbackHostHeader(host);
@@ -45,10 +47,21 @@ export function proxy(req: NextRequest): NextResponse {
       if(!result.ok || result.context.credentialKind!=="run")return denied(403);
       return privateResponse(NextResponse.next({request:{headers}}));
     }
+    // A rewrite, not next(): Next cuts a ".rsc" ending off the path before this check sees it, and next() would go on to
+    // that other address. A rewrite can only reach the health route, which checks the address as it was sent.
+    if (localHealthCheck(req)) return privateResponse(NextResponse.rewrite(new URL(HEALTH_PATH, req.url), {request:{headers}}));
     if (!publicHostAllowed(req, cfg)) return denied(403);
     if (pathPolicy(path, req.method) === "auth") return privateResponse(NextResponse.next({request:{headers}}));
     if (safe(req.method) && staticAsset(path)) return NextResponse.next({request:{headers}});
     const scoped = workspacePath(path);
+    // No session: the signature in the address is the permission, for this one file. The route checks it again.
+    if (scoped && pathPolicy(scoped.path, req.method) === "signed") {
+      if (!safe(req.method) || readSignedMedia(scoped.path)?.scope.workspaceId !== scoped.workspaceId) return denied(403);
+      headers.delete("cookie");
+      const target = new URL(req.url);
+      target.pathname = scoped.path;
+      return privateResponse(NextResponse.rewrite(target, {request:{headers}}));
+    }
     const session = requestSession(req);
     if (!session) {
       if (safe(req.method) && !dataPath(scoped?.path ?? path)) return privateResponse(NextResponse.redirect(cfg.origin + "/auth/sign-in", 303));
@@ -64,7 +77,7 @@ export function proxy(req: NextRequest): NextResponse {
     const result = resolveRequestContext(req);
     if (!result.ok) return denied(result.status);
     const policy = pathPolicy(scoped.path, req.method);
-    if (!policy || policy === "auth" || policy.startsWith("fenced") || runOnlyPath(scoped.path)) return denied(403);
+    if (!policy || policy === "auth" || policy === "loopback" || policy.startsWith("fenced") || runOnlyPath(scoped.path)) return denied(403);
     if (policy==="operator" && !operatorAllowed(result.context))return denied(403);
     headers.set(WORKSPACE_HEADER, result.context.workspaceId);
     const target = new URL(req.url);

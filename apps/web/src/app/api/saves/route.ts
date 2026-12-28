@@ -1,4 +1,4 @@
-import { addSavesWithChange, isStoreChangeEmpty, removeSavesWithChange } from "@stash/data";
+import { addSavesWithChange, isStoreChangeEmpty, keepItem, removeSavesWithChange } from "@stash/data";
 import { CreateSaveInputSchema, MADE_BOARD_ID, RemoveSavesInputSchema, SavedItemsQuerySchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -51,6 +51,7 @@ export const POST = jsonRoute(path, "POST", CreateSaveInputSchema, ({ boardId, i
     if (res || !board) return res!;
     const existing = new Set(store.listSaves(boardId).map(s => s.id));
     const saves = store.addSaves(boardId, itemIds, part ?? null);
+    for (const id of itemIds) keepItem(store, id);
     const created = store.getBoard(boardId)!.itemCount > board.itemCount;
     const createdIds = [...new Set(saves.map(s => s.id).filter(id => !existing.has(id)))];
     return Response.json({ saves, created, createdIds }, { status: created ? 201 : 200 });

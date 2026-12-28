@@ -1,6 +1,6 @@
 "use client";
 import { acceptsSaves } from "@/library/types";
-import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { appPath, InsightsStatusResponseSchema, type ItemsPage } from "@stash/schema";
 import { readPage, waitForPicture } from "./ranked-page";
@@ -79,7 +79,10 @@ export function useLatestMutation<TVars, TData>(fn: (v: TVars) => Promise<TData>
   });
 }
 
+export function invalidateLibrary(qc: QueryClient): void {
+  for (const queryKey of [["inbox"], ["items"], ["facets"], ["canvas-tray"], keys.boards(), ["board"], ["saves"]]) void qc.invalidateQueries({ queryKey });
+}
 export function useInvalidateLibrary() {
   const qc = useQueryClient();
-  return () => { for (const queryKey of [["inbox"], ["items"], keys.boards(), ["board"], ["saves"]]) void qc.invalidateQueries({ queryKey }); };
+  return () => invalidateLibrary(qc);
 }

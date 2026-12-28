@@ -57,7 +57,7 @@ it("classifies every method, re-export, implicit HEAD/OPTIONS, page and metadata
 it("shipping app code has no raw Store constructor or DB prepare call", () => {
   expect(scan(() => true, (n, tree, f, fail) => {
     if (ts.isNewExpression(n) && n.expression.getText(tree) === "Store") fail(`${f}: new Store`);
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "prepare" && !(f.endsWith("/agent-server/runner.ts") && n.expression.expression.getText(tree) === "driver")) fail(`${f}: ${n.expression.getText(tree)}`);
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "prepare" && !(/\/agent-server\/(?:motion\/)?runner\.ts$/.test(f) && n.expression.expression.getText(tree) === "driver")) fail(`${f}: ${n.expression.getText(tree)}`);
   })).toEqual([]);
 });
 it("client code does not contain bare data-route literals", () => {

@@ -774,64 +774,7 @@ describe("API route hardening, receipt recording, and undo", () => {
     });
   });
 
-  describe("video-to-component and research route schemas", () => {
-    it("validates startMs/endMs/sampleFrames/part on /api/agent/video-to-component", async () => {
-      const v2cModule = await import("@/agent-server/video-to-component");
-      const spy = vi.spyOn(v2cModule, "videoToComponent").mockResolvedValue({
-        artifact: {
-          id: "cmp_1",
-          title: "Test",
-          version: 1,
-          runtime: "html",
-          code: "<div/>",
-          css: "",
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        interactionModel: {},
-        keyframes: 4,
-        observed: true,
-        coverage: "window",
-        warnings: [],
-      });
-      const v2cRoute = await import("@/app/api/agent/video-to-component/route");
-
-      // Invalid endMs <= startMs
-      const badRes = await v2cRoute.POST(
-        jsonReq("/api/agent/video-to-component", "POST", {
-          itemId: "item_1",
-          startMs: 2000,
-          endMs: 1000,
-        }),
-      );
-      expect(badRes.status).toBe(400);
-
-      // Valid extended params forwarded
-      const okRes = await v2cRoute.POST(
-        jsonReq("/api/agent/video-to-component", "POST", {
-          itemId: "item_1",
-          part: "clip-1",
-          startMs: 500,
-          endMs: 2500,
-          sampleFrames: 6,
-          title: "Demo",
-        }),
-      );
-      expect(okRes.status).toBe(201);
-      expect(spy).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          itemId: "item_1",
-          part: "clip-1",
-          startMs: 500,
-          endMs: 2500,
-          sampleFrames: 6,
-          title: "Demo",
-        }),
-      );
-      spy.mockRestore();
-    });
-
+  describe("research route schema", () => {
     it("accepts optional query with url and forwards mode on /api/agent/research", async () => {
       const researchMod = await import("@/agent-server/research");
       const spy = vi.spyOn(researchMod, "researchWeb").mockResolvedValue({ results: [], warnings: [] });

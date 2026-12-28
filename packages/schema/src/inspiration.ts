@@ -57,3 +57,32 @@ export const AddInspirationInputSchema = z.strictObject({
   })).min(1).max(INSPIRATION_RESULTS_MAX),
 }).refine((v) => (v.brief === undefined) !== (v.collectionId === undefined), "give either brief (a new collection) or collectionId (add to one)");
 export type AddInspirationInput = z.infer<typeof AddInspirationInputSchema>;
+
+/** "Closest to your saves": a collection ordered by how near each picture is to what its owner already saved. */
+export const TASTE_BOARDS_MAX = 100;
+/** `?boards=a&boards=b`: ordinary or library boards to learn from. None given means every ordinary board plus favourites. Only the owner's own saves count. */
+export const TasteBoardsSchema = z.array(z.string().min(1).max(200)).max(TASTE_BOARDS_MAX);
+const count = z.number().int().min(0), place = count.max(INSPIRATION_RESULTS_MAX - 1);
+/** How many saved pictures the order rests on, and how many boards they came from. */
+const learnedFrom = z.object({ items: count, boards: count });
+export const InspirationTasteSchema = z.discriminatedUnion("ready", [
+  z.object({
+    ready: z.literal(true),
+    learnedFrom,
+    /** Closest first. `near` is the one saved item most like the find; `boardId` is null when only a favourite. */
+    order: z.array(z.object({ index: place, near: z.object({ itemId: z.string(), title: z.string(), boardId: z.string().nullable() }) })),
+    /** Finds with no picture to compare, in collected order. They follow the ordered ones. */
+    unread: z.array(place),
+    /** Time ran out: some of `unread` are still being read, so asking again can answer with a fuller, different order. */
+    partial: z.boolean(),
+  }),
+  z.object({
+    ready: z.literal(false),
+    learnedFrom,
+    /** The fewest saved pictures an order can rest on. */
+    needed: count,
+    /** too_few_saves: not enough is saved. too_few_read: enough is saved, but too few of its pictures are analysed (they wait their turn, or cannot be read). */
+    reason: z.enum(["too_few_saves", "too_few_read"]),
+  }),
+]);
+export type InspirationTaste = z.infer<typeof InspirationTasteSchema>;

@@ -8,6 +8,8 @@ import { selection } from "@/library/stores";
 import { createStore, lsGet, lsSet, useStore } from "./shared";
 import {
   clientCommandRefusal,
+  isNewChatCommand,
+  NEW_CHAT_ACTION,
   registerClientCommandExecutor,
   type ClientCommandMeta,
   type ClientCommandRefusal,
@@ -3144,6 +3146,14 @@ export async function executeClientCommand(
       case "interact_preview": {
         if (typeof window === "undefined") {
           return finish(failure("unavailable", "Window is not available."));
+        }
+        if (isNewChatCommand(command)) {
+          const confirmed = meta.newChatConfirmed;
+          if (!confirmed) return finish(failure("unavailable", "Only a chat in this tab can start a new chat."));
+          const outcome = await finish(succeed(commandId, { actionId: NEW_CHAT_ACTION, starts: "when this reply has finished", oldChat: "kept in Chat history" }, { kind: "no_push" }));
+          // Only on the server's yes, in time: a refused, lost or late answer leaves the chat as it is.
+          if (outcome.ok && outcome.delivery === "delivered" && !pastDeadline(meta.expiresAt)) confirmed();
+          return outcome;
         }
         // A handler never gets longer than the command's deadline leaves.
         const timeoutMs = Math.max(

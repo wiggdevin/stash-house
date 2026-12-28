@@ -388,7 +388,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
       get_component: { artifactId: "cmp_1" },
       create_component: { title: "Dial", runtime: "html", code: "<button>Go</button>", pinToCanvas: true },
       update_component: { artifactId: "cmp_1", css: "button { color: red; }" },
-      video_to_component: { itemId: "v1", runtime: "react", startMs: 0, endMs: 2500, sampleFrames: 6 },
+      video_to_component: { itemId: "v1" },
       undo_run: { receiptId: "rc_1" },
     };
 
@@ -420,7 +420,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     bad(WORKSPACE_AGENT_TOOL_INPUTS.manage_chrome, { action: "remove_tool" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.manage_chrome, { action: "reorder_tools" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.update_component, { artifactId: "cmp_1" });
-    bad(WORKSPACE_AGENT_TOOL_INPUTS.video_to_component, { itemId: "v1", startMs: 3000, endMs: 1000 });
+    bad(WORKSPACE_AGENT_TOOL_INPUTS.video_to_component, { itemId: "v1", runtime: "react" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.undo_run, {});
   });
 });

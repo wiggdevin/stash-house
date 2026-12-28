@@ -2,6 +2,9 @@
 // this transport instead. Captions are chosen from the picture's average colour (decoded with ffmpeg), and embeddings
 // come from a fixed concept table, so "evening sky by the sea" and "sunset over calm ocean" share a concept and no word.
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resolveFfmpeg } from "@stash/maker/clip";
 
 export type FakeCall = { path: string; body: Record<string, unknown> };
@@ -23,8 +26,12 @@ export function embedText(text: string): number[] {
 }
 
 export function averageColor(jpegBase64: string): [number, number, number] {
-  const out = spawnSync(resolveFfmpeg()!.ffmpeg, ["-v", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "pipe:1"], { input: Buffer.from(jpegBase64, "base64") });
-  const b = out.stdout;
+  // Read from a file: a synchronous call that feeds its child over a pipe can wait forever.
+  const dir = mkdtempSync(join(tmpdir(), "fake-ollama-")), file = join(dir, "image.jpg"); let b: Buffer | null;
+  try {
+    writeFileSync(file, Buffer.from(jpegBase64, "base64"));
+    b = spawnSync(resolveFfmpeg()!.ffmpeg, ["-nostdin", "-v", "error", "-f", "mjpeg", "-i", file, "-vf", "scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "pipe:1"], { timeout: 30_000, killSignal: "SIGKILL" }).stdout;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
   if (!b || b.length < 3) throw new Error("fake ollama could not decode the image");
   return [b[0]!, b[1]!, b[2]!];
 }
@@ -56,7 +63,7 @@ export function fakeOllama(opts: { down?: () => boolean } = {}) {
 
 /** A small synthetic picture: a two-tone gradient so k-means has more than one cluster. */
 export function syntheticImage(hex: string, hex2 = hex, size = "96x64", format: "png" | "jpg" = "png"): Uint8Array {
-  const out = spawnSync(resolveFfmpeg()!.ffmpeg, ["-v", "error", "-f", "lavfi", "-i", `gradients=s=${size}:c0=0x${hex}:c1=0x${hex2}:n=2:seed=1`, "-frames:v", "1", "-f", "image2pipe", "-c:v", format === "png" ? "png" : "mjpeg", "pipe:1"]);
+  const out = spawnSync(resolveFfmpeg()!.ffmpeg, ["-v", "error", "-f", "lavfi", "-i", `gradients=s=${size}:c0=0x${hex}:c1=0x${hex2}:n=2:seed=1`, "-frames:v", "1", "-f", "image2pipe", "-c:v", format === "png" ? "png" : "mjpeg", "pipe:1"], { timeout: 30_000, killSignal: "SIGKILL" });
   if (out.status !== 0 || !out.stdout?.length) throw new Error(`ffmpeg could not make a test image: ${out.stderr}`);
   return new Uint8Array(out.stdout);
 }

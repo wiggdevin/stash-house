@@ -73,7 +73,8 @@ describe("conversationRefs", () => {
 
     const lateTurns = [[estimate("e1", "a_late")], [result("v1", "view_items", [`u_${hex(5)}`, "syn-b"])]];
     expect(conversationRefs(stored(...lateTurns), { a_late: job(5, "a_late", "success") }).map((r) => [r.n, r.kind, r.itemId])).toEqual([[1, "result", `u_${hex(5)}`], [2, "reference", "syn-b"]]);
-    expect(conversationRefs(stored(...lateTurns), { a_late: job(5, "a_late", "in_progress") }).map((r) => [r.n, r.itemId, r.status])).toEqual([[1, null, "pending"], [2, "syn-b", "ready"]]);
+    expect(conversationRefs(stored(...lateTurns), { a_late: job(5, "a_late", "in_progress") }).map((r) => [r.n, r.itemId, r.status, r.running])).toEqual([[1, null, "pending", true], [2, "syn-b", "ready", undefined]]);
+    expect(conversationRefs(stored(...lateTurns))[0]).not.toHaveProperty("running");
   });
 
   it("validates itemGridIds and ChatRequest.pickedRefs", () => {

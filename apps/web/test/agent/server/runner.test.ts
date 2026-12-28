@@ -81,7 +81,7 @@ describe("chat runner", () => {
     expect(events.at(-1)).toEqual({ type: "done", conversationId: start.conversationId, answer: "Found two.", toolCalls: 2, toolErrors: 1, failedTools: ["get_item"] });
 
     const run = runs().at(-1)!, cfgAt = run.argv.indexOf("--mcp-config"), srv = JSON.parse(run.argv[cfgAt + 1]!).mcpServers.stash;
-    expect([...run.argv.slice(0, cfgAt + 1), "<json>", ...run.argv.slice(cfgAt + 2)]).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", "<json>", "--permission-mode", "dontAsk", "--allowedTools", run.argv[run.argv.indexOf("--allowedTools") + 1], "--append-system-prompt", run.argv[run.argv.indexOf("--append-system-prompt") + 1], "--model", "claude-sonnet-5-6"]);
+    expect([...run.argv.slice(0, cfgAt + 1), "<json>", ...run.argv.slice(cfgAt + 2)]).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", "<json>", "--permission-mode", "dontAsk", "--allowedTools", run.argv[run.argv.indexOf("--allowedTools") + 1], "--append-system-prompt", run.argv[run.argv.indexOf("--append-system-prompt") + 1], "--system-prompt-snapshot", "off", "--model", "claude-sonnet-5-6"]);
     const allowedArg = run.argv[run.argv.indexOf("--allowedTools") + 1]!.split(",");
     expect(allowedArg).toContain("mcp__stash__search_library");
     expect(allowedArg.every((t) => t.startsWith("mcp__stash__") && !t.endsWith("*"))).toBe(true);
@@ -99,7 +99,7 @@ describe("chat runner", () => {
     expect((await (await convs.GET(new Request(`${BASE}/api/agent/conversations?scope=library`))).json()).conversations.map((c: { id: string }) => c.id)).toContain(start.conversationId);
 
     await all(await send("ok", { conversationId: start.conversationId }));
-    expect(runs().at(-1)!.argv.slice(-4)).toEqual(["--model", "claude-opus-5-6", "--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+    expect(runs().at(-1)!.argv.slice(-6)).toEqual(["--system-prompt-snapshot", "off", "--model", "claude-opus-5-6", "--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
     const ctx = { params: Promise.resolve({ id: start.conversationId }) };
     expect([(await conv.DELETE(new Request(`${BASE}/api/agent/conversations/${start.conversationId}?scope=library`, { method: "DELETE" }), ctx)).status, (await conv.GET(new Request(`${BASE}/api/agent/conversations/${start.conversationId}?scope=library`), ctx)).status]).toEqual([204, 404]);
 

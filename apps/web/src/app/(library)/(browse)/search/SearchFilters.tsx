@@ -13,7 +13,6 @@ export function SearchFilters({ q, filters, boards, extra }: { q: string; filter
       onClear={extra?.type ? () => router.push(appPath(searchHref({ q, filters: NO_FILTERS, extra: { ...extra, type: undefined } })), { scroll: false }) : undefined}
       boards={boards}
       testIdPrefix="search-filter"
-      className="pb-2"
     />
   );
 }

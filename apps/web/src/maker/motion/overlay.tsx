@@ -25,7 +25,15 @@ function Player({ frame, kids, zoom, player }: { frame: FrameNode; kids: readonl
   const durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
   useEffect(() => player.setDuration(durationS), [player, durationS]);
   return (
-    <div data-testid="motion-player" data-frame={frame.id} aria-hidden className="pointer-events-none absolute overflow-hidden" style={{ left: frame.left - frame.width / 2, top: frame.top - frame.height / 2, width: frame.width, height: frame.height, background: frame.background ?? NO_FILL_CANVAS, boxShadow: `0 0 0 ${2 / Math.max(zoom, 0.01)}px rgb(var(--brand))` }}>
+    // An outline snaps to whole pixels before the canvas zoom scales it. The ring keeps its fractional width.
+    <div
+      data-testid="motion-player" data-frame={frame.id} aria-hidden
+      className="pointer-events-none absolute overflow-hidden ring-(length:--motion-ring) ring-brand"
+      style={{
+        left: frame.left - frame.width / 2, top: frame.top - frame.height / 2, width: frame.width, height: frame.height,
+        background: frame.background ?? NO_FILL_CANVAS, "--motion-ring": `${2 / Math.max(zoom, 0.01)}px`,
+      } as CSSProperties}
+    >
       {kids.map((n) => <PosedNode key={n.id} frame={frame} node={n} player={player} />)}
     </div>
   );

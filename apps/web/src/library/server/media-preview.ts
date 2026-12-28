@@ -164,8 +164,9 @@ export function sniffStill(b: Uint8Array): "jpeg" | "png" | "webp" | "avif" | "g
     const size = u32(0);
     if (size < 16 || size > b.length || (size - 16) % 4 !== 0) return "other";
     const major = ascii(8, 12);
+    // A sequence names the avis brand: as its main one, or among the compatible ones behind a main avif (the still to show first).
     if (major === "avis") return "animated";
-    if (major === "avif") return "avif";
+    if (major === "avif") { for (let at = 16; at < size; at += 4) if (ascii(at, at + 4) === "avis") return "animated"; return "avif"; }
   }
   return "other";
 }

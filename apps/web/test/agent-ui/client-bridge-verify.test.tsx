@@ -4802,6 +4802,7 @@ describe("every success goes through succeed()", () => {
       "no_push", // close_modal: nothing open
       "no_push", // close_modal: a pending push discarded
       "no_push", // close_modal: closed by back traversal
+      "no_push", // activate_action "chat:new": the new chat starts when the reply has finished
     ]);
   });
 });

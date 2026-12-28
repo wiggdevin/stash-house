@@ -178,6 +178,35 @@ describe("frames, inspector, menus, and board panel", () => {
   });
 });
 
+describe("inspector controls on the shared UI", () => {
+  it("names units, marks one radio per segment, hints icon choices, and shows layer state on its toggles", async () => {
+    const { doc, frame, text, layer } = seeded();
+    mountMaker(doc);
+    pickNode(`maker-node-${text}`);
+    const inspector = within(screen.getByTestId("maker-inspector"));
+    expect(inspector.getByLabelText("Stroke px")).toBe(screen.getByTestId("maker-text-stroke-width"));
+    const align = within(inspector.getByRole("radiogroup", { name: "Align" }));
+    expect(align.getAllByRole("radio").map((r) => [r.getAttribute("aria-label"), r.getAttribute("aria-checked"), r.hasAttribute("aria-pressed"), r.hasAttribute("title")])).toEqual([
+      ["Align left", "true", false, false], ["Align centre", "false", false, false], ["Align right", "false", false, false],
+    ]);
+    fireEvent.click(align.getByRole("radio", { name: "Align centre" }));
+    expect((nodeJson(doc, text) as { align?: string }).align).toBe("center");
+    fireEvent.pointerMove(align.getByRole("radio", { name: "Align right" }), { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Align right");
+
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+    expect(inspector.getByLabelText("Opacity %")).toBe(screen.getByTestId("maker-node-opacity"));
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+
+    const lock = screen.getByTestId(`maker-layer-lock-${layer}`);
+    expect([lock.getAttribute("aria-label"), lock.getAttribute("aria-pressed")]).toEqual(["Lock Photo", "false"]);
+    fireEvent.click(lock);
+    expect([lock.getAttribute("aria-label"), lock.getAttribute("aria-pressed"), frameChildren(doc, frame).find((k) => k.id === layer)!.locked]).toEqual(["Unlock Photo", "true", true]);
+    fireEvent.click(screen.getByTestId(`maker-layer-row-${layer}`), { shiftKey: true });
+    expect(screen.getByTestId("maker-inspector-multi").textContent).toBe("Pick one layer to edit its style.");
+  });
+});
+
 describe("moving layers in/out of frames, cancellation, concurrent peer moves, and server reads", () => {
   const VP = { initialViewport: { x: 600, y: 400, zoom: 0.25 } };
   const press = (id: string, x: number, y = 400, extra: Record<string, unknown> = {}) =>

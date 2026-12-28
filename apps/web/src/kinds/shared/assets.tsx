@@ -1,7 +1,7 @@
 "use client";
 import { PreviewImg } from "@/lib/preview-img";
 import type { Asset } from "@stash/schema";
-import { cn } from "@/lib/cn";
+import { Badge, Button, FilterChip, FilterRow, Tooltip } from "@/ui";
 import { displayUrl, ratioOf } from "./ui";
 
 export const assetStill = (a: Asset): string | null =>
@@ -16,7 +16,7 @@ export function AssetGrid({ assets, limit = 24, testId = "asset-grid", onSelect 
         const img = <PreviewImg src={src} intrinsicWidth={a.width} sizes="(min-width: 768px) 33vw, 50vw" alt={a.label} loading="lazy" decoding="async" className="block h-auto w-full rounded-grid" style={{ aspectRatio: ratioOf(a.width, a.height, 1) }} />;
         return (
           <li key={`${a.label}-${i}`} className="break-inside-avoid">
-            {onSelect ? <button type="button" data-testid={`${testId}-open-${i}`} aria-label={`Select ${a.label}`} onClick={() => onSelect(i)} className="block w-full">{img}</button> : img}
+            {onSelect ? <Button variant="quiet" data-testid={`${testId}-open-${i}`} aria-label={`Select ${a.label}`} onClick={() => onSelect(i)} className="block w-full rounded-grid p-0">{img}</Button> : img}
           </li>
         );
       })}
@@ -50,22 +50,28 @@ export function partNamer(assets: readonly Asset[], typefaces: readonly { name: 
   };
 }
 
-const PART_CLS = "inline-block h-7 max-w-[16rem] truncate rounded-md border align-top leading-[26px] px-2.5 text-[12px] font-medium";
+// A chip shows about this many letters before it cuts the name.
+const CHIP_LETTERS = 28;
 
 export function PartsList({ parts, active, onPick, describe }: { parts: readonly string[]; active?: string | null; onPick?: (part: string | null) => void; describe?: (part: string) => string }) {
   if (!parts.length) return null;
+  const names = parts.map((part) => ({ part, label: describe?.(part) ?? part }));
+  if (!onPick) {
+    return (
+      <ul data-testid="kit-parts" className="flex flex-wrap gap-2">
+        {names.map(({ part, label }) => <li key={part} data-part={part} className="min-w-0"><Badge title={label} className="block max-w-64 truncate">{label}</Badge></li>)}
+      </ul>
+    );
+  }
   return (
-    <ul data-testid="kit-parts" className="flex flex-wrap gap-1.5">
-      {parts.map((part) => {
-        const label = describe?.(part) ?? part, on = active === part;
-        return (
-          <li key={part} data-part={part}>
-            {onPick ? (
-              <button type="button" data-testid={`kit-part-${part}`} aria-label={`Select part ${label}`} title={label} aria-pressed={on} onClick={() => onPick(on ? null : part)} className={cn(PART_CLS, "transition-colors duration-over", on ? "border-gray-400 bg-gray-700 text-white" : "border-gray-700 bg-gray-800 text-gray-300 hover:text-white")}>{label}</button>
-            ) : <span title={label} className={cn(PART_CLS, "border-gray-700 bg-gray-800 text-gray-300")}>{label}</span>}
-          </li>
-        );
-      })}
-    </ul>
+    <div className="-m-1"><FilterRow label="Parts">
+      <ul data-testid="kit-parts" className="flex gap-2">
+        {names.map(({ part, label }) => {
+          const on = active === part;
+          const chip = <FilterChip selected={on} data-testid={`kit-part-${part}`} aria-label={`Select part ${label}`} onClick={() => onPick(on ? null : part)}><span className="max-w-56 truncate">{label}</span></FilterChip>;
+          return <li key={part} data-part={part}>{label.length > CHIP_LETTERS ? <Tooltip label={label}>{chip}</Tooltip> : chip}</li>;
+        })}
+      </ul>
+    </FilterRow></div>
   );
 }

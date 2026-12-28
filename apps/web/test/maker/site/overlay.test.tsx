@@ -37,6 +37,9 @@ function stubFetch(siteAnswer: (c: Call) => { status?: number; body: unknown } |
 }
 const posts = (calls: Call[], path: string) => calls.filter((c) => c.method === "POST" && c.url.endsWith(path));
 
+const more = () => screen.getByTestId("site-bar-more-f1");
+const openMenu = () => { if (more().getAttribute("aria-expanded") === "false") fireEvent.click(more()); };
+
 type ShowOpts = { selected?: string[]; zoom?: number; kids?: Record<string, NativeNode[]>; seed?: SiteState; view?: { left: number; top: number; right: number; bottom: number }; caps?: AgentCapabilities };
 function show(frames: FrameNode[], opts: ShowOpts = {}) {
   const qc = makeQc();
@@ -66,12 +69,13 @@ describe("site overlay", () => {
     const bar = screen.getByRole("toolbar", { name: "Site Site f1" });
     expect(bar.hasAttribute("data-hotkey-boundary")).toBe(true);
     expect(screen.getByTestId("site-bar-build-f1").textContent).toBe("Build again");
+    expect(more().getAttribute("aria-label")).toBe("Site actions for Site f1");
+    openMenu();
     expect(screen.getByTestId("site-bar-open-f1").getAttribute("href")).toContain(`/makes/site/${MAKE}`);
     expect(screen.getByTestId("site-bar-export-f1")).toBeTruthy();
     expect(screen.getByTestId("site-bar-ask-f1")).toBeTruthy();
     for (const id of ["site-bar-build-f1", "site-bar-export-f1", "site-bar-ask-f1"]) {
-      expect(screen.getByTestId(id).className).toContain("pointer-coarse:h-11");
-      expect(screen.getByTestId(id).className).toContain("pointer-coarse:min-w-11");
+      expect(screen.getByTestId(id).className).toContain("pointer-coarse:min-h-11");
     }
     expect(screen.getByTestId("site-bar-built-f1").getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(screen.getByTestId("site-bar-built-f1"));
@@ -82,6 +86,7 @@ describe("site overlay", () => {
 
     cleanup();
     show([siteFrame("f1", { makeId: MAKE, locked: true })], { selected: ["f1"], seed: site(1) });
+    openMenu();
     expect(screen.queryByTestId("site-bar-build-f1")).toBeNull();
     expect(screen.queryByTestId("site-bar-ask-f1")).toBeNull();
     expect(screen.getByTestId("site-bar-locked-f1").textContent).toBe("Locked");
@@ -94,32 +99,63 @@ describe("site overlay", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("keeps one primary on the wide bar and every other action in one menu; Escape closes it and returns focus", () => {
+    stubFetch(() => ({ body: site(1) }));
+    const pages = [...HOME_PAGE, { path: "about", title: "About", file: "about.html" }], seed = site(1, { pages });
+    const view = show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed, kids: { f1: [kid(siteFrame("f1"))] } });
+    const bar = screen.getByTestId("site-bar-f1");
+    expect([...bar.querySelectorAll("button")].map((b) => b.dataset.testid)).toEqual(["site-bar-build-f1", "site-bar-source-f1", "site-bar-built-f1", "site-bar-more-f1"]);
+    fireEvent.click(screen.getByTestId("site-bar-built-f1"));
+    expect([...bar.querySelectorAll("button")].map((b) => b.dataset.testid)).toEqual(["site-bar-interact-f1", "site-bar-source-f1", "site-bar-built-f1", "site-bar-more-f1"]);
+    openMenu();
+    const menu = screen.getByTestId("site-bar-menu-f1");
+    expect([...menu.querySelectorAll<HTMLElement>("button, a, select")].map((b) => b.dataset.testid)).toEqual(
+      ["build", "replace", "page", "devices", "show-pages", "open", "export", "ask"].map((id) => `site-bar-${id}-f1`));
+    fireEvent.keyDown(screen.getByTestId("site-bar-ask-f1"), { key: "Escape" });
+    expect(screen.queryByTestId("site-bar-menu-f1")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("maker-frame-f1"));
+
+    openMenu();
+    fireEvent.pointerDown(screen.getByTestId("site-bar-source-f1"));
+    expect(screen.getByTestId("site-bar-menu-f1")).toBeTruthy();
+    fireEvent.pointerDown(screen.getByTestId("after-frames"));
+    expect(screen.queryByTestId("site-bar-menu-f1")).toBeNull();
+
+    view.again({ view: { left: 0, top: -200, right: 3000, bottom: 1000 } });
+    openMenu();
+    expect(parseFloat(screen.getByTestId("site-bar-menu-f1").style.maxHeight)).toBeLessThan(600);
+    expect(screen.getByTestId("site-bar-menu-f1").style.right).toBe("0px");
+    view.again({ view: { left: 1340, top: -200, right: 4000, bottom: 1000 } });
+    expect(screen.getByTestId("site-bar-menu-f1").style.right).toBe("-238px"); // 50 px of frame on screen, less the 64 px rail
+    setFrameBuiltView("f1", false);
+  });
+
   it("folds bar when narrow/small, handles Escape, Tab order, Export refocus, and tie-line placement", async () => {
     stubFetch((c) => (c.method === "POST" ? { body: { rev: 1, folder: "/x/export/site-r1", files: ["index.html"], bytes: 10 } } : { body: site(1) }));
-    show([siteFrame("f1", { makeId: MAKE }), siteFrame("f2", { left: 4000 })], { selected: ["f1"], seed: site(1), zoom: 0.25 });
-    const own = screen.getByTestId("maker-frame-f1"), more = screen.getByTestId("site-bar-more-f1");
-    expect(more.getAttribute("aria-expanded")).toBe("false");
+    show([siteFrame("f1", { makeId: MAKE }), siteFrame("f2", { left: 4000 })], { selected: ["f1"], seed: site(1), zoom: 0.2 });
+    const own = screen.getByTestId("maker-frame-f1"), toggle = screen.getByTestId("site-bar-more-f1");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("site-bar-build-f1")).toBeNull();
     own.focus();
-    fireEvent.keyDown(own, { key: "Tab" }); expect(document.activeElement).toBe(more);
-    fireEvent.keyDown(more, { key: "Tab", shiftKey: true }); expect(document.activeElement).toBe(own);
-    more.focus();
-    fireEvent.keyDown(more, { key: "Tab" }); expect(document.activeElement).toBe(screen.getByTestId("maker-frame-f2"));
+    fireEvent.keyDown(own, { key: "Tab" }); expect(document.activeElement).toBe(toggle);
+    fireEvent.keyDown(toggle, { key: "Tab", shiftKey: true }); expect(document.activeElement).toBe(own);
+    toggle.focus();
+    fireEvent.keyDown(toggle, { key: "Tab" }); expect(document.activeElement).toBe(screen.getByTestId("maker-frame-f2"));
 
-    fireEvent.click(more);
-    expect(more.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.keyDown(screen.getByTestId("site-bar-build-f1"), { key: "Escape" });
     expect(document.activeElement).toBe(own);
-    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
-    fireEvent.click(more);
+    fireEvent.click(toggle);
     fireEvent.click(screen.getByTestId("site-bar-ask-f1"));
-    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
-    fireEvent.click(more);
+    fireEvent.click(toggle);
     await act(async () => void fireEvent.click(screen.getByTestId("site-bar-export-f1")));
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(more);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
 
     cleanup();
     const above = siteFrame("f0", { left: 720, top: -500, width: 1440, height: 600, makeType: "ad", presetId: "ad-square" });
@@ -243,6 +279,7 @@ describe("site overlay", () => {
     fireEvent.click(screen.getByTestId("site-bar-built-f1"));
     void layered.qc.refetchQueries({ queryKey: siteKey(MAKE) });
     await screen.findByTestId("site-bar-unavailable-f1");
+    openMenu();
     expect(screen.queryByTestId("site-bar-open-f1")).toBeNull();
     expect(screen.getByTestId("site-bar-built-f1").getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByTestId("site-bar-source-f1"));
@@ -252,6 +289,7 @@ describe("site overlay", () => {
     stubFetch(() => ({ body: site(1, { canvasId: "c9" }) }));
     show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed: site(1, { canvasId: "c9" }) });
     expect(screen.getByTestId("site-bar-unavailable-f1").textContent).toBe("Unavailable");
+    openMenu();
     expect(screen.queryByTestId("site-bar-build-f1")).toBeNull();
   });
 
@@ -281,29 +319,32 @@ describe("S3b-1 frame bar and prompt length/refusal preservation", () => {
   const SPEC = { title: "Drop", lang: "en", mode: "static", palette: [], fontItemIds: [], pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<h1>Hi</h1>" }] }] } as unknown as SiteState["spec"];
   const synced = site(2, { spec: SPEC, versions: [ver(2, "edit", { specSync: true }), ver(1, "build", { specSync: true })] });
 
-  it("Replace from canvas, fold threshold with Replace, and needs_rebuild frame action", async () => {
+  it("Replace from canvas, fold threshold, and needs_rebuild frame action", async () => {
     let now = 1_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const { calls } = stubFetch((c) => (c.method === "POST" ? { body: { state: site(3, { spec: SPEC }), version: ver(3, "build") } } : { body: synced }));
     show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, kids: { f1: [kid(siteFrame("f1"))] } });
     expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(false);
+    openMenu();
     const replace = () => screen.getByTestId("site-bar-replace-f1");
     await act(async () => void fireEvent.click(replace()));
     expect(replace().textContent).toBe("Replace 1 edit?");
     now += 1_000;
     await act(async () => void fireEvent.click(replace()));
     await waitFor(() => expect(posts(calls, "/site/build")[0]?.body).toEqual({ source: "canvas", expectRev: 2 }));
+    expect(screen.queryByTestId("site-bar-menu-f1")).toBeNull();
 
     cleanup();
-    const zoom = 500 / 1440;
+    const zoom = 319 / 1440;
     stubFetch(() => ({ body: synced }));
     show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, kids: { f1: [kid(siteFrame("f1"))] }, zoom });
     expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(true);
     await act(async () => void fireEvent.click(screen.getByTestId("site-bar-more-f1")));
     expect(screen.getByTestId("site-bar-menu-f1").contains(screen.getByTestId("site-bar-replace-f1"))).toBe(true);
     cleanup();
-    show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, zoom });
+    show([siteFrame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, zoom: 320 / 1440 });
     expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(false);
+    openMenu();
     expect(screen.queryByTestId("site-bar-replace-f1")).toBeNull();
 
     cleanup();

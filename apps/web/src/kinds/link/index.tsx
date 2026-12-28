@@ -1,7 +1,8 @@
 "use client";
 import { useId } from "react";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
-import { DetailShell, domainOf, ExternalLink, KindCard, MediaImage, Section, sheetDetail, SheetShell, TileFooter, viewString, viewWriter } from "../shared/ui";
+import { Field } from "@/ui";
+import { DetailShell, domainOf, ExternalLink, KindCard, LinkButton, MediaImage, safeHref, Section, sheetDetail, SheetShell, TileFooter, viewString, viewWriter } from "../shared/ui";
 
 export function LinkCard({ summary, size, inView }: CardProps) {
   const domain = domainOf(summary.sourceUrl) ?? summary.source;
@@ -14,11 +15,11 @@ export function LinkDetail({ item }: DetailProps<"link">) {
     <DetailShell kind="link" title={item.title} summary={p.description ?? item.summary} label="Link">
       <div className="flex flex-wrap items-center gap-3">
         <span data-testid="link-domain" className="text-sm text-muted-foreground">{p.domain}</span>
-        <ExternalLink href={p.url} testId="link-open" label={`Open ${p.domain}`} className="text-sm">Open link</ExternalLink>
+        <LinkButton href={safeHref(p.url)} testId="link-open" label={`Open ${p.domain}`}>Open link</LinkButton>
       </div>
       {p.screenshot && <Section title="Screenshot" testId="link-screenshot"><MediaImage media={p.screenshot} alt={`${item.title} screenshot`} className="w-full" /></Section>}
       {p.ogImage && <Section title="Preview image" testId="link-og"><MediaImage media={p.ogImage} alt={`${item.title} preview`} className="max-w-xl" /></Section>}
-      {!p.screenshot && !p.ogImage && <p data-testid="link-no-media" className="rounded-grid bg-gray-900 p-6 text-sm text-muted-foreground">No screenshot captured for this link.</p>}
+      {!p.screenshot && !p.ogImage && <p data-testid="link-no-media" className="text-sm text-muted-foreground">No screenshot.</p>}
     </DetailShell>
   );
 }
@@ -29,18 +30,12 @@ export function LinkSheet({ item, node, screenWidth, onViewChange }: SheetProps<
   return (
     <SheetShell kind="link" title={title} detail={detail}>
       {media && <MediaImage media={media} alt={title} className="w-full object-cover" testId="link-sheet-media" />}
-      {detail !== "tiny" && <span className="truncate text-xs text-muted-foreground">{p.domain}</span>}
+      {detail !== "tiny" && <span className="shrink-0 truncate text-xs text-muted-foreground">{p.domain}</span>}
       {detail === "full" && (
-        <div className="space-y-2">
-          <label htmlFor={`${id}-title`} className="block space-y-1 text-xs text-muted-foreground">
-            <span>Title</span>
-            <input id={`${id}-title`} data-testid="link-view-title" value={title} onChange={(e) => set("viewTitle", e.target.value)} className="block h-7 w-full rounded-md border border-input bg-gray-950 px-2 text-sm text-white" />
-          </label>
-          <label htmlFor={`${id}-note`} className="block space-y-1 text-xs text-muted-foreground">
-            <span>Note</span>
-            <textarea id={`${id}-note`} data-testid="link-view-note" value={note} rows={3} onChange={(e) => set("viewNote", e.target.value)} className="block w-full resize-none rounded-md border border-input bg-gray-950 px-2 py-1 text-sm text-white" />
-          </label>
-          <ExternalLink href={p.url} testId="link-sheet-open" label={`Open ${p.domain}`} className="text-xs">Open link</ExternalLink>
+        <div className="grid grid-cols-1 gap-stack">
+          <Field label="Title" id={`${id}-title`} data-testid="link-view-title" value={title} onChange={(e) => set("viewTitle", e.target.value)} className="w-full" />
+          <Field as="textarea" label="Note" id={`${id}-note`} data-testid="link-view-note" value={note} rows={3} onChange={(e) => set("viewNote", e.target.value)} className="w-full resize-none" />
+          <ExternalLink href={p.url} testId="link-sheet-open" label={`Open ${p.domain}`} className="w-fit text-sm">Open link</ExternalLink>
         </div>
       )}
     </SheetShell>

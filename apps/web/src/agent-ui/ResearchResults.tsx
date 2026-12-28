@@ -8,8 +8,9 @@ import { domainOf, ExternalLink } from "@/kinds/shared/ui";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { api, keys } from "@/library/api-client";
+import { Badge, Button, control, EmptyState, MediaFrame, Row, SectionHeader, Surface } from "@/ui";
 import { useResearchActions, type ResearchResult } from "./research-results";
-import { onEscape, PILL_BTN, PRIMARY_PILL, RING } from "./shared";
+import { onEscape } from "./shared";
 
 function BoardList({ workspace, choose, close }: { workspace: string; choose: (board: Board) => void; close: () => void }) {
   const query = useQuery({
@@ -20,13 +21,13 @@ function BoardList({ workspace, choose, close }: { workspace: string; choose: (b
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => { root.current?.focus(); }, []);
   return (
-    <div role="group" aria-label="Choose a board" tabIndex={-1} ref={root} onKeyDown={onEscape(close)} className="flex flex-col gap-1 rounded-xl bg-gray-950 p-2">
-      <div className="flex items-center justify-between pl-2 text-gray-300">Choose a board<button type="button" onClick={close} className={PILL_BTN}>Cancel</button></div>
-      {query.isPending ? <p role="status">Loading boards…</p>
-        : query.isError ? <button type="button" className={PILL_BTN} onClick={() => void query.refetch()}>Retry loading boards</button>
-        : !boards?.length ? <p role="status" className="p-2 text-gray-400">Create a board in the library first.</p>
-        : <div className="flex max-h-48 flex-col overflow-y-auto">{boards.map((b) =>
-          <button type="button" key={b.id} className={cn(PILL_BTN, "justify-start")} onClick={() => choose(b)}><span className="truncate">{b.title}</span></button>)}</div>}
+    <div role="group" aria-label="Choose a board" tabIndex={-1} ref={root} onKeyDown={onEscape(close)} className="flex flex-col gap-1 rounded-row bg-raised p-2">
+      <div className="pl-3"><SectionHeader action={<Button size="sm" variant="quiet" onClick={close}>Cancel</Button>}>Choose a board</SectionHeader></div>
+      {query.isPending ? <p role="status" className="px-3 py-2 text-muted-foreground">Loading boards…</p>
+        : query.isError ? <Button size="sm" variant="secondary" onClick={() => void query.refetch()}>Retry loading boards</Button>
+        : !boards?.length ? <p role="status" className="px-3 py-2 text-muted-foreground">Create a board in the library first.</p>
+        : <div className="flex max-h-48 flex-col overflow-y-auto overscroll-contain p-1">{boards.map((b) =>
+          <Row key={b.id} className="shrink-0" onClick={() => choose(b)}><span className="truncate">{b.title}</span></Row>)}</div>}
     </div>
   );
 }
@@ -64,57 +65,57 @@ function WorkspaceResults({ results, warnings, canvasId, workspace, inWorkspace 
     clearReport();
   }
   return (
-    <section aria-label="Web research results" onClickCapture={(e) => { if (!inWorkspace()) { e.stopPropagation(); e.preventDefault(); } }}
-      className="flex min-w-0 flex-col gap-2 rounded-xl border border-gray-800 bg-gray-900 p-2.5 text-xs">
-      {warnings.map((warning, i) => <p className="text-amber-200 [overflow-wrap:anywhere]" key={i}>{warning}</p>)}
-      {!results.length ? <p className="text-gray-400">No references available.</p> : <>
+    <Surface role="region" aria-label="Web research results" onClickCapture={(e) => { if (!inWorkspace()) { e.stopPropagation(); e.preventDefault(); } }}
+      className="flex min-w-0 flex-col gap-2 p-2.5 text-xs">
+      {warnings.map((warning, i) => <p className="text-foreground [overflow-wrap:anywhere]" key={i}>{warning}</p>)}
+      {!results.length ? <EmptyState>No references available.</EmptyState> : <>
         <ul className="grid max-h-[45dvh] grid-cols-2 gap-2 overflow-y-auto overscroll-contain p-1">
           {results.map((r, i) => {
             const checked = selected.has(r.url), id = ids.get(r.url), title = r.title.trim() || domainOf(r.url);
             const failed = report?.failed.some((item) => item.url === r.url);
             return (
               <li key={r.url} className="min-w-0">
-                <button type="button" aria-label={`Select ${i + 1}. ${title}`} aria-pressed={checked} disabled={busy || r.savable === false}
+                <Row aria-label={`Select ${i + 1}. ${title}`} aria-pressed={checked} disabled={busy || r.savable === false}
                   onClick={() => { const next = new Set(selected); if (checked) next.delete(r.url); else next.add(r.url); select(next); }}
-                  className={cn("flex w-full flex-col gap-1 rounded-md text-left", RING)}>
-                  <span className={cn("relative grid aspect-[4/3] w-full place-items-center overflow-hidden rounded-md bg-gray-950", checked && "ring-2 ring-white")}>
-                    <span className="mt-6 line-clamp-2 px-2 text-left text-gray-400 [overflow-wrap:anywhere]">{r.snippet || r.source}</span>
-                    <span aria-hidden className={cn("absolute top-1 left-1 flex h-6 min-w-6 items-center justify-center rounded-full px-1 tabular-nums", checked ? "bg-white text-black" : "bg-black/70 text-white")}>
-                      {checked ? <Check className="size-3.5" /> : i + 1}
-                    </span>
-                  </span>
-                  <span className="w-full truncate font-medium text-gray-200" title={r.title}>{title}</span>
-                </button>
-                <ExternalLink href={r.url} label={`Open source for ${title}`} testId="research-source" className="min-h-7 max-w-full text-gray-400 max-sm:min-h-11 pointer-coarse:min-h-11">
+                  className="flex-col gap-1 rounded-card p-0 text-xs aria-pressed:bg-transparent">
+                  <MediaFrame className={cn("relative grid aspect-[4/3] place-items-center", checked && "ring-2 ring-white")}>
+                    <span className="mt-6 line-clamp-2 px-2 text-left text-muted-foreground [overflow-wrap:anywhere]">{r.snippet || r.source}</span>
+                    <Badge aria-hidden className={cn("absolute top-1 left-1 tabular-nums", checked && "bg-white text-black")}>
+                      {checked ? <Check className="size-4" /> : i + 1}
+                    </Badge>
+                  </MediaFrame>
+                  <span className="line-clamp-2 w-full px-1 font-medium text-foreground [overflow-wrap:anywhere]">{title}</span>
+                </Row>
+                <ExternalLink href={r.url} label={`Open source for ${title}`} testId="research-source" className="min-h-7 max-w-full px-1 text-muted-foreground max-sm:min-h-11 pointer-coarse:min-h-11">
                   <span className="truncate">{domainOf(r.url)} · {r.source}</span>
                 </ExternalLink>
-                {r.savable === false && <p className="text-gray-400">View only</p>}
-                {id && <p className="text-gray-300">{placed.has(id) ? "Placed" : "Saved"}</p>}
-                {failed && <p className="text-amber-200">{!id ? "Save failed" : report?.action === "place" ? "Placement unconfirmed" : "Board save failed"}</p>}
+                {r.savable === false && <p className="px-1 text-muted-foreground">View only</p>}
+                {id && <p className="px-1 text-foreground">{placed.has(id) ? "Placed" : "Saved"}</p>}
+                {failed && <p className="px-1 text-destructive">{!id ? "Save failed" : report?.action === "place" ? "Placement unconfirmed" : "Board save failed"}</p>}
               </li>
             );
           })}
         </ul>
         <div className="flex flex-wrap items-center gap-1">
-          <span role="status" className="mr-auto text-gray-300 tabular-nums">{picks.length} selected</span>
-          <button type="button" className={PILL_BTN} disabled={busy || !available.length} onClick={() => select(new Set(picks.length ? [] : available.map((r) => r.url)))}>{picks.length ? "Clear" : "Select all"}</button>
+          <span role="status" className="mr-auto text-muted-foreground tabular-nums">{picks.length} selected</span>
+          <Button size="sm" variant="quiet" disabled={busy || !available.length} onClick={() => select(new Set(picks.length ? [] : available.map((r) => r.url)))}>{picks.length ? "Clear" : "Select all"}</Button>
         </div>
         <div className="flex flex-wrap gap-1">
-          <button type="button" disabled={disabled || picks.every((r) => ids.has(r.url))} className={PILL_BTN} onClick={() => { setPicking(false); void run("save", picks); }}>Save</button>
-          <button type="button" ref={boardButton} disabled={disabled} aria-expanded={picking} className={PILL_BTN} onClick={() => setPicking(!picking)}>Save to board</button>
-          <button type="button" disabled={disabled || picks.length > PICKED_REFS_MAX || picks.every((r) => placed.has(ids.get(r.url) ?? ""))}
-            className={PRIMARY_PILL} onClick={() => { setPicking(false); void run("place", picks); }}>Place selected</button>
+          <Button size="sm" disabled={disabled || picks.length > PICKED_REFS_MAX || picks.every((r) => placed.has(ids.get(r.url) ?? ""))}
+            onClick={() => { setPicking(false); void run("place", picks); }}>Place selected</Button>
+          <Button size="sm" variant="quiet" disabled={disabled || picks.every((r) => ids.has(r.url))} onClick={() => { setPicking(false); void run("save", picks); }}>Save</Button>
+          <Button ref={boardButton} size="sm" variant="quiet" disabled={disabled} aria-expanded={picking} onClick={() => setPicking(!picking)}>Save to board</Button>
         </div>
         {picking && <BoardList workspace={workspace} choose={(b) => { close(); void run(b, picks); }} close={close} />}
-        <p className="text-gray-400">{picks.length > PICKED_REFS_MAX ? `Select up to ${PICKED_REFS_MAX} to place at once.`
+        <p className={picks.length > PICKED_REFS_MAX ? "text-foreground" : "text-muted-foreground"}>{picks.length > PICKED_REFS_MAX ? `Select up to ${PICKED_REFS_MAX} to place at once.`
           : `Save to your library and place on ${canvasId ? "this canvas" : receipt?.registered ? "Web references" : "a new canvas"}.`}</p>
         <div className="flex flex-wrap items-center gap-1 empty:hidden">
           {busy && <p role="status" className="flex items-center gap-1"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />Working…</p>}
-          {report && <p role="status" className="mr-auto text-gray-200 [overflow-wrap:anywhere]">{completed} of {report.total} {verb}{report.failed.length ? ` · ${report.failed.length} failed` : ""}</p>}
-          {!!report?.failed.length && <button type="button" className={PILL_BTN} onClick={() => { setPicking(false); void run(report.action, report.failed); }}>Retry failed</button>}
-          {receipt?.registered && <Link className={PILL_BTN} href={`/canvas/${receipt.canvasId}`}>Open canvas</Link>}
+          {report && <p role="status" className="mr-auto text-foreground [overflow-wrap:anywhere]">{completed} of {report.total} {verb}{report.failed.length ? ` · ${report.failed.length} failed` : ""}</p>}
+          {!!report?.failed.length && <Button size="sm" variant="secondary" onClick={() => { setPicking(false); void run(report.action, report.failed); }}>Retry failed</Button>}
+          {receipt?.registered && <Link className={control("secondary", "sm")} href={`/canvas/${receipt.canvasId}`}>Open canvas</Link>}
         </div>
       </>}
-    </section>
+    </Surface>
   );
 }

@@ -1,11 +1,13 @@
+import { GlobalAgentDock } from "@/agent-ui/GlobalAgentDock";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacetsResponse, Pill } from "@stash/schema";
 import { qc, wrap } from "./_ui";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), forward: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }));
-const search = vi.hoisted(() => ({ params: "" }));
-vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams(search.params) }));
+const search = vi.hoisted(() => ({ params: "", path: "/" }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => search.path, useSearchParams: () => new URLSearchParams(search.params) }));
 vi.mock("next/link", () => ({ default: ({ scroll: _s, prefetch: _p, ...p }: Record<string, unknown>) => <a {...p} /> }));
 
 const { PillRow, pillHref } = await import("@/library/pills/PillRow");
@@ -50,7 +52,7 @@ beforeEach(() => {
   }));
   Element.prototype.scrollIntoView = vi.fn();
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); router.push.mockReset(); router.replace.mockReset(); search.params = ""; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); router.push.mockReset(); router.replace.mockReset(); search.params = ""; search.path = "/"; });
 
 describe("pill helpers & PillRow", () => {
   it("computes hrefs, visible sorting, and builtin counts", () => {
@@ -176,9 +178,74 @@ describe("pill helpers & PillRow", () => {
   });
 });
 
+describe("Pill menu focus", () => {
+  it("keeps keyboard focus through rename, hide, move, delete and Back", async () => {
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.click(screen.getByRole("button", { name: "Edit filters" }));
+    const id = (name: string) => screen.getByTestId(name), focused = () => document.activeElement?.getAttribute("data-testid");
+    const press = (name: string) => { act(() => id(name).focus()); fireEvent.click(id(name)); };
+    press("pill-rename-mood");
+    // A handled Escape must not reach the grid hotkey that closes the whole tray.
+    expect(fireEvent.keyDown(id("pill-rename-input-mood"), { key: "Escape" })).toBe(false);
+    expect(focused()).toBe("pill-rename-mood");
+    press("pill-hide-image");
+    expect(id("pill-hide-image").getAttribute("aria-pressed")).toBeNull();
+    await screen.findByRole("button", { name: "Show Image" });
+    expect(focused()).toBe("pill-hide-image");
+    vi.mocked(fetch).mockImplementationOnce(async () => { pills = pills.map(p => p.id === "pill_image" ? { ...p, position: "Z" } : p); return Response.json({ pill: pills[1] }); });
+    press("pill-left-image");
+    await waitFor(() => expect(focused()).toBe("pill-rename-image"));
+    expect((id("pill-left-image") as HTMLButtonElement).disabled).toBe(true);
+    press("pill-delete-mood");
+    await waitFor(() => expect(screen.queryByTestId("pill-manage-mood")).toBeNull());
+    expect(focused()).toBe("pill-rename-video");
+    press("pill-new");
+    expect(focused()).toBe("pill-new-label");
+    press("pill-new-cancel");
+    expect(focused()).toBe("pill-new");
+  });
+});
+
+describe("Pill menu focus across rows", () => {
+  it("follows the pill moved last, not one moved before it", async () => {
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.click(screen.getByRole("button", { name: "Edit filters" }));
+    const order = () => screen.getAllByTestId(/^pill-manage-/).map(li => li.dataset.testid!.slice("pill-manage-".length));
+    const move = async (slug: string, position: string, expected: string[], focus: string) => {
+      const button = screen.getByTestId(`pill-right-${slug}`);
+      vi.mocked(fetch).mockImplementationOnce(async () => {
+        pills = pills.map(p => p.slug === slug ? { ...p, position } : p);
+        button.blur(); // Browsers do this when the pressed button is moved or disabled. jsdom does not.
+        return Response.json({ pill: pills.find(p => p.slug === slug) });
+      });
+      act(() => button.focus()); fireEvent.click(button);
+      await waitFor(() => expect(order()).toEqual(expected));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-testid")).toBe(focus));
+    };
+    await move("image", "a25", ["all", "video", "image", "mood"], "pill-right-image");
+    await move("video", "a5", ["all", "image", "mood", "video"], "pill-rename-video");
+  });
+});
+
 describe("Nav recent searches & New breakpoint", () => {
+  it.each([["/inbox", "Inbox"], ["/boards", "Boards (B)"], ["/b/x", "Boards (B)"], ["/new", "New item"], ["/inspiration", "Inspiration"], ["/motion/1", "Motion"]])("marks %s as the current page", (path, name) => {
+    search.path = path;
+    const { container } = render(wrap(<Nav />));
+    expect([...container.querySelectorAll('[aria-current="page"]')].map(a => a.getAttribute("aria-label") ?? a.firstChild!.textContent!.trim())).toEqual([name]);
+  });
+
+  it("shows Motion only to whoever may use the agents", () => {
+    const nav = (agent: boolean) => wrap(<AgentCapabilityProvider capabilities={{ agent, generation: false, authorityKey: null }}><Nav /></AgentCapabilityProvider>);
+    render(nav(true));
+    expect(screen.getByTestId("nav-motion").getAttribute("href")).toBe("/motion");
+    cleanup(); render(nav(false));
+    expect(screen.queryByTestId("nav-motion")).toBeNull();
+    expect(screen.getByTestId("nav-inspiration")).toBeTruthy();
+  });
+
   it("filters, submits, removes and clears recent searches, and aligns New link breakpoint with menu", async () => {
-    render(wrap(<Nav />));
+    render(wrap(<><Nav /><GlobalAgentDock /></>));
+    expect(screen.getByTestId("nav-pill").querySelector("textarea,input")).toBeNull();
     const shownFrom = /\b(sm|md|lg|xl):inline-flex\b/.exec(screen.getByTestId("nav-new").className)?.[1];
     const menuHiddenFrom = /\b(sm|md|lg|xl):hidden\b/.exec(screen.getByTestId("nav-menu").parentElement!.className)?.[1];
     expect(menuHiddenFrom).toBeDefined();
@@ -189,7 +256,9 @@ describe("Nav recent searches & New breakpoint", () => {
     await waitFor(() => expect(screen.getByTestId("recent-searches")).toBeTruthy());
     fireEvent.change(field, { target: { value: "ser" } });
     expect(screen.queryByTestId("recent-search-grain")).toBeNull();
-    fireEvent.click(screen.getByTestId("recent-search-serif posters"));
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(router.push).toHaveBeenCalledWith("/search?q=serif%20posters");
     fireEvent.change(field, { target: { value: "risograph" } });
     fireEvent.submit(field.closest("form")!);

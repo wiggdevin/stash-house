@@ -7,6 +7,7 @@ import type * as Y from "yjs";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { showToast } from "@/library/Toast";
+import { Button } from "@/ui";
 import { drawableState, owns, resolveFramePage, useSiteBinding, viewOwner } from "./binding";
 import { previewUrl } from "./client";
 import { siteController } from "./controller";
@@ -187,10 +188,10 @@ export function FrameDevices({ canvasId, frame, kids, zoom, view, select }: { ca
         const r = viewRect(frame, d.id), on = active?.canvasId === canvasId && active.frameId === frame.id && active.device === d.id;
         return (
           <div key={d.id} className="absolute" style={{ left: r.l, top: r.t, width: d.width, height: d.height }} data-testid={`site-device-view-${d.id}-${frame.id}`}>
-            <button type="button" style={{ transform: `scale(${px})` }} className={cn("pointer-events-auto absolute bottom-full left-0 mb-1.5 w-max origin-bottom-left rounded-full text-[11px] leading-none whitespace-nowrap transition-colors duration-over hover:text-white focus-visible:ring-2 focus-visible:ring-[#fdfdfd]/60 focus-visible:outline-none pointer-coarse:py-2", on ? "text-white" : "text-muted-foreground")} aria-label={on ? `${d.label} ${d.width}, interacting` : `Interact with the ${d.label.toLowerCase()} view, ${d.width} wide`} onPointerDown={(e) => e.stopPropagation()} onClick={() => (on ? exitInteract("frame") : requestInteract(frame.id, d.id))} data-site-interact-control="" data-testid={`site-device-label-${d.id}-${frame.id}`}>
-              <span className="font-medium">{d.label}</span><span className="ml-1.5 tabular-nums opacity-70">{d.width}</span>{on && <span className="ml-1.5">· Interacting</span>}
-            </button>
-            <div className="pointer-events-auto absolute inset-0 overflow-hidden bg-white" style={{ boxShadow: on ? `0 0 0 ${2 * px}px rgb(var(--brand))` : "0 0 0 1px rgb(var(--gray-800) / 0.6)" }} onPointerDown={(e) => { if (e.button === 0 || e.pointerType !== "mouse") { e.stopPropagation(); select?.([frame.id]); } }} onDoubleClick={() => requestInteract(frame.id, d.id)}>
+            <Button variant="quiet" size="sm" style={{ transform: `scale(${px})` }} className={cn("pointer-events-auto absolute bottom-full left-0 mb-1.5 w-max origin-bottom-left px-2 whitespace-nowrap", on ? "text-white" : "text-muted-foreground")} aria-label={on ? `${d.label} ${d.width}, interacting` : `Interact with the ${d.label.toLowerCase()} view, ${d.width} wide`} onPointerDown={(e) => e.stopPropagation()} onClick={() => (on ? exitInteract("frame") : requestInteract(frame.id, d.id))} data-site-interact-control="" data-testid={`site-device-label-${d.id}-${frame.id}`}>
+              {d.label}<span className="tabular-nums opacity-70">{d.width}</span>{on && <span>· Interacting</span>}
+            </Button>
+            <div className={cn("pointer-events-auto absolute inset-0 overflow-hidden bg-paper outline", on ? "outline-brand" : "outline-gray-800/60")} style={{ outlineWidth: on ? 2 * px : 1 }} onPointerDown={(e) => { if (e.button === 0 || e.pointerType !== "mouse") { e.stopPropagation(); select?.([frame.id]); } }} onDoubleClick={() => requestInteract(frame.id, d.id)}>
               <CanvasPreview target={now.target} file={now.file} title={`${d.label} preview: ${now.title}`} width={d.width} height={d.height} testid={`site-device-preview-${d.id}-${frame.id}`} />
             </div>
           </div>

@@ -70,7 +70,7 @@ export function CanvasDots({ viewport }: { viewport: Viewport }) {
 
   return (
     <>
-      <div aria-hidden className="pointer-events-none absolute inset-0" style={{ backgroundImage: "radial-gradient(rgb(var(--gray-800)) 1px, transparent 1px)", backgroundSize: `${grid.step}px ${grid.step}px`, backgroundPosition: `${grid.x - grid.step / 2}px ${grid.y - grid.step / 2}px` }} />
+      <div aria-hidden className="pointer-events-none absolute inset-0 text-gray-800" style={{ backgroundImage: "radial-gradient(currentColor 1px, transparent 1px)", backgroundSize: `${grid.step}px ${grid.step}px`, backgroundPosition: `${grid.x - grid.step / 2}px ${grid.y - grid.step / 2}px` }} />
       <canvas ref={patch} hidden aria-hidden className="pointer-events-none absolute left-0 top-0 text-gray-800" style={{ width: HALF * 2, height: HALF * 2 }} />
     </>
   );

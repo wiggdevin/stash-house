@@ -15,12 +15,12 @@ function SpecView({ spec }: { spec: NonNullable<MotionItem["payload"]["spec"]> }
     <Section title="Spec" testId="motion-spec">
       <MetaList rows={[["Kind", spec.kind], ["Length", `${spec.lengthS} s`], ["Frame rate", `${spec.fps} fps`], ["Frame", `${spec.frame.w} × ${spec.frame.h}`], ["Engine", `${spec.composition.engine} · ${spec.composition.entry}`]]} />
       {spec.timeline.length > 0 && (
-        <div className="overflow-x-auto rounded-grid bg-gray-900">
+        <div className="overflow-x-auto rounded-card bg-surface">
           <table data-testid="motion-timeline" className="w-full text-left font-mono text-xs">
             <thead className="text-muted-foreground"><tr>{["t", "target", "prop", "from", "to", "dur", "ease"].map((h) => <th key={h} scope="col" className="px-3 py-2 font-normal">{h}</th>)}</tr></thead>
             <tbody className="text-gray-300">
               {spec.timeline.map((k, i) => (
-                <tr key={i} className="border-t border-gray-800">
+                <tr key={i} className="border-t border-white/10">
                   <td className="px-3 py-1.5">{k.t}</td><td className="px-3 py-1.5 text-white">{k.target}</td><td className="px-3 py-1.5">{k.prop}</td>
                   <td className="px-3 py-1.5">{fmtVal(k.from)}</td><td className="px-3 py-1.5">{fmtVal(k.to)}</td><td className="px-3 py-1.5">{k.dur}</td>
                   <td className="max-w-[16ch] truncate px-3 py-1.5">{k.ease}</td>
@@ -42,7 +42,7 @@ export function MotionDetail({ item }: DetailProps<"motion">) {
     <DetailShell kind="motion" title={item.title} summary={item.summary} label={`Motion · ${VARIANT[p.variant]}`}>
       {src ? <Player src={src} poster={displayUrl(p.poster ?? item.cover?.media ?? null)} title={item.title} chapters={p.chapters} defaultLoop={p.loop || p.variant === "logo-animation"} defaultMuted={p.loop} autoPlay={p.loop} testIdPrefix="motion-player" aspect={aspect} />
         : p.chapters.length > 0 && <ChapterList chapters={p.chapters} testIdPrefix="motion-chapter" />}
-      <MetaList testId="motion-meta" rows={[["Type", VARIANT[p.variant]], ["Length", p.durationS != null ? formatTime(p.durationS) : null], ["Size", p.width && p.height ? `${p.width} × ${p.height}` : null], ["Loop", p.loop ? "Muted loop" : null]]} />
+      <MetaList testId="motion-meta" rows={[["Length", p.durationS != null ? formatTime(p.durationS) : null], ["Size", p.width && p.height ? `${p.width} × ${p.height}` : null], ["Loop", p.loop ? "Muted loop" : null]]} />
       {p.spec && <SpecView spec={p.spec} />}
     </DetailShell>
   );

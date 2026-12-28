@@ -2,6 +2,7 @@
 import { Star } from "lucide-react";
 import { showToast } from "@/library/Toast";
 import { cn } from "@/lib/cn";
+import { IconButton } from "@/ui";
 import { useFavorites } from "./useFavorites";
 
 export function FavoriteButton({ itemId, itemTitle, compact = false, className }: { itemId: string; itemTitle?: string; compact?: boolean; className?: string }) {
@@ -10,21 +11,21 @@ export function FavoriteButton({ itemId, itemTitle, compact = false, className }
   const target = itemTitle || (compact ? itemId : "");
   const label = on ? "Remove from favourites" : "Add to favourites";
   return (
-    <button
-      type="button"
+    <IconButton icon={Star} size={compact ? "sm" : "lg"}
       data-testid={`favorite-${itemId}`}
-      aria-label={target ? `${label} · ${target}` : label}
-      title={label}
-      aria-pressed={on}
+      label={target ? `${label} · ${target}` : label}
+      pressed={on}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
         favorites.toggle(itemId).catch(() => showToast({ message: on ? "Could not remove the favourite." : "Could not add the favourite.", tone: "error" }));
       }}
-      className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-gray-900 text-white transition-colors duration-over hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", compact && "size-8 bg-gray-900/85 backdrop-blur", className)}
-    >
-      <Star aria-hidden className={cn("size-4", on && "fill-like text-like")} strokeWidth={on ? 1.5 : 2} />
-    </button>
+      className={cn(
+        on && "bg-transparent ring-0 actionable:hover:bg-gray-800 [&_svg]:fill-like [&_svg]:text-like",
+        compact && "bg-gray-900/85 text-white backdrop-blur",
+        className,
+      )}
+    />
   );
 }

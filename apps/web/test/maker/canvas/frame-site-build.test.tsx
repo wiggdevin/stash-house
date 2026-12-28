@@ -149,7 +149,7 @@ describe("FrameSiteBuild & page views", () => {
     const ad = frame("f-ad", "ad", { width: 1080, height: 1080 }), adEmpty = frame("f-ad-empty", "ad", { left: 2000, width: 1080, height: 1080 }), small = frame("f-small", "site", { left: 4000, width: 100, height: 60 });
     act(() => (setFrameBarWidth(ad.id, 0), setFrameBarWidth(small.id, 73)));
     const plain = render(layer([ad, adEmpty, small], new Map([[ad.id, [text("t-ad", ad)]]]), new Set([ad.id, adEmpty.id])));
-    expect([plain.container.querySelectorAll("[data-make-type]").length, plain.container.querySelectorAll("iframe").length, !!screen.getByTestId("maker-frame-empty-f-ad-empty"), screen.getByTestId("maker-frame-label-f-small").style.visibility]).toEqual([3, 0, true, "hidden"]);
+    expect([plain.container.querySelectorAll("[data-make-type]").length, plain.container.querySelectorAll("iframe").length, screen.getByTestId("maker-frame-empty-f-ad-empty").textContent, screen.getByTestId("maker-frame-label-f-small").style.visibility]).toEqual([3, 0, "Drop references here", "hidden"]);
     cleanup();
 
     // Built view marks source layers inert; rev 0 keeps them reachable.

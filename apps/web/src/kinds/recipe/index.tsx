@@ -1,7 +1,9 @@
 "use client";
 import type { Step } from "@stash/schema";
 import type { CardProps, DetailProps, SheetProps } from "@/contracts";
-import { Chip, DetailShell, fmtVal, formatTime, KindCard, Markdown, MediaImage, MetaList, NAV_CLS, Section, sheetDetail, SheetShell, viewNumber, viewWriter } from "../shared/ui";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Badge, IconButton } from "@/ui";
+import { DetailShell, fmtVal, formatTime, KindCard, Markdown, MediaImage, MetaList, Section, sheetDetail, SheetShell, viewNumber, viewWriter } from "../shared/ui";
 
 export const RecipeCard = ({ summary, size, inView }: CardProps) =>
   <KindCard summary={summary} size={size} inView={inView} label="Recipe" chip="Recipe" meta={summary.tags.slice(0, 3).join(" · ") || null} />;
@@ -12,8 +14,8 @@ function StepBody({ step, testIdPrefix }: { step: Step; testIdPrefix: string }) 
     <div className="space-y-3">
       <Markdown testId={`${testIdPrefix}-body`}>{step.body}</Markdown>
       {entries.length > 0 && (
-        <table data-testid={`${testIdPrefix}-params`} className="w-full rounded-grid bg-gray-950 text-left font-mono text-xs">
-          <tbody>{entries.map(([k, v]) => <tr key={k} className="border-t border-gray-800 first:border-t-0"><th scope="row" className="px-3 py-1.5 font-normal text-muted-foreground">{k}</th><td className="px-3 py-1.5 text-white">{fmtVal(v)}</td></tr>)}</tbody>
+        <table data-testid={`${testIdPrefix}-params`} className="w-full rounded-row bg-raised text-left font-mono text-xs">
+          <tbody>{entries.map(([k, v]) => <tr key={k} className="border-t border-white/10 first:border-t-0"><th scope="row" className="px-3 py-1.5 font-normal text-muted-foreground">{k}</th><td className="px-3 py-1.5 text-white">{fmtVal(v)}</td></tr>)}</tbody>
         </table>
       )}
       {step.refs.length > 0 && <p className="text-xs text-muted-foreground">Uses: {step.refs.map((r) => `${r.itemId}${r.part ? ` · ${r.part}` : ""}`).join(", ")}</p>}
@@ -35,14 +37,14 @@ export function RecipeDetail({ item }: DetailProps<"recipe">) {
         </Section>
       )}
       <Section title={`Steps (${p.steps.length})`} testId="recipe-steps">
-        <ol className="space-y-4">
+        <ol className="grid grid-cols-1 gap-stack">
           {p.steps.map((s) => (
-            <li key={s.n} data-testid={`recipe-step-${s.n}`} className="space-y-3 rounded-grid bg-gray-900 p-4">
+            <li key={s.n} data-testid={`recipe-step-${s.n}`} className="grid min-w-0 grid-cols-1 gap-stack rounded-card bg-surface p-4">
               <div className="flex items-baseline gap-3">
                 <span className="font-mono text-sm text-muted-foreground">{s.n}</span>
                 <h3 className="flex-1 text-xl text-white">{s.title}</h3>
                 {s.atS != null && <span data-testid={`recipe-step-${s.n}-at`} className="font-mono text-xs text-muted-foreground" title="Where this step shows in the result">at {formatTime(s.atS)}</span>}
-                {s.tool && <Chip>{s.tool}</Chip>}
+                {s.tool && <Badge>{s.tool}</Badge>}
               </div>
               <StepBody step={s} testIdPrefix={`recipe-step-${s.n}`} />
             </li>
@@ -62,9 +64,9 @@ export function RecipeSheet({ item, node, screenWidth, onViewChange }: SheetProp
   return (
     <SheetShell kind="recipe" title={item.title} detail={detail}>
       <div className="flex items-center gap-2">
-        <button type="button" data-testid="recipe-step-prev" aria-label="Previous step" disabled={idx === 0} onClick={() => go(idx - 1)} className={NAV_CLS}>‹</button>
+        <IconButton data-testid="recipe-step-prev" label="Previous step" icon={ChevronLeft} disabled={idx === 0} onClick={() => go(idx - 1)} />
         <p data-testid="recipe-sheet-step" className="flex-1 truncate text-white">{step.n}. {step.title}{step.atS != null && <span className="ml-1.5 font-mono text-xs text-muted-foreground">{formatTime(step.atS)}</span>}</p>
-        <button type="button" data-testid="recipe-step-next" aria-label="Next step" disabled={idx >= p.steps.length - 1} onClick={() => go(idx + 1)} className={NAV_CLS}>›</button>
+        <IconButton data-testid="recipe-step-next" label="Next step" icon={ChevronRight} disabled={idx >= p.steps.length - 1} onClick={() => go(idx + 1)} />
       </div>
       {detail === "full" && <div className="min-h-0 flex-1 overflow-auto"><StepBody step={step} testIdPrefix="recipe-sheet" /></div>}
     </SheetShell>

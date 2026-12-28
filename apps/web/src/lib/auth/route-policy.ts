@@ -1,4 +1,4 @@
-export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "fenced-4" | "fenced-5" | "fenced-6";
+export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "signed" | "loopback" | "fenced-4" | "fenced-5" | "fenced-6";
 
 const uniform = (policy: RoutePolicy, entries: Record<string, string>): Record<string, Partial<Record<string, RoutePolicy>>> =>
   Object.fromEntries(Object.entries(entries).map(([path, verbs]) => [path, Object.fromEntries(verbs.split(" ").map((v) => [v, policy]))]));
@@ -12,10 +12,19 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     "/api/agent/conversations/[id]": "GET PATCH DELETE", "/api/agent/history": "GET",
     "/api/agent/loop": "POST", "/api/agent/loop/[id]/stop": "POST", "/api/agent/loop/lock": "POST",
     "/api/agent/conversations": "GET", "/api/agent/models": "GET", "/api/agent/research": "POST",
-    "/api/agent/undo": "GET POST", "/api/agent/video-to-component": "POST", "/api/agent/view": "POST",
+    "/api/agent/undo": "GET POST", "/api/agent/view": "POST",
     "/api/inspo/components": "POST", "/api/web-references/[setId]/[index]/save": "POST",
+    "/api/motion/call": "POST", "/api/motion/models": "GET", "/api/motion/runs": "POST", "/api/motion/runs/[id]": "GET DELETE",
+    ...prefix("/api/motion/projects", {
+      "": "GET POST", "/[id]": "GET", "/[id]/run": "GET POST DELETE", "/[id]/edit": "POST", "/[id]/undo": "POST", "/[id]/restore": "POST", "/[id]/media": "POST", "/[id]/looks": "POST DELETE",
+      "/[id]/versions/[revision]": "GET", "/[id]/versions/[revision]/export": "GET",
+    }),
     "/api/web-references/[setId]/[index]/thumb": "GET", "/api/web-references/search": "POST",
   }),
+  // Opened by a signature in the address instead of a session (signed-media.ts).
+  ...uniform("signed", { "/media/motion/[workspace]/[user]/[expires]/[signature]/[file]": "GET HEAD" }),
+  // Asked on this machine by the switch tool, with sign-in on too (local-health.ts). No session opens it.
+  ...uniform("loopback", { "/api/health": "GET" }),
   ...uniform("auth", {
     ...prefix("/api/auth/", {
       "google/callback": "GET", "google/start": "GET", "invitations/accept": "POST", "invitations/revoke": "POST",
@@ -58,20 +67,22 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
     "/api/insights/status": "GET", "/api/search/semantic": "GET",
     "/api/boards/smart": "POST", "/api/boards/[id]/smart": "GET PATCH", "/api/boards/[id]/smart/picks": "PUT",
     "/api/inbox": "GET", "/api/inbox/dismiss": "POST", "/api/inbox/undismiss": "POST",
-    "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items": "GET POST",
+    "/api/inspo/direction": "POST", "/api/items/[id]/crop": "POST", "/api/items/[id]/doc": "GET", "/api/items/[id]/keep": "POST", "/api/items": "GET POST",
     "/api/makes": "GET POST", "/api/picks": "GET POST PATCH DELETE", "/api/saves/[id]": "GET PATCH",
-    "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/image-queries": "POST",
+    "/api/uploads": "POST", "/api/uploads/from-url": "POST", "/api/uploads/convert": "POST", "/api/image-queries": "POST",
     "/media/library/[...path]": "GET HEAD", "/media/store/[...path]": "GET HEAD",
     "/api/canvases/[canvasId]/sync-grant": "POST", "/api/canvases": "POST GET", "/ingest/[...path]": "GET POST",
   }),
   ...uniform("self", {
     "/api/boards/[id]/prefs": "GET PUT", "/api/favorites/[itemId]": "PUT DELETE", "/api/favorites": "GET",
     "/api/pills/[id]": "PATCH DELETE", "/api/pills": "GET POST", "/api/searches/recent": "GET POST DELETE", "/api/web-references/[setId]": "GET",
-    ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET" }),
+    ...prefix("/api/inspiration", { "": "GET POST", "/[id]": "GET DELETE", "/[id]/[index]/save": "POST", "/[id]/[index]/thumb": "GET", "/[id]/taste": "GET" }),
   }),
   ...uniform("owner", { "/api/agent/telemetry": "GET POST", "/api/boards/[id]/merge": "POST", "/api/boards/deletions": "POST", "/api/boards/deletions/[id]/undo": "POST" }),
   "/api/boards/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/canvases/[canvasId]": { PATCH: "shared", DELETE: "owner" },
+  "/api/canvases/[canvasId]/restore": { POST: "owner" },
+  "/api/deleted-canvases": { GET: "owner" },
   "/api/components/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/items/[id]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
   "/api/makes/[makeId]": { GET: "shared", PATCH: "shared", DELETE: "owner" },
@@ -80,6 +91,8 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
 };
 
 export const pagePolicies: Record<string, RoutePolicy> = {
+  "/design": "self",
+  "/motion": "operator", "/motion/[id]": "operator",
   "/": "shared", "/b/[boardId]": "shared", "/boards": "shared", "/inbox": "shared", "/inspiration": "self", "/inspiration/[id]": "self", "/new": "shared", "/search": "shared",
   "/i/[itemId]": "shared", "/canvas": "shared", "/canvas/[canvasId]": "shared", "/agent-log": "owner",
   "/connect-agents": "fenced-5", "/connect-assistant": "fenced-5", "/connect-extension": "fenced-5", "/makes/site/[makeId]": "fenced-6",
@@ -87,7 +100,7 @@ export const pagePolicies: Record<string, RoutePolicy> = {
 export const modalPolicies: Record<string, RoutePolicy> = { "@modal/(.)i/[itemId]": "shared", "@modal/[...catchAll]": "shared", "@modal": "shared" };
 export const metadataPolicies: Record<string, RoutePolicy> = {
   "(library)/(browse)/b/[boardId]/page.tsx": "shared", "(library)/(browse)/boards/page.tsx": "shared",
-  "(library)/(browse)/inbox/page.tsx": "shared", "(library)/(browse)/search/page.tsx": "shared", "(library)/i/[itemId]/page.tsx": "shared",
+  "(library)/(browse)/inbox/page.tsx": "shared", "(library)/(browse)/inspiration/page.tsx": "self", "(library)/(browse)/inspiration/[id]/page.tsx": "self", "(library)/(browse)/search/page.tsx": "shared", "(library)/i/[itemId]/page.tsx": "shared",
   "layout.tsx": "shared", "makes/site/[makeId]/page.tsx": "fenced-6",
 };
 

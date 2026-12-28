@@ -118,7 +118,7 @@ function delivered(o: ViewOutcome, secrets: string[] = []) {
 }
 
 const clips = mkdtempSync(join(dirname(process.env.STASH_DB!), "motion-clips-"));
-const ff = (args: string[]) => execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"] });
+const ff = (args: string[]) => execFileSync("/opt/homebrew/bin/ffmpeg", ["-v", "error", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"], timeout: 30_000, killSignal: "SIGKILL" });
 const MOVE = "drawbox=x='mod(t*40,64)':y=10:w=8:h=8:c=white:t=fill,drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill:enable='eq(n,10)'";
 ff(["-f", "lavfi", "-i", "color=c=black:s=64x36:r=10:d=2", "-vf", MOVE, "-pix_fmt", "yuv420p", join(clips, "clip.mp4")]);
 ff(["-f", "lavfi", "-i", "color=c=black:s=64x36:r=10:d=2", "-vf", MOVE, join(clips, "clip.gif")]);

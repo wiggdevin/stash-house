@@ -5,8 +5,9 @@ Use **wiggdevin/stash-house** as the sole development repository. Start from the
 before editing. Do not log raw remote URLs. Older exports and deployment checkouts are
 off limits for development. This file also provides the instructions for `AGENTS.md`.
 
+The [project profile](docs/agents/project.md) lists the stage and traits.
 Read [verification](architecture/verification.md) and the relevant [architecture notes](architecture/README.md).
-For UI changes use [design tokens](architecture/design-tokens.md) and the existing components.
+For UI changes use the [design system guide](architecture/design-tokens.md), the components in `@/ui` and the local `/design` reference.
 
 ## What this is
 
@@ -34,7 +35,8 @@ boards. They can also be placed and worked with on an infinite canvas.
 - Use one writer per area. Coordinate changes to schemas, data, shared UI, tools and project settings with
   the integrator. Builders add no dependencies. Record decisions in the PR with their rationale.
 - Use conventional commits without attribution. Open a PR against `main` and include verification results,
-  outstanding checks and any Studio work. Threads do not merge or deploy.
+  outstanding checks and any Studio work. Cloud workers do not merge. The cloud coordinator lands reviewed
+  PRs with `land`, following [cloud run](architecture/cloud-run.md). No cloud session deploys.
 - Canvas changes go through `@stash/doc` transactions. Keep stable IDs, ordering, newest-request-wins
   behavior and media access rules intact. Follow [canvas operations](architecture/canvas-ops.md).
 
@@ -61,8 +63,9 @@ Keep library, canvas and agent UI changes in their respective folders and test t
 
 Use this project-specific table for task assignments. The Studio is the operator’s Mac that
 hosts the live application and the read-only library. Cloud threads work only in the public
-checkout. They open PRs and hand off verification that requires the Studio. Only the authorized
-local lead handles merges and approved release operations.
+checkout and hand off verification that requires the Studio. During a [cloud run](architecture/cloud-run.md)
+that file sets the models and the coordinator merges. Otherwise the authorized local lead merges.
+Approved release operations always belong to the local lead.
 
 | Job | Model | How |
 |---|---|---|

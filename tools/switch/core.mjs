@@ -1,4 +1,4 @@
-/** Small fixed-path live switch: stop, prove stopped, backup, apply follow/approval/insights phases, start, probe. */
+/** Small fixed-path live switch: stop, prove stopped, backup, apply follow/approval/insights/inspiration phases, start, probe. */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
@@ -11,6 +11,7 @@ import { CANVAS_PHASE_VERSION } from "../../packages/data/src/canvas-schema.ts";
 import { applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION } from "../../packages/data/src/generation-follow.ts";
 import { applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION } from "../../packages/data/src/generation-approval.ts";
 import { applyItemInsightsSchema, verifyItemInsightsSchema, itemInsightsState, ITEM_INSIGHTS_VERSION } from "../../packages/data/src/item-insights.ts";
+import { applyInspirationSchema, verifyInspirationSchema, inspirationState, INSPIRATION_VERSION } from "../../packages/data/src/inspiration-schema.ts";
 import { liveValues } from "./live-values.mjs";
 
 export { liveValues };
@@ -128,7 +129,7 @@ export function insightsState(db) {
   const s = itemInsightsState(db);
   return s === "full" && phaseState(db) !== "both" ? "partial" : s;
 }
-const anyPartial = db => phaseState(db) === "partial" || insightsState(db) === "partial";
+const anyPartial = db => [phaseState(db), insightsState(db), inspirationState(db)].includes("partial");
 const openJobs = db => {
   const count = (t, sql) => has(db, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", t) ? db.prepare(sql).get().n : 0;
   return {
@@ -139,19 +140,29 @@ const openJobs = db => {
 
 const plistDir = (plist, deps) => { const r = deps.run("plutil", ["-extract", "WorkingDirectory", "raw", plist]); return r.status === 0 ? r.stdout.trim() : null; };
 const pidCwd = (pid, deps) => { const r = deps.run("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]), l = r.stdout.split("\n").find(x => x.startsWith("n")); return r.status === 0 && l ? l.slice(1) : null; };
-const httpOk = async url => { try { const r = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "manual" }); await r.arrayBuffer(); return r.status === 200; } catch { return false; } };
+const httpStatus = async url => { try { const r = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "manual" }); await r.arrayBuffer(); return r.status; } catch { return 0; } };
 const portAccepts = port => new Promise(done => {
   const s = connect({ host: "127.0.0.1", port }), end = ok => { s.destroy(); done(ok); };
   s.setTimeout(5000, () => end(false)); s.once("connect", () => end(true)).once("error", () => end(false));
 });
+
+/**
+ * /api/health answers 200 when the server can open its stores. The pages must still answer: 200 with sign-in off, and
+ * with sign-in on the 403 that every loopback address but the health one gets. A release from before the health route
+ * has a 404 there and is judged by its pages alone, so it can still be the baseline of a switch or its way back.
+ */
+const serves = ({ health, root, items }) => {
+  const pages = code => root === code && items === code;
+  return health === 200 ? pages(200) || pages(403) : health === 404 && pages(200);
+};
 
 export async function probe(cfg, deps, tries) {
   checked(cfg); deps = withDeps(deps);
   const base = `http://127.0.0.1:${cfg.webPort}`, limit = tries ?? deps.probeTries;
   let last = {};
   for (let i = 1; i <= limit; i++) {
-    last = { root: await httpOk(base + "/"), items: await httpOk(base + "/api/items?limit=1"), sync: await portAccepts(cfg.syncPort), tries: i };
-    if (last.root && last.items && last.sync) return { ok: true, ...last };
+    last = { health: await httpStatus(base + "/api/health"), root: await httpStatus(base + "/"), items: await httpStatus(base + "/api/items?limit=1"), sync: await portAccepts(cfg.syncPort), tries: i };
+    if (serves(last) && last.sync) return { ok: true, ...last };
     if (i < limit) await deps.sleep(deps.probeGapMs);
   }
   return { ok: false, ...last };
@@ -207,8 +218,9 @@ export function applyPhase(cfg, phase, deps) {
     follow: [applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION, []],
     approval: [applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION, [GENERATION_FOLLOW_VERSION]],
     insights: [applyItemInsightsSchema, verifyItemInsightsSchema, ITEM_INSIGHTS_VERSION, [GENERATION_FOLLOW_VERSION, GENERATION_APPROVAL_VERSION]],
+    inspiration: [applyInspirationSchema, verifyInspirationSchema, INSPIRATION_VERSION, []],
   }[phase];
-  if (!spec) throw new Error("phase must be follow, approval or insights");
+  if (!spec) throw new Error("phase must be follow, approval, insights or inspiration");
   const [apply, verify, version, after] = spec;
   const prereqs = [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION, ...after];
   fileChecks(cfg.db); assertStopped(cfg, deps);
@@ -231,7 +243,7 @@ export function applyPhase(cfg, phase, deps) {
     verify(again);
     const problems = integrityProblems(again);
     if (problems.length) throw new Hold(`${phase} reopened: ${problems.join("; ")}`);
-    return { phase, status, committed: true, closeError, state: phaseState(again), insights: insightsState(again) };
+    return { phase, status, committed: true, closeError, state: phaseState(again), insights: insightsState(again), inspiration: inspirationState(again) };
   });
 }
 
@@ -296,7 +308,7 @@ export async function status(cfg, deps) {
     if (!p.ok) return row("HOLD", { why: "probes fail", probe: p });
     if (obs.files !== "ok") return row("HOLD", { why: obs.files });
     return row(which === "new" ? "SWITCHED" : "NOT_SWITCHED", { release: which, probe: p,
-      ...(which === "new" ? { phases: "inferred from the helper's order; see the run's approval step output" } : {}) });
+      ...(which === "new" ? { phases: "inferred from the helper's order; see the run's step output" } : {}) });
   }
   const proof = proveStopped(cfg, deps);
   if (!proof.stopped) return row("HOLD", { why: proof.reasons });
@@ -305,8 +317,8 @@ export async function status(cfg, deps) {
     return withDb(cfg.db, true, db => {
       const problems = integrityProblems(db);
       if (problems.length) return row("HOLD", { why: problems });
-      const phases = phaseState(db), insights = insightsState(db);
-      return phases === "partial" || insights === "partial" ? row("HOLD", { why: "partial schema object", phases, insights }) : row("STOPPED", { phases, insights, openJobs: openJobs(db) });
+      const phases = phaseState(db), insights = insightsState(db), inspiration = inspirationState(db);
+      return anyPartial(db) ? row("HOLD", { why: "partial schema object", phases, insights, inspiration }) : row("STOPPED", { phases, insights, inspiration, openJobs: openJobs(db) });
     });
   } catch (e) { return row("HOLD", { why: "cannot read database: " + e.message }); }
 }
@@ -345,6 +357,13 @@ export async function runSwitch(cfg, deps) {
   step("backup", saved); deps.at("after-backup");
   step("follow", applyPhase(cfg, "follow", deps)); step("approval", applyPhase(cfg, "approval", deps));
   step("insights", applyPhase(cfg, "insights", deps));
+  try { step("inspiration", applyPhase(cfg, "inspiration", deps)); }
+  catch (e) {
+    // Rolled back or refused, and the old release never reads this table, so it can serve again. A Hold still holds.
+    if (e instanceof Hold) throw e;
+    step("inspiration-failed", { error: e.message }); step("old-started", await startOld(cfg, deps));
+    return { result: "old", reason: "inspiration step failed", backup: saved.dir, steps };
+  }
   let p; try { p = await startRelease(cfg, "new", deps); } catch (e) { p = { ok: false, error: e.message }; }
   if (p.ok) { step("new-ready", { probe: p }); return { result: "new", stopToReadyMs: Date.now() - t0, backup: saved.dir, steps }; }
   step("new-failed", { probe: p }); step("old-started", await startOld(cfg, deps));

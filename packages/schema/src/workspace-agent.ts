@@ -117,11 +117,11 @@ export const CanvasChromeConfigSchema = z.strictObject({
 export type CanvasChromeConfig = z.infer<typeof CanvasChromeConfigSchema>;
 
 export const DEFAULT_CANVAS_TOOLS: readonly CanvasToolDef[] = [
-  { id: "zoom-out", name: "Zoom out", icon: "minus", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom-out" } },
+  { id: "zoom-out", name: "Zoom out", icon: "minus", placement: "more", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom-out" } },
   { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 1, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
-  { id: "zoom-in", name: "Zoom in", icon: "plus", placement: "rail", order: 2, builtIn: true, action: { kind: "builtin", ref: "zoom-in" } },
-  { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "rail", order: 3, builtIn: true, action: { kind: "builtin", ref: "fit" } },
-  { id: "snap", name: "Snap", icon: "magnet", placement: "rail", order: 4, shortcut: "S", builtIn: true, action: { kind: "builtin", ref: "snap" } },
+  { id: "zoom-in", name: "Zoom in", icon: "plus", placement: "more", order: 2, builtIn: true, action: { kind: "builtin", ref: "zoom-in" } },
+  { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "more", order: 3, builtIn: true, action: { kind: "builtin", ref: "fit" } },
+  { id: "snap", name: "Snap", icon: "magnet", placement: "more", order: 4, shortcut: "S", builtIn: true, action: { kind: "builtin", ref: "snap" } },
   { id: "new-frame", name: "New frame", icon: "plus-square", placement: "rail", order: 5, builtIn: true, action: { kind: "builtin", ref: "new-frame" } },
   { id: "recipe", name: "Recipes", icon: "sparkles", placement: "rail", order: 6, builtIn: true, action: { kind: "builtin", ref: "recipe" } },
   { id: "delete", name: "Delete selection", icon: "trash-2", placement: "rail", order: 7, shortcut: "Delete", builtIn: true, action: { kind: "builtin", ref: "delete" } },
@@ -528,21 +528,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     (v) => v.title !== undefined || v.runtime !== undefined || v.code !== undefined || v.css !== undefined || v.propsSchema !== undefined || v.defaultProps !== undefined || v.interactionModel !== undefined,
     { message: "give at least one field to update" },
   ),
-  video_to_component: z.strictObject({
-    itemId,
-    part,
-    title: trimStr(200).optional(),
-    runtime: ComponentRuntimeSchema.optional(),
-    instructions: str(4000).optional(),
-    startMs: z.number().int().min(0).max(86_400_000).optional(),
-    endMs: z.number().int().min(1).max(86_400_000).optional(),
-    sampleFrames: z.number().int().min(1).max(16).optional(),
-    pinToCanvas: z.boolean().optional(),
-    canvasId: canvasId.optional(),
-  }).refine(
-    (v) => v.startMs === undefined || v.endMs === undefined || v.endMs > v.startMs,
-    { message: "endMs must be greater than startMs" },
-  ),
+  video_to_component: z.strictObject({ itemId }),
 
   // Undo
   undo_run: z.strictObject({

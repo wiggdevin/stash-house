@@ -1,4 +1,5 @@
 import { CreateItemInputSchema, type CreatableKind, type CreateItemInput, type ItemSummary, type MediaRef, type SizedMedia } from "@stash/schema";
+import type { z } from "zod";
 
 export interface LocalMedia { file: File; previewUrl: string; kind: "image" | "video"; width: number | null; height: number | null; durationS: number | null; poster: { file: File; previewUrl: string } | null; }
 type StepDraft = { key: string; title: string; body: string; tool: string; atS: string; media: LocalMedia | null };
@@ -27,6 +28,7 @@ const list = (s: string, sep: RegExp = /,/) => s.split(sep).map((x) => x.trim())
 const num = (s: string) => { const t = s.trim(); if (!t) return null; const n = Number(t); return Number.isFinite(n) ? n : Number.NaN; };
 const orNull = (s: string) => s.trim() || null;
 
+export const withArticle = { image: "an image", video: "a video" } as const;
 export const promptVariables = (text: string) => [...new Set([...text.matchAll(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g)].map((m) => m[1]!))];
 export const placeholderResolve: Resolve = (m, which) => ({ root: "store", path: `uploads/u_${"0".repeat(32)}.${which === "poster" || m.kind === "image" ? "png" : "mp4"}` });
 const previewResolve: Resolve = (m, which) => ({ root: "remote", url: which === "poster" ? (m.poster?.previewUrl ?? m.previewUrl) : m.previewUrl });
@@ -59,8 +61,8 @@ export function toCreateInput(kind: CreatableKind, d: Draft, resolve: Resolve, b
 }
 
 export function validate(kind: CreatableKind, d: Draft): { ok: true; input: CreateItemInput } | { ok: false; errors: string[] } {
-  if ((kind === "image" || kind === "video") && !d.media) return { ok: false, errors: [`Pick a ${kind} file.`] };
-  if (d.media && (kind === "image" || kind === "video") && d.media.kind !== kind) return { ok: false, errors: [`That file is not a ${kind}.`] };
+  if ((kind === "image" || kind === "video") && !d.media) return { ok: false, errors: [`Pick ${withArticle[kind]} file.`] };
+  if (d.media && (kind === "image" || kind === "video") && d.media.kind !== kind) return { ok: false, errors: [`That file is not ${withArticle[kind]}.`] };
   if (kind === "site-template" && d.media?.kind !== "image") return { ok: false, errors: ["Pick a screenshot of the site."] };
   const frameless = (m: LocalMedia | null) => m?.kind === "video" && !m.poster;
   const noFrame = kind === "recipe" ? [...d.recipe.steps.map((s, i) => (frameless(s.media) ? `Step ${i + 1} media` : null)), frameless(d.recipe.result) ? "Result" : null]
@@ -69,14 +71,23 @@ export function validate(kind: CreatableKind, d: Draft): { ok: true; input: Crea
   if (frameErrors.length) return { ok: false, errors: frameErrors.slice(0, 6) };
   const r = CreateItemInputSchema.safeParse(toCreateInput(kind, d, placeholderResolve, null));
   if (r.success) return { ok: true, input: r.data };
-  return { ok: false, errors: [...new Set(r.error.issues.map((i) => `${label(i.path)}: ${i.message}`))].slice(0, 6) };
+  return { ok: false, errors: [...new Set(r.error.issues.map(problem))].slice(0, 6) };
+}
+
+function problem(i: z.core.$ZodIssue): string {
+  if (i.code === "too_small" && (i.origin === "string" || (i.origin === "array" && i.minimum === 1))) return `${label(i.path)} is required.`;
+  if (i.code === "invalid_format" && i.format === "url") return "Enter a full web address.";
+  return `${label(i.path)}: ${i.message}`;
 }
 
 function label(path: PropertyKey[]): string {
   const p = path.filter((x) => x !== "payload").map(String);
   if (p[0] === "steps" && p[1] !== undefined) return `Step ${Number(p[1]) + 1} ${p.slice(2).join(" ")}`.trim();
   if (p[0] === "swatches" && p[1] !== undefined) return `Swatch ${Number(p[1]) + 1}`;
-  return p[0] === "sourceUrl" ? "Source address" : p.join(" ") || "Item";
+  if (p[0] === "sourceUrl") return "Source address";
+  if (p[0] === "url" || p[0] === "demoUrl") return "URL";
+  const name = p.join(" ") || "Item";
+  return name[0]!.toUpperCase() + name.slice(1);
 }
 
 export function previewSummary(kind: CreatableKind, d: Draft): ItemSummary {

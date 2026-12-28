@@ -109,25 +109,6 @@ export async function captionJpeg(file: string, signal?: AbortSignal): Promise<U
   });
 }
 
-/** Longest side of a converted still: no image model here uses more. */
-const STILL_SIDE = 4096, STILL_PNG_MAX = 20 * 1024 * 1024;
-/** The whole picture as a PNG in `dir`, or as a JPEG when the PNG would be too large to send. For tools that cannot read AVIF. */
-export async function convertStill(file: string, dir: string, signal?: AbortSignal): Promise<{ file: string; mime: "image/png" | "image/jpeg" }> {
-  const { ffmpeg } = tools();
-  return guard(signal, async () => {
-    const l = await layout(file, signal), fit = `scale='min(${STILL_SIDE},iw)':'min(${STILL_SIDE},ih)':force_original_aspect_ratio=decrease:flags=area`;
-    const write = async (name: string, format: string, codec: string[]) => {
-      const out = join(dir, name);
-      await run(ffmpeg, [...read(file, l, `${fit},format=${format}`), ...codec, "-map_metadata", "-1", "-f", "image2", "-update", "1", "-y", out], signal, 64 * 1024);
-      return { out, size: (await stat(out)).size };
-    };
-    const png = await write("source.png", "rgba", ["-c:v", "png"]);
-    if (png.size <= STILL_PNG_MAX) return { file: png.out, mime: "image/png" };
-    const jpeg = await write("source.jpg", "yuvj420p", ["-c:v", "mjpeg", "-q:v", "2"]);
-    return { file: jpeg.out, mime: "image/jpeg" };
-  });
-}
-
 export async function pixelStage(file: string, signal?: AbortSignal): Promise<PixelResult> {
   const st = await stat(file).catch(() => null);
   if (!st?.isFile()) throw new BadMediaError("media file missing");

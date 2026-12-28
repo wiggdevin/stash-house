@@ -19,6 +19,21 @@ function filled(): Draft {
 describe("/new draft & client", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+  it("names missing fields and picks the right article", () => {
+    const errors = (kind: Parameters<typeof validate>[0]) => { const r = validate(kind, emptyDraft()); return r.ok ? [] : r.errors; };
+    expect(errors("recipe")).toEqual(["Title is required.", "Goal is required.", "Step 1 title is required."]);
+    expect([errors("image"), errors("video")]).toEqual([["Pick an image file."], ["Pick a video file."]]);
+  });
+
+  it("asks in plain words for empty lists and full web addresses", () => {
+    const errors = (kind: Parameters<typeof validate>[0], change: (d: Draft) => void) => { const d = filled(); change(d); const r = validate(kind, d); return r.ok ? [] : r.errors; };
+    expect(errors("editing-tactic", (d) => { d.tactic.how = " \n"; })).toEqual(["How is required."]);
+    expect(errors("palette", (d) => { d.palette.swatches = []; })).toEqual(["Swatches is required."]);
+    expect(errors("link", (d) => { d.link.url = "example.com"; })).toEqual(["Enter a full web address."]);
+    expect(errors("site-template", (d) => { d.media = media("image"); d.link.url = "nope"; })).toEqual(["Enter a full web address."]);
+    expect(errors("image", (d) => { d.media = media("image"); d.sourceUrl = "nope"; })).toEqual(["Enter a full web address."]);
+  });
+
   it("validates all creatable kinds, previews summaries, checks errors, and rejects frameless step/result/tactic videos", () => {
     for (const kind of CREATABLE_KINDS) {
       expect(validate(kind, emptyDraft()).ok, kind).toBe(false);

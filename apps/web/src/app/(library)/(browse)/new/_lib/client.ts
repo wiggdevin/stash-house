@@ -1,5 +1,6 @@
 "use client";
 import { appPath, ItemMutationResponseSchema, mediaUrl, UploadResponseSchema, type CreatableKind, type MediaRef, type StashItem } from "@stash/schema";
+import { readablePicture } from "@/library/convert-picture";
 import { toCreateInput, uploadsOf, type Draft, type LocalMedia, type Resolve } from "./draft";
 
 export const GRAB_FRAME_TIMEOUT_MS = 10_000;
@@ -12,7 +13,8 @@ export function releasePreview(m: LocalMedia | null | undefined): void {
   if (m.poster) URL.revokeObjectURL(m.poster.previewUrl);
 }
 
-export async function readLocalMedia(file: File): Promise<LocalMedia> {
+export async function readLocalMedia(picked: File): Promise<LocalMedia> {
+  const file = await readablePicture(picked);
   const previewUrl = URL.createObjectURL(file);
   if (/^image\/(jpeg|png|webp|gif|avif)$/.test(file.type)) {
     const img = Object.assign(new Image(), { src: previewUrl });
@@ -21,7 +23,7 @@ export async function readLocalMedia(file: File): Promise<LocalMedia> {
   }
   if (/^video\/(mp4|webm|quicktime)$/.test(file.type)) return { file, previewUrl, kind: "video", ...(await grabFrame(previewUrl)) };
   URL.revokeObjectURL(previewUrl);
-  throw new Error("Use a jpg, png, webp, gif, avif, mp4, webm or mov file.");
+  throw new Error("Use a jpg, png, webp, gif, avif, heic, tiff, bmp, mp4, webm or mov file.");
 }
 
 function grabFrame(src: string): Promise<{ width: number | null; height: number | null; durationS: number | null; poster: LocalMedia["poster"] }> {

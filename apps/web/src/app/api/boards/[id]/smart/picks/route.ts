@@ -1,4 +1,4 @@
-import { readSmartBoard, setSmartPick } from "@stash/data";
+import { keepItem, readSmartBoard, setSmartPick } from "@stash/data";
 import { SmartPickInputSchema } from "@stash/schema";
 import { jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { itemExists } from "@/library/server/catalog";
@@ -13,7 +13,7 @@ export const PUT = jsonRoute(path, "PUT", SmartPickInputSchema, async ({ itemId,
   const id = safeDecode((await ctx.params).id), store = storeOf(req);
   if (!readSmartBoard(store, id)) return notFound("not a smart board");
   if (mode !== null && !itemExists(itemId, store)) return notFound("unknown item");
-  setSmartPick(store, id, itemId, mode);
+  store.transaction(() => { setSmartPick(store, id, itemId, mode); if (mode === "pin") keepItem(store, itemId); });
   return Response.json(smartBoardBody(store, id));
 });
 export const OPTIONS = scopedOptions(path);

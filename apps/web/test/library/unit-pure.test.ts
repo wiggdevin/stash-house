@@ -18,7 +18,7 @@ describe("masonry, color filter, age & part names", () => {
 
   it("computes grid metrics, placement, append stability, virtualisation, colors, ages, and part names", () => {
     const m = gridMetrics(desktop);
-    expect([m.columns, m.width, pageMargin(1440), pageMargin(390), spacingScale(DEFAULT_MASONRY.spacingRatio)]).toEqual([5, 1372, 34, 12, 1.4]);
+    expect([m.columns, m.width, pageMargin(1440), pageMargin(390), spacingScale(DEFAULT_MASONRY.spacingRatio)]).toEqual([5, 1372, 34, 16, 1.4]);
     expect(m.spacingFraction).toBeCloseTo(0.126, 5);
     expect(m.gapPx).toBeGreaterThanOrEqual(34); expect(m.gapPx).toBeLessThanOrEqual(37);
     expect(m.columns * m.columnWidth + (m.columns - 1) * m.gapPx).toBeCloseTo(m.width, 6);

@@ -1,11 +1,14 @@
 "use client";
 import type { FrameNode, NativeNode } from "@stash/schema";
+import { ChevronLeft, RotateCcw, X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { REDUCED, SHEET } from "@/agent-ui/dock/motion";
+import { cn } from "@/lib/cn";
 import { useFocusTrap } from "@/library/focus-trap";
 import { frameDecor } from "@/maker-canvas/frame-decor";
+import { Button, IconButton } from "@/ui";
 import { useViewport } from "../clip/ui";
 import { NO_FILL_CANVAS } from "../node-css";
 import { hotspotsOf, screensOf } from "./flow";
@@ -39,27 +42,29 @@ export function FlowPlayer({ view, frames, childrenOf }: { view: PlayView; frame
   const onMiss = (e: ReactMouseEvent) => { if (!(e.target as HTMLElement).closest("[data-hotspot]")) setFlash((n) => n + 1); };
   return createPortal(
     <motion.div ref={ref} role="dialog" aria-modal="true" aria-label={`Play flow: ${start.name}`} tabIndex={-1} data-testid="app-player" data-hotkey-boundary className="fixed inset-0 z-[70] flex flex-col items-center bg-black/85 outline-none backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={reduce ? REDUCED : { duration: 0.16, ease: "linear" }} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); appPlayer.close(); } else if (e.key === "ArrowLeft" || e.key === "Backspace") { e.preventDefault(); back(); } }}>
-      <div className="flex w-full max-w-[720px] shrink-0 items-center gap-2 px-3" style={{ height: BAR_H }}>
-        <BarButton testId="app-player-back" label="Back" disabled={live.length < 2} onClick={back} icon="M10 3 5 8l5 5"><span className="max-sm:sr-only">Back</span></BarButton>
-        <p className="min-w-0 flex-1 truncate text-center text-xs text-gray-300" aria-live="polite"><span className="font-medium text-white">{current.name}</span><span className="ml-1.5 tabular-nums text-gray-500">{page + 1} of {screens.length}</span></p>
-        <BarButton testId="app-player-restart" label="Restart from the first screen" disabled={current.id === start.id && live.length < 2} onClick={restart} icon="M3.5 8a4.5 4.5 0 1 0 1.3-3.2M3.5 3v2.5H6"><span className="max-sm:sr-only">Restart</span></BarButton>
-        <BarButton testId="app-player-close" label="Close player" onClick={() => appPlayer.close()} icon="m4 4 8 8M12 4l-8 8" />
+      <div className="grid w-full max-w-[720px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-2 px-3" style={{ height: BAR_H }}>
+        <IconButton icon={ChevronLeft} data-testid="app-player-back" label="Back" disabled={live.length < 2} onClick={back} />
+        <p className="min-w-0 truncate text-center text-xs text-muted-foreground" aria-live="polite"><span className="font-medium text-foreground">{current.name}</span><span className="ml-1.5 tabular-nums">{page + 1} of {screens.length}</span></p>
+        <div className="flex justify-end">
+          <IconButton icon={RotateCcw} data-testid="app-player-restart" label="Restart from the first screen" disabled={current.id === start.id && live.length < 2} onClick={restart} />
+          <IconButton icon={X} data-testid="app-player-close" label="Close player" onClick={() => appPlayer.close()} />
+        </div>
       </div>
       <div className="grid min-h-0 w-full flex-1 place-items-center">
         <div data-testid="app-player-device" className="relative" style={{ width: outerW * scale, height: outerH * scale }}>
-          <div className="absolute top-0 left-0 origin-top-left" style={{ width: outerW, height: outerH, transform: `scale(${scale})`, padding: decor.bezel, borderRadius: decor.radius + decor.bezel, background: "#0b0b0c", boxShadow: "0 0 0 1px rgb(var(--gray-800) / 0.8), 0 24px 80px rgb(0 0 0 / 0.5)" }}>
+          <div className="absolute top-0 left-0 origin-top-left shadow-2xl ring-1 ring-gray-800/80" style={{ width: outerW, height: outerH, transform: `scale(${scale})`, padding: decor.bezel, borderRadius: decor.radius + decor.bezel, background: "#0b0b0c" }}>
             <div className="relative size-full overflow-hidden" style={{ borderRadius: decor.radius, background: current.background ?? NO_FILL_CANVAS }} onClick={onMiss}>
               <AnimatePresence initial={false} custom={dir}>
                 <PlayerScreen key={current.id} frame={current} kids={kids} width={current.width} reduce={reduce} dir={dir}>
                   {spots.map((s) => {
                     const to = byId.get(kids.find((k) => k.id === s.nodeId)?.linkTo ?? "");
-                    return <button key={s.nodeId} type="button" data-hotspot={s.nodeId} data-testid={`app-player-hotspot-${s.nodeId}`} aria-label={`Go to ${to?.name ?? "the next screen"}`} className="absolute cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--brand))]" style={s.box} onClick={(e) => { e.stopPropagation(); if (to) go(to.id, 1); }} />;
+                    return <Button key={s.nodeId} variant="quiet" data-hotspot={s.nodeId} data-testid={`app-player-hotspot-${s.nodeId}`} aria-label={`Go to ${to?.name ?? "the next screen"}`} className="absolute min-h-0 min-w-0 cursor-pointer rounded-[inherit] p-0 focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none max-sm:min-h-0 pointer-coarse:min-h-0 actionable:hover:bg-transparent" style={s.box} onClick={(e) => { e.stopPropagation(); if (to) go(to.id, 1); }} />;
                   })}
                 </PlayerScreen>
               </AnimatePresence>
               {flash > 0 && (
                 <div key={flash} data-testid="app-player-flash" aria-hidden className="pointer-events-none absolute inset-0">
-                  {spots.map((s) => <motion.div key={s.nodeId} className="absolute rounded-md" style={{ ...s.box, background: "rgb(var(--brand) / 0.28)", boxShadow: "0 0 0 2px rgb(var(--brand))" }} initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ duration: FLASH_MS / 1000, times: [0, 0.15, 0.6, 1], ease: "linear" }} />)}
+                  {spots.map((s) => <motion.div key={s.nodeId} className="absolute bg-brand/28 ring-2 ring-brand" style={s.box} initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ duration: FLASH_MS / 1000, times: [0, 0.15, 0.6, 1], ease: "linear" }} />)}
                 </div>
               )}
             </div>
@@ -67,18 +72,12 @@ export function FlowPlayer({ view, frames, childrenOf }: { view: PlayView; frame
         </div>
       </div>
       {spots.length === 0
-        ? <p className="pb-4 text-[11px] text-gray-500" data-testid="app-player-dead-end">No links on this screen yet. Drag from a layer to a screen to add one.</p>
-        : <p className="pb-4 text-[11px] text-gray-500 max-sm:sr-only">Click a linked layer to follow it. Esc closes.</p>}
+        ? <p className="px-2 pb-4 text-center text-xs text-muted-foreground max-sm:pb-1" data-testid="app-player-dead-end">No links on this screen. Drag from a layer to add one.</p>
+        : <p className="pb-4 text-xs text-muted-foreground max-sm:sr-only">Click a linked layer. Esc closes.</p>}
     </motion.div>,
     document.body,
   );
 }
-
-const BarButton = ({ testId, label, disabled, onClick, icon, children }: { testId: string; label: string; disabled?: boolean; onClick: () => void; icon: string; children?: ReactNode }) => (
-  <button type="button" data-testid={testId} aria-label={label} title={label} disabled={disabled} onClick={onClick} className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium text-gray-200 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11 max-sm:min-w-11">
-    <svg viewBox="0 0 16 16" className="size-4" aria-hidden><path d={icon} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>{children}
-  </button>
-);
 
 function PlayerScreen({ frame, kids, width, reduce, dir, children }: { frame: FrameNode; kids: readonly NativeNode[]; width: number; reduce: boolean; dir: 1 | -1; children: ReactNode }) {
   const present = useIsPresent();
@@ -86,7 +85,7 @@ function PlayerScreen({ frame, kids, width, reduce, dir, children }: { frame: Fr
     ? { enter: { opacity: 0, x: 0 }, center: { opacity: 1, x: 0 }, exit: { opacity: 0, x: 0 } }
     : { enter: (d: 1 | -1) => ({ x: d === 1 ? width : -width * 0.3, opacity: 1 }), center: { x: 0, opacity: 1 }, exit: (d: 1 | -1) => ({ x: d === 1 ? -width * 0.3 : width, opacity: 1 }) };
   return (
-    <motion.div data-testid={present ? "app-player-screen" : "app-player-screen-leaving"} data-frame-id={frame.id} className="absolute inset-0" style={{ zIndex: present ? (dir === 1 ? 2 : 1) : dir === 1 ? 1 : 2, boxShadow: reduce ? undefined : "-12px 0 32px rgb(0 0 0 / 0.18)" }} custom={dir} variants={variants} initial="enter" animate="center" exit="exit" transition={reduce ? REDUCED : SHEET}>
+    <motion.div data-testid={present ? "app-player-screen" : "app-player-screen-leaving"} data-frame-id={frame.id} className={cn("absolute inset-0", !reduce && "shadow-2xl")} style={{ zIndex: present ? (dir === 1 ? 2 : 1) : dir === 1 ? 1 : 2 }} custom={dir} variants={variants} initial="enter" animate="center" exit="exit" transition={reduce ? REDUCED : SHEET}>
       <ScreenView frame={frame} kids={kids} />
       <div className={present ? "absolute inset-0" : "pointer-events-none absolute inset-0"}>{children}</div>
     </motion.div>

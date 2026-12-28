@@ -3,15 +3,17 @@ import { UPLOAD_MAX_BYTES, WORLD_LIMIT, appPath, type StashItem } from "@stash/s
 import type * as Y from "yjs";
 import { readLocalMedia, releasePreview, saveDraft, type RequestScope } from "@/app/(library)/(browse)/new/_lib/client";
 import { emptyDraft } from "@/app/(library)/(browse)/new/_lib/draft";
+import { CONVERT_MAX_BYTES, needsConvert } from "@/library/convert-picture";
 import { dropIntoFrame } from "@/maker-canvas/drop";
 import { cacheFromItem } from "./summary";
 import { errMsg, on } from "./utils";
 
 const DROP_TYPES = /^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|quicktime))$/;
-const DROP_HINT = "only jpg, png, webp, gif, avif, mp4, webm and mov files up to 200 MB";
+const mb = (bytes: number) => `${bytes / 1024 / 1024} MB`;
+const DROP_HINT = `only jpg, png, webp, gif, avif, mp4, webm and mov files up to ${mb(UPLOAD_MAX_BYTES)}, and heic, tiff and bmp files up to ${mb(CONVERT_MAX_BYTES)}`;
 export const DROP_GAP = 40, READ_BACK_MS = 10_000;
 const READ_BACK_AT_ONCE = 6;
-const EXT_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
+const EXT_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff", bmp: "image/bmp", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
 const realDeps = { read: readLocalMedia, save: saveDraft };
 
 interface DroppedFile { file: File; directory: boolean }
@@ -31,7 +33,7 @@ const dropTypeOf = (file: File) =>
 
 export function splitDroppedFiles(files: readonly DroppedFile[]): { ok: File[]; refused: string[] } {
   const ok: File[] = [], refused: string[] = [];
-  for (const { file, directory } of files) (directory || !file.size || file.size > UPLOAD_MAX_BYTES || !DROP_TYPES.test(dropTypeOf(file)) ? refused.push(file.name || "a file") : ok.push(file));
+  for (const { file, directory } of files) (directory || !file.size || file.size > (needsConvert(file) ? CONVERT_MAX_BYTES : UPLOAD_MAX_BYTES) || !(DROP_TYPES.test(dropTypeOf(file)) || needsConvert(file)) ? refused.push(file.name || "a file") : ok.push(file));
   return { ok, refused };
 }
 

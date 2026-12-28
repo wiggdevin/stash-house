@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import sharp from "sharp";
 import { GEN_PROMPT_MAX, type GenProvider, type GenSource, type RestyleQuoteItem, type StoreScope } from "@stash/schema";
 import { agentServerConfig } from "@/agent-server/config";
 import { choiceFor } from "@/agent-server/costs";
@@ -7,8 +6,7 @@ import { AgentHttpError } from "@/agent-server/errors";
 import { estimateForRequest } from "@/agent-server/jobs";
 import { getProvider } from "@/agent-server/providers";
 import { findModel, frameFit, pixelSize, type GenChoice } from "@/agent-server/providers/options";
-import { requireConverter, resolveSource, type ResolvedSource } from "@/agent-server/sources";
-import { DecoderUnavailableError, probeSize } from "@/insights-server/pixels";
+import { resolveSource, sourceShape, type ResolvedSource } from "@/agent-server/sources";
 import { judgeEnabled } from "./judge";
 
 /** Measured: this model at this size kept layouts best, at the lowest price. */
@@ -33,12 +31,9 @@ export function settingsFor(asked: { model?: string; resolution?: string; qualit
 }
 
 async function sizeOf(source: ResolvedSource): Promise<{ width: number; height: number }> {
-  try {
-    if (source.mime === "image/avif") return await probeSize(source.file);
-    const { width, height } = (await sharp(source.file).metadata()).autoOrient;
-    if (width > 0 && height > 0) return { width, height };
-  } catch (e) { if (e instanceof DecoderUnavailableError) requireConverter([source]); }
-  throw new AgentHttpError(422, "this picture could not be read", "source_not_image");
+  const size = await sourceShape(source);
+  if (!size) throw new AgentHttpError(422, "this picture could not be read", "source_not_image");
+  return size;
 }
 
 const times = (n: number) => (Math.round(n * 10) / 10).toString();
@@ -60,7 +55,8 @@ const round = (n: number) => Math.round(n * 1e6) / 1e6;
 
 /** Prices each layout with its own approval key. A layout that cannot be made is listed with its reason and costs nothing. */
 export async function priceRows(scope: StoreScope, s: Settings, style: GenSource, rows: ReadonlyArray<{ index: number; layout: GenSource }>, notes: string | null): Promise<StoredQuote> {
-  requireConverter([resolveSource(scope, style)]);
+  // A style that cannot be converted would refuse every layout, so it is refused once, before any is priced.
+  await sourceShape(resolveSource(scope, style));
   const table = getProvider(s.provider).table, items: PricedItem[] = [], refusals: AgentHttpError[] = [], queue = [...rows], judged = judgeEnabled();
   const price = async ({ index, layout }: { index: number; layout: GenSource }): Promise<PricedItem> => {
     try {

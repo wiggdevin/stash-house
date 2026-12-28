@@ -2,7 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SiteSpecSchema, type SiteSpec, type SiteWriteOp } from "@stash/schema";
-import { resolveChromium } from "../src/export";
+import { testChromium } from "./render-tools";
 import { buildSite, writeSiteChange, type SiteFontSource, type SiteWriteInput } from "../src/site";
 import { elementRecords } from "../src/site/write";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
@@ -278,7 +278,7 @@ describe("targeted style writes", () => {
   ])("V2 refuses recolor whose colour stays in %s", (cls, from) =>
     withFixture(`<section><p class="${cls}">Hi</p></section>`, (f) => f.refuse([{ op: "text", page: "index", stashId: f.id("p"), text: "Hey" }, { op: "palette", recolor: [{ from, to: "#445566" }] }], "bad_value", 1)));
 
-  it.skipIf(!resolveChromium())("computed heading sizes across breakpoints and bound font families in Chromium", async () => {
+  it.skipIf(!testChromium())("computed heading sizes across breakpoints and bound font families in Chromium", async () => {
     const browser = await launchSiteBrowser();
     try {
       const html = '<section><h1 class="font-serif text-5xl md:text-7xl leading-[1.05] max-w-3xl">Hello</h1><h2 class="text-3xl min-[1200px]:max-[1800px]:text-5xl">Stacked</h2></section>';

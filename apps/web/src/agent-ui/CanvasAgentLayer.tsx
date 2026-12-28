@@ -20,8 +20,10 @@ import { registerCanvasChat } from "@/maker/site/start";
 import { siteKey } from "@/maker/site/useSite";
 import { useAgentCapabilities } from "./capabilities";
 import { AgentHttpError, previewEstimate } from "./client";
+import { Button, Tooltip } from "@/ui";
 import { DockShell, PIN_WIDTH, type Stub } from "./dock/DockShell";
 import { visibleBand } from "./dock/visibleBand";
+import { noteDraft } from "./drafts";
 import { EstimateConfirm } from "./EstimateConfirm";
 import { GenerationStatus, MakeBatchStatus, showsStatus } from "./GenerationStatus";
 import { cachedGenOptions, choiceFields, choiceOf, refreshGenOptions, resolveChoice, storeChoice, storedChoice, useGenOptions, useStoredChoice, type GenChoice } from "./genOptions";
@@ -55,7 +57,7 @@ async function checkSource(itemId: string, part: string | null): Promise<SourceI
 
 type RecipeInput = { key: number; action: RecipeAction; anchor: RecipeAnchor; record: GenerationProvenance | null; issues: ReadonlyMap<string, SourceIssue> };
 export interface CanvasAgentLayerProps { point?: PointControl; canvasId: string; doc: Y.Doc | null; selectedNodeIds: string[]; nodes: CanvasItemNode[]; viewport: Viewport; focusNodes?: (ids: readonly string[]) => void; highlightNodeIds?: (ids: readonly string[]) => void; onPinnedChange?: (pinned: boolean) => void; onOpenChange?: (open: boolean) => void; closeRequest?: number; trayWidth?: number; dockLeft?: number; railHeight?: number; phoneLeft?: number; }
-const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || (n.itemKind === "video" && !!n.cache.cover));
+const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || n.itemKind === "gif" || (n.itemKind === "video" && !!n.cache.cover));
 const SUGGESTIONS = ["What is on this canvas?", "Find three references like the selection and place them", "Arrange the selection in a row"];
 const dockPanelRect = () => document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 
@@ -174,6 +176,7 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
         if (!doc) throw new Error("the canvas is not loaded yet");
         const item = await fetchItem(card.itemId);
         if (!item) throw new Error("the item no longer exists");
+        noteDraft(item);
         const s = summaryFromItem(item), at = target("generate"), placed = placeItemFree(doc, { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, name: s.title, cache: cacheFromSummary(s), parts: item.canvas.parts }, LOCAL);
         if (hoveredRef.current?.itemId === card.itemId) highlightNodeIds?.([...new Set([...liveNodeIds(card), placed])]);
       },
@@ -222,6 +225,6 @@ export const canvasContextText = (selected: number, onCanvas: number, scope: Age
 function CanvasContextChip({ selected, onCanvas, scope, reveal }: { selected: number; onCanvas: number; scope: AgentFocusScope | null; reveal?: () => void }) {
   const pick = useSiteSelectionEntry()?.selection, label = [pick ? [pick.tag, pick.text.trim() || pick.stashId].join(" · ") : null, canvasContextText(selected, onCanvas, scope)].filter(Boolean).join(" · ");
   const cls = "min-w-0 truncate text-left text-xs text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring";
-  return reveal ? <button type="button" data-testid="agent-context" onClick={reveal} aria-live="polite" aria-label={`Show selection · ${label}`} title={label} className={cls}>{label}</button>
+  return reveal ? <Tooltip label={label}><Button variant="quiet" size="sm" type="button" data-testid="agent-context" onClick={reveal} aria-live="polite" aria-label={`Show selection · ${label}`} className={cls}><span className="truncate">{label}</span></Button></Tooltip>
     : <p data-testid="agent-context" role="status" tabIndex={0} aria-label={label} title={label} aria-live="polite" className={cls}>{label}</p>;
 }
