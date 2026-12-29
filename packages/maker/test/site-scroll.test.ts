@@ -12,6 +12,7 @@ import {
   scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs, verifySiteBase, writeSiteChange,
 } from "../src/site";
 import { SCROLL_RUNTIME_DIR } from "../src/site/runtime/hashes";
+import { SCENE_START_CSS } from "../src/site/scroll";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "../src/site/sanitize";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -290,10 +291,13 @@ describe("scroll CSS cascade", () => {
       await tab.goto(`file://${join(outDir, "index.html")}`);
       await tab.evaluate("scrollTo(0, innerHeight)");
       await tab.waitForFunction(`${READ}[1] > 0.5`);
-      const other = await buildRev(cSpec("scroll", step.replace('data-sc-span="2"', 'data-sc-span="2" class="[--sc-p:.25]"') + `<section data-sc-act="flow"><p>Flows</p></section>`));
+      const other = await buildRev(cSpec("scroll", step.replace('data-sc-span="2"', 'data-sc-span="2" class="[--sc-p:.25]"')));
       writeFileSync(join(other.outDir, "probe.html"), other.page().replace(SCROLL_BODY_TAGS, ""));
       await tab.goto(`file://${join(other.outDir, "probe.html")}`);
-      expect([await tab.evaluate(READ), await tab.evaluate(`getComputedStyle(document.querySelector('[data-sc-act="flow"]')).getPropertyValue("--sc-p")`)]).toEqual([[0.75, 0.25], ""]);
+      expect(await tab.evaluate(READ)).toEqual([0.75, 0.25]);
+      // Every kind of scene, read from the rule itself: the three pinned kinds start at 0, a flow scene has no value even inside one of them.
+      await tab.setContent(`<style>${SCENE_START_CSS}</style><i data-sc-act="pin"><b data-sc-act="flow"></b></i><i data-sc-act="scrub"></i><i data-sc-act="pan"></i><b data-sc-act="flow"></b>`);
+      expect(await tab.evaluate(`[..."ib"].map((s) => [...document.querySelectorAll(s)].map((e) => getComputedStyle(e).getPropertyValue("--sc-p")))`)).toEqual([["0", "0", "0"], ["", ""]]);
       const still = await browser.newPage({ javaScriptEnabled: false });
       await still.goto(`file://${join(outDir, "index.html")}`);
       expect(await still.evaluate(READ)).toEqual([1, 1]);

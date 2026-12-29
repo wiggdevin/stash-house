@@ -73,9 +73,10 @@ export const SCROLL_BODY_TAGS = SCRIPTS.map((f) => `<script src="${SCROLL_RUNTIM
 export const SCROLL_SCRIPT_SRCS: readonly string[] = SCRIPTS.map((f) => `${SCROLL_RUNTIME_FOLDER}/${f}`);
 
 /** A pinned scene has no progress until the runtime runs, so its steps would paint on top of each other. Without script it stays unset: every step shows.
+ *  A flow scene has no value either, so one inside a pinned scene must not take its 0.
  *  Sites built before this rule are still theirs to edit (cssMatchesBase), so keep it one block that can be taken out whole. */
 export const SCENE_START_CSS = `/* stash scroll: a pinned scene opens on its first step until the runtime writes its progress */
-@media (scripting: enabled) { @layer base { [data-sc-act="pin"], [data-sc-act="scrub"], [data-sc-act="pan"] { --sc-p: 0; } } }
+@media (scripting: enabled) { @layer base { [data-sc-act="pin"], [data-sc-act="scrub"], [data-sc-act="pan"] { --sc-p: 0; } [data-sc-act="flow"] { --sc-p: initial; } } }
 
 `;
 
