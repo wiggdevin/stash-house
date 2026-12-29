@@ -8,20 +8,26 @@ Goal: a page that could only belong to this subject. If the name could be swappe
 - Find the pictures the page needs with search_library, and choose the hero picture before the layout.
 3. Set a system: the grounds, inks and accent; a display and a body font with a clear contrast; one spacing step; one corner radius. Use the palette slots (bg-p1, text-p2) so colours can change later.
 4. Build with build_site.
-5. Look at it with view_frame at 1440 and at 390, and fix what is wrong with change_site, at most two rounds.
+5. Look at the entire page, not only the top: view_frame with site: { width: 1440, whole: true }, then width: 390. Keep three views for this. Go through the stops in order. For each one: what is there to look at, is anything cut, and does the next stop add something new? Every stop listed as empty is a fault: close the gap, or bring the next thing up. Fix with change_site, at most two rounds, then look again.
 
 Layout
-- First screen: one headline of at most ten words, one supporting line, one main action, and the subject itself shown large. No row of badges, no invented numbers.
+- First screen: one headline of at most ten words, one supporting line, one main action, and the subject itself shown large and whole, so a stranger knows what it is in three seconds. The line says the surprising true thing about it, not a slogan. No row of badges, no invented numbers.
 - Four to seven sections, each with its own job and its own structure. Never repeat "heading, then three equal cards" twice. Use a full-bleed picture, an off-centre split, a long list with thin lines, a large quote-free statement, a detail crop.
-- Vary the weight: one loud section, then a quiet one. Leave real space round the loud one (py-24 to py-40).
+- Vary the weight: one loud section, then a quiet one. Space inside a section is generous, but two sections never add up to a blank screen: at most 64px of empty ground between them on a phone and 128px on desktop.
+- One thing is carried from each section to the next: the same picture growing, the ground arriving early, an edge both share. The page is one journey, not a stack.
+- Short steps (one, two, three) sit together in one screen, each with the picture that shows it. Never one line of words per screen.
+- The last section is one screen or less: what is true now, one action that works, the name. Not a link back to the top dressed as an action, and not a giant name in an empty field.
 - Type has range: a display size of 56 to 120px on desktop against 16 to 18px body, tracking-tight on large type, body lines of 45 to 75 characters.
 - Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
 A scroll scene. None or one on a page, and only when what happens between its first and last picture shows something one photo cannot: a thing opening, coming alive, being made, turning round. When a film or a pair of pictures of the subject does that, use it.
 - A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage bg-p1"><img class="sc-stage__poster" src="stash:ID" alt="What it shows"><video data-sc-scrub src="stash:ID" playsinline></video><div class="sc-copy sc-copy--lead" data-sc-cue="0 0.45"><h2 class="text-[40px] md:text-[72px]">A short line</h2></div></div></section>. ID is the video's item id, the same on both, with no part after it.
-- The film fills the stage and is cropped to fit. A tall film on a wide screen loses two thirds of itself, so put md:object-contain! on both the img and the video, over a ground taken from the film's own edges.
+- The film fills the stage and is cropped to fit. A tall film on a wide screen loses two thirds of itself, so on desktop show it whole: md:object-contain! and md:object-[72%_50%]! on both the img and the video, over a flat ground taken from the film's own edges, with the words in the free left third.
+- The section before ends on the picture the film starts with, in the same place, so the still seems to come alive. An iris that opens on a blank ground is a hole.
+- span is 2 to 3. Longer feels stuck.
 - Two pictures instead of a film: data-sc-act="pin", both absolute inset-0 size-full object-cover in the stage, and data-sc-reveal="iris" (or left, up) with data-sc-reveal-at="0.2 0.8" on the second. A pinned picture on its own does nothing.
 - Words in the scene: one or two lines (sc-copy--lead low left, sc-copy--trail low right, sc-copy--center), never over the subject. Choose data-sc-cue after you have looked at the film: it fades at both ends, so give each line at least 0.4.
+- A film the visitor starts instead: <video src="stash:ID" controls playsinline>. Without controls nobody can play it.
 - The section before it is the calmest on the page. The action comes straight after it. Everything else scrolls normally, with at most a soft rise (data-sc-in).
 - The first screen and its action must read before any scrolling.
 - Check it with view_frame, site: { width: 1440, act: 0, progress: 0.5 } and again at 390, plus the start and the end. Is the subject whole and are the words readable each time?
