@@ -7,7 +7,7 @@ import { skillText } from "@stash/agent/skills";
 import { FAKE, ndjson, post, readRuns, systemArg, tempStore } from "./helpers";
 
 const dir = tempStore("design-skills");
-const { messageSkills } = await import("@/agent-server/runner");
+const { allowedTools, messageSkills } = await import("@/agent-server/runner");
 const { settleJobs } = await import("@/agent-server/state");
 const { frameDecor } = await import("@/maker-canvas/frame-decor");
 const chat = await import("@/app/api/agent/chat/route");
@@ -35,6 +35,17 @@ describe("design skills in a run", () => {
     expect(system).not.toContain("<design_skill");
     expect(system).toContain("call get_design_skill first");
   }, 20_000);
+
+  it("can be loaded in every chat, on a canvas or in the library, signed in or not", () => {
+    const mode = process.env.STASH_AUTH_MODE;
+    try {
+      for (const auth of ["open", "google"]) for (const scope of [{ type: "library" }, { type: "canvas", canvasId: "c1" }]) for (const vision of [true, false]) {
+        process.env.STASH_AUTH_MODE = auth;
+        const req = { scope, message: "hi", context: { surface: scope.type, selectedNodeIds: [], itemIds: [] } } as ChatRequest;
+        expect(allowedTools(req, vision).has("get_design_skill"), `${auth} ${scope.type} ${vision}`).toBe(true);
+      }
+    } finally { if (mode === undefined) delete process.env.STASH_AUTH_MODE; else process.env.STASH_AUTH_MODE = mode; }
+  });
 
   it("reads the phone look from the selected frame", () => {
     const snap = { frames: [{ id: "s", name: "S", makeType: "site", makeId: null, createdBy: null }, { id: "p", name: "P", makeType: "site", makeId: null, createdBy: null, device: "iphone" }], items: [] } as unknown as CanvasSnap;

@@ -1,6 +1,7 @@
 import { AGENT_TOOL_NAMES, DESIGN_SKILL_NAMES, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, type DesignSkill } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { routeSkills, skillBlock, SKILLS_PER_MESSAGE, skillText, type SkillRequest } from "../src/skills";
+import { callMcpTool, makeTestCtx } from "./helpers";
 
 const site = { makeType: "site" }, phone = { makeType: "site", device: "iphone" };
 type Case = [message: string, first: DesignSkill | null, more?: Omit<SkillRequest, "message">];
@@ -117,5 +118,18 @@ describe("skill text", () => {
 
   it("stays short enough to send with every message", () => {
     for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
+  });
+});
+
+describe("get_design_skill", () => {
+  it.each(DESIGN_SKILL_NAMES)("gives the text of %s, fitted to the tools the run has", async (skill) => {
+    const tools = SEAT_RUN_TOOLS, got = await callMcpTool(makeTestCtx({ tools }).ctx, "get_design_skill", { skill });
+    expect(got).toEqual({ isError: false, text: expect.stringContaining(skillText(skill, new Set<string>(tools))) });
+  });
+
+  it("answers a name it does not know with the names it does", async () => {
+    const got = await callMcpTool(makeTestCtx().ctx, "get_design_skill", { skill: "poster" });
+    expect(got.isError).toBe(true);
+    for (const name of DESIGN_SKILL_NAMES) expect(got.text).toContain(`"${name}"`);
   });
 });
