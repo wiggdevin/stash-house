@@ -21,7 +21,7 @@ const { checkLocalUse, checkRunSources } = await import("@/agent-server/jobs");
 const { agentGlobals } = await import("@/agent-server/state");
 const { realSourceSet } = await import("@/agent-server/placeholders");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
-const { PATCH } = await import("@/app/api/items/[id]/route");
+const { DELETE, PATCH } = await import("@/app/api/items/[id]/route");
 
 const scope = fixtureScope(), store = getStore(scope);
 let n = 0;
@@ -110,18 +110,53 @@ describe("what a run may use", () => {
     expect([layer, await generate(live, late)]).toEqual([200, false]);
   });
 
-  it("does not let a run move another item's media behind an id it may use", async () => {
+  describe("a run may not move another item's media behind an id it may use", () => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmMIQAAAABJRU5ErkJggg==", "base64");
+    const holding = (path: string, provenance: Partial<StashItem["provenance"]> = {}): string => {
+      const id = item(provenance);
+      store.putItem({ ...store.getItem(id)!, payload: { media: { root: "store", path }, width: 10, height: 10 } } as StashItem);
+      return id;
+    };
     const upload = () => saveUpload(png, store).path;
-    const mine = item(), live = await run([], [mine]), other = upload(), fresh = upload();
-    store.putItem({ ...store.getItem(item())!, payload: { media: { root: "store", path: other }, width: 10, height: 10 } } as StashItem);
-    const patch = async (body: unknown) => (await PATCH(new Request(`http://127.0.0.1:5351/api/items/${mine}`, {
-      method: "PATCH", headers: { host: "127.0.0.1:5351", "content-type": "application/json", "x-stash-agent-run": live.runId }, body: JSON.stringify(body),
-    }), { params: Promise.resolve({ id: mine }) })).status;
-    const linked = item();
-    store.putItem({ ...store.getItem(linked)!, summary: fresh });
-    const to = (path: string) => patch({ payload: { media: { root: "store", path }, width: 10, height: 10 } });
-    expect([await to(other), await to(fresh)]).toEqual([403, 200]);
+    const send = async (method: "PATCH" | "DELETE", live: { runId: string }, id: string, body?: unknown) => (await (method === "PATCH" ? PATCH : DELETE)(new Request(`http://127.0.0.1:5351/api/items/${id}`, {
+      method, headers: { host: "127.0.0.1:5351", "content-type": "application/json", "x-stash-agent-run": live.runId }, ...(body ? { body: JSON.stringify(body) } : {}),
+    }), { params: Promise.resolve({ id }) })).status;
+    const point = (live: { runId: string }, id: string, media: unknown) => send("PATCH", live, id, { payload: { media, width: 10, height: 10 } });
+    const stored = (path: string) => ({ root: "store", path }), remote = (name: string) => ({ root: "remote", url: `https://example.com/${name}.png` });
+
+    it("while the other item still holds it", async () => {
+      const mine = item(), live = await run([], [mine]), path = upload();
+      holding(path);
+      expect(await point(live, mine, stored(path))).toBe(403);
+    });
+
+    it("after pointing the other item somewhere else", async () => {
+      const mine = item(), live = await run([], [mine]), path = upload(), other = holding(path);
+      expect(await point(live, other, remote("elsewhere"))).toBe(200);
+      expect(await point(live, mine, stored(path))).toBe(403);
+    });
+
+    it("after deleting the other item", async () => {
+      const mine = item(), live = await run([], [mine]), path = upload(), other = holding(path);
+      expect(await send("DELETE", live, other)).toBe(200);
+      expect(await point(live, mine, stored(path))).toBe(403);
+    });
+
+    it("after deleting a crop of an item it may not use", async () => {
+      const mine = item(), live = await run([], [mine]), path = upload();
+      const cropped = holding(path, { origin: "derived", derivedFrom: { itemId: item(), part: null } });
+      expect(await send("DELETE", live, cropped)).toBe(200);
+      expect(await point(live, mine, stored(path))).toBe(403);
+    });
+
+    it("but keeps the item's own upload and takes a link no other item holds", async () => {
+      const path = upload(), mine = holding(path), live = await run([], [mine]), mention = item(), held = item();
+      store.putItem({ ...store.getItem(mention)!, summary: remote("mentioned").url });
+      store.putItem({ ...store.getItem(held)!, payload: { media: remote("held"), width: 10, height: 10 } } as StashItem);
+      expect(await point(live, mine, stored(path))).toBe(200);
+      expect(await point(live, mine, remote("held"))).toBe(403);
+      expect(await point(live, mine, remote("mentioned"))).toBe(200);
+    });
   });
 
   it("uses a make saved from this canvas as a layer only", async () => {

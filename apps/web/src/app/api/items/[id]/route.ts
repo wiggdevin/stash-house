@@ -27,16 +27,22 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
   return Response.json(insight ? { item, insight } : { item });
 });
 
-/** Stored or remote media the patch brings to the item that another item already holds. */
+/**
+ * Whether a run's patch brings the item media that is another item's. No run tool uploads a file, so a stored path new
+ * to this item is always another item's, even one that no item holds now: a run's own edits and deletes keep the old
+ * upload for undo. A link can come from anywhere, so one is refused only while another item holds it.
+ */
 function takesMedia(store: Store, id: string, before: unknown, after: unknown): boolean {
-  const refs = (v: unknown): string[] => {
+  const refs = (v: unknown): { root: string; ref: string }[] => {
     if (!v || typeof v !== "object") return [];
     const { root, path, url } = v as Record<string, unknown>;
     const ref = root === "store" ? path : root === "remote" ? url : undefined;
-    return typeof ref === "string" ? [ref] : Object.values(v).flatMap(refs);
+    return typeof ref === "string" ? [{ root: String(root), ref }] : Object.values(v).flatMap(refs);
   };
-  const had = new Set(refs(before)), holders = store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
-  return refs(after).some((ref) => !had.has(ref) && holders.all(JSON.stringify(ref)).some((row) => row.id !== id && refs(JSON.parse(String(row.json))).includes(ref)));
+  const had = new Set(refs(before).map((r) => r.ref)), added = refs(after).filter((r) => !had.has(r.ref));
+  if (added.some((r) => r.root === "store")) return true;
+  const holders = store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
+  return added.some(({ ref }) => holders.all(JSON.stringify(ref)).some((row) => row.id !== id && refs(JSON.parse(String(row.json))).some((r) => r.ref === ref)));
 }
 /**
  * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never
