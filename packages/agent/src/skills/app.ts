@@ -10,7 +10,8 @@ Goal: screens that pass for screenshots of a shipped, well-loved iPhone app. A p
 - search_library (app, mobile, iOS and the subject), then view_items. Nothing close: search_web_references with source "inspo" and kind "component".
 - Pick large pictures that fit the subject. Look at each one before you crop it.
 3. Build all screens in one call: build_site with app: true, one page per screen (home is "index"), one section per page, no shared header or footer. Every screen shows on the canvas as its own iPhone frame.
-- Do not draw finished screens with make_app_screens, add_shape or add_elements.
+- These sizes and parts are for iPhone. When the user names Android or a tablet, use make_app_screens with app-android or app-tablet instead, and that platform's own bars and controls.
+- Do not draw finished iPhone screens with make_app_screens, add_shape or add_elements.
 4. Each section is one root of exactly this size: <div class="relative h-[844px] w-full overflow-hidden bg-p1 text-p2">. The canvas draws the phone and its round corners, so never draw them. With a brand font in fontItemIds, add [font-family:-apple-system,system-ui,sans-serif] to every root and use font-f1 on large titles only.
 
 Screen types (pick what fits)
