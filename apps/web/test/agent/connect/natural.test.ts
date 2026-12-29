@@ -6,9 +6,9 @@ import { addText, createFrame, setFrameMake } from "@stash/doc";
 import { tempStore } from "../server/helpers";
 
 const dir = tempStore("connect-natural");
-const view = vi.hoisted(() => ({ frames: [] as unknown[][], runs: [] as unknown[], fail: null as Error | null }));
+const view = vi.hoisted(() => ({ frames: [] as unknown[][], items: [] as unknown[], runs: [] as unknown[], fail: null as Error | null }));
 vi.mock("@/agent-server/view", () => ({
-  viewItems: async () => ({ images: [], skipped: [] }),
+  viewItems: async (...args: unknown[]) => { view.items.push(args[2]); return { images: [], skipped: [] }; },
   viewFrames: async (...args: unknown[]) => { view.frames.push(args); view.runs.push(args[0]); if (view.fail) throw view.fail; return { images: [], skipped: [] }; },
 }));
 let doc: Doc;
@@ -55,7 +55,7 @@ function accessFor(token: string) {
 }
 
 beforeEach(() => {
-  doc = new Doc(); resetBrokerForTests(); view.frames.length = 0; view.runs.length = 0; view.fail = null;
+  doc = new Doc(); resetBrokerForTests(); view.frames.length = 0; view.items.length = 0; view.runs.length = 0; view.fail = null;
   vi.stubEnv("STASH_ENABLE_BYOA", "1"); vi.stubEnv("STASH_WEB_PORT", "5580"); vi.stubEnv("STASH_SYNC_PORT", "5581");
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "missing" }, { status: 404 })));
 });
@@ -101,6 +101,12 @@ describe("Connect natural ergonomics, caps, views & ownership", () => {
     resetBrokerForTests();
     const afterRestart = await POST(request(plain, "initialize"));
     expect(afterRestart.status).toBe(401); expect(await afterRestart.text()).toMatch(/restart.*new pairing/i);
+  });
+
+  it("passes a closer look at a long page through to the view", async () => {
+    const { token } = pair("mcp", false, true), items = [{ itemId: "paper", part: null, stops: [2] }, { itemId: "paper", part: null, stops: [3, 4] }];
+    expect((await result(token, "view_items", { items })).error).toBe(false);
+    expect(view.items).toEqual([items]);
   });
 
   it("enforces rolling view/call/request/siteEdits windows and lifetime calls/views/siteBuilds caps", async () => {

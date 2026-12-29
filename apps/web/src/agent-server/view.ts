@@ -242,8 +242,9 @@ export async function viewItems(
           // An even share of what is left, so one page never takes the room of the others in the call.
           const share = Math.floor((VIEW_MAX_BYTES - bytes) / (Math.min(items.length, VIEW_MAX_ITEMS) - n));
           try {
-            jpeg = await longPageSheet(imageFile, page, { side: VIEW_MAX_SIDE, maxBytes: Math.max(LONG_PAGE_MIN_BYTES, share) }, shownStops, stop);
-            longPage = { ...page, ...(shownStops ? { shownStops } : {}) };
+            const sheet = await longPageSheet(imageFile, page, { side: VIEW_MAX_SIDE, maxBytes: Math.max(LONG_PAGE_MIN_BYTES, share) }, shownStops, stop);
+            jpeg = sheet.jpeg;
+            longPage = { ...page, columns: sheet.columns, ...(shownStops ? { shownStops } : {}) };
           } catch (e) {
             if (stop.aborted) throw e;
             if (shownStops) { skip("this part of the page could not be read"); continue; }

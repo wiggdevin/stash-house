@@ -9,7 +9,7 @@ const LONG_RATIO = 2.25;
 const LONG_HEIGHT = 1.5;
 const MAX_PIXELS = 100_000_000, SECONDS = 15;
 
-/** A page cut into `stops` equal screens, top to bottom. `columns` is how many go side by side on the sheet of all of them. */
+/** A page cut into `stops` equal screens, top to bottom. `columns` is how many of them go side by side on a sheet. */
 export interface LongPage { width: number; height: number; stops: number; columns: number }
 
 /** The cut that makes the pictures on the whole sheet widest. No screen is taller than a closer look can show near full size. */
@@ -39,8 +39,8 @@ export async function longPageOf(file: string, side: number, maxInputBytes: numb
   } catch { return null; }
 }
 
-/** The whole page on one sheet, or with `wanted` only those stops, in page order and much larger. Always a new JPEG. */
-export async function longPageSheet(file: string, page: LongPage, size: { side: number; maxBytes: number }, wanted?: readonly number[], signal?: AbortSignal): Promise<Uint8Array> {
+/** The whole page on one sheet, or with `wanted` only those stops, in page order and much larger. Always a new JPEG, with its own `columns`. */
+export async function longPageSheet(file: string, page: LongPage, size: { side: number; maxBytes: number }, wanted?: readonly number[], signal?: AbortSignal): Promise<{ jpeg: Uint8Array; columns: number }> {
   signal?.throwIfAborted();
   const shown = wanted ?? Array.from({ length: page.stops }, (_, i) => i + 1), first = shown[0]! - 1, last = shown.at(-1)!;
   const edge = (stop: number) => Math.round((stop * page.height) / page.stops);
@@ -54,5 +54,5 @@ export async function longPageSheet(file: string, page: LongPage, size: { side: 
     const pictures = shown.map((stop) => ({ input: strip.subarray((stop - 1 - first) * bytes, (stop - first) * bytes), raw: { width, height, channels: 3 as const } }));
     return sheetJpeg(await laySheet(pictures, { columns, width, height }), size.maxBytes);
   };
-  return new Uint8Array(await unlessStopped(work(), signal));
+  return { jpeg: new Uint8Array(await unlessStopped(work(), signal)), columns };
 }

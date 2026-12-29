@@ -156,6 +156,10 @@ describe("view_items & get_board", () => {
     expect(cPage.calls[1]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [2] }] });
     expect(close.meta).toMatchObject({ shown: [{ itemId: "a", longPage: { ...page, shownStops: [2] } }], note: expect.not.stringContaining("longPage") });
     expect(out.meta).toMatchObject({ note: expect.not.stringContaining("longPage") });
+    // The same page once per stop, as the description says: each comes back as its own picture.
+    const each = (await H.view_items(cPage.ctx, { items: [{ itemId: "a", stops: [1] }, { itemId: "a", stops: [2] }] })) as ImageResult;
+    expect(cPage.calls[2]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [1] }, { itemId: "a", part: null, stops: [2] }] });
+    expect([each.images.length, (each.meta as { shown: { longPage: { shownStops: number[] } }[] }).shown.map((s) => s.longPage.shownStops)]).toEqual([2, [[1], [2]]]);
     // Asking for a stop the page does not have is not a failed item: it can still be viewed.
     await H.view_items(cPage.ctx, { items: [{ itemId: "b", stops: [99] }] });
     expect(cPage.ctx.budget.tried?.has("b")).toBe(false);

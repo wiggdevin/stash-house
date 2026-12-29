@@ -66,14 +66,15 @@ describe("long pages in view_items", () => {
   it("shows the asked stops near full size, once each and in page order", async () => {
     const id = await page(1366, 13623), out = await viewItems(scope, run(), [{ itemId: id, stops: [7] }, { itemId: id, stops: [12, 2, 12] }]);
     const [one, two] = [out.images[0]!, out.images[1]!];
-    expect(one.longPage).toEqual({ width: 1366, height: 13623, stops: 12, columns: 3, shownStops: [7] });
+    expect(one.longPage).toEqual({ width: 1366, height: 13623, stops: 12, columns: 1, shownStops: [7] });
     expect(one.width).toBeGreaterThanOrEqual(1000);
     expect(one.width).toBeLessThanOrEqual(VIEW_MAX_SIDE);
     expect(Math.abs((await depth(one, 1, 1, 0)) - 6.5 / 12)).toBeLessThan(0.02);
-    expect(two.longPage!.shownStops).toEqual([2, 12]);
-    const across = two.width > two.height * 0.8 ? 2 : 1;
-    expect(Math.abs((await depth(two, across, 2 / across, 0)) - 1.5 / 12)).toBeLessThan(0.02);
-    expect(Math.abs((await depth(two, across, 2 / across, 1)) - 11.5 / 12)).toBeLessThan(0.02);
+    // Two wide screens are larger one above the other, and columns describes this picture, not the whole sheet.
+    expect(two.longPage).toMatchObject({ shownStops: [2, 12], columns: 1 });
+    expect(two.width).toBeGreaterThan(600);
+    expect(Math.abs((await depth(two, 1, 2, 0)) - 1.5 / 12)).toBeLessThan(0.02);
+    expect(Math.abs((await depth(two, 1, 2, 1)) - 11.5 / 12)).toBeLessThan(0.02);
   });
 
   it("says what to ask for when a stop is out of range or the picture is not a long page", async () => {
@@ -140,7 +141,7 @@ describe("long pages in view_items", () => {
     agentGlobals().runs.set(RUN, run({ scope: "library" } as Partial<LiveRun>));
     const res = await ask([{ itemId: id, stops: [2] }]);
     expect(res.status).toBe(200);
-    expect((await res.json()).images[0]).toMatchObject({ itemId: id, longPage: { stops: 7, columns: 3, shownStops: [2] } });
+    expect((await res.json()).images[0]).toMatchObject({ itemId: id, longPage: { stops: 7, columns: 1, shownStops: [2] } });
     for (const stops of [[], [0], [1, 2, 3, 4, 5], "2"]) expect((await ask([{ itemId: id, stops }])).status).toBe(400);
   });
 });
@@ -157,7 +158,7 @@ describe("cutting a page", () => {
       await ramp(w, h).png().toFile(file);
       const cut = (await longPageOf(file, VIEW_MAX_SIDE, 1e9))!;
       for (const wanted of [undefined, [1], [cut.stops], [1, 2], [1, cut.stops]]) {
-        const { width, height } = await sharp(await longPageSheet(file, cut, { side: VIEW_MAX_SIDE, maxBytes: VIEW_MAX_BYTES }, wanted)).metadata();
+        const { width, height } = await sharp((await longPageSheet(file, cut, { side: VIEW_MAX_SIDE, maxBytes: VIEW_MAX_BYTES }, wanted)).jpeg).metadata();
         expect(Math.max(width, height), `${w}x${h} ${wanted ?? "all"}`).toBeLessThanOrEqual(VIEW_MAX_SIDE);
       }
     }
