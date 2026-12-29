@@ -7,7 +7,7 @@ import { ClientCommandSchema, type ClientCommand, WORKSPACE_AGENT_TOOL_INPUTS, W
 import { frameSize, itemId, nnInt, nodeId, part, posInt, str, trimStr } from "./maker/shared";
 import { MOTION_LIMITS } from "./maker/motion";
 import { RenderJobSchema } from "./maker/clip";
-import { SiteFrameViewSchema } from "./maker/site";
+import { SITE_CLOSE_STOPS_MAX, SiteFrameViewSchema } from "./maker/site";
 import { MakeIdSchema } from "./maker/makes";
 import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
@@ -158,6 +158,13 @@ export const MotionWindowSchema = z.strictObject({
 }).refine(({ startMs, endMs }) => endMs > startMs, "motion window must have positive length");
 export type MotionWindow = z.infer<typeof MotionWindowSchema>;
 
+/** Most screens a long picture is cut into, and the ones a closer look asks for (counted from 1, like a site's stops). */
+export const PICTURE_STOPS_MAX = 200;
+export const PictureStopsSchema = z.array(z.number().int().min(1).max(PICTURE_STOPS_MAX)).min(1).max(SITE_CLOSE_STOPS_MAX);
+/** One item to look at. The view_items tool and the view route both read it, so they refuse the same requests. */
+export const ViewItemSchema = z.strictObject({ itemId, part, motion: MotionWindowSchema.optional(), stops: PictureStopsSchema.optional() })
+  .refine((v) => !v.stops || !v.motion, "stops is for a long picture and motion for a clip, so give one of them");
+
 export const FRAME_MOTION_MAX_TILES = 9;
 export const FrameTimesMsSchema = z.array(z.number().int().min(0).lt(MOTION_LIMITS.maxDurationS * 1000)).min(1).max(FRAME_MOTION_MAX_TILES);
 export const APP_GUIDE_TOPICS = [
@@ -212,7 +219,7 @@ export const AGENT_TOOL_INPUTS = {
   generate_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).max(4).optional() }),
   remix_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).min(1).max(4) }),
   view_items: z.strictObject({
-    items: z.array(z.strictObject({ itemId, part, motion: MotionWindowSchema.optional() })).min(1).max(6).optional(),
+    items: z.array(ViewItemSchema).min(1).max(6).optional(),
     attachments: z.array(z.number().int().min(1).max(AGENT_ATTACHMENTS_MAX)).min(1).max(AGENT_ATTACHMENTS_MAX).optional(),
   }),
   view_frame: z.strictObject({

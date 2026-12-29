@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import sharp, { type OverlayOptions } from "sharp";
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
 import type { SiteFacts } from "./position";
@@ -36,16 +36,24 @@ function unseen(travel: number, stops: number, height: number): string | undefin
 /** How many times sharper than the window a sheet needs its pictures, so the few in a closer look are not blown up. */
 export const sheetScale = (width: number, close?: readonly number[]) => (close && width < 800 ? 2 : 1);
 
+type SheetGrid = { columns: number; width: number; height: number };
+
 /** The widest a picture can be on a sheet of `count`, and how many go side by side to get there. */
-export function sheetGrid(count: number, view: { width: number; height: number }, scale = 1): { columns: number; width: number; height: number } {
+export function sheetGrid(count: number, view: { width: number; height: number }, scale = 1, side = SHEET_SIDE): SheetGrid {
   let best = { columns: 1, width: 0, height: 0 };
   for (let columns = 1; columns <= count; columns++) {
     const rows = Math.ceil(count / columns);
-    const width = Math.floor(Math.min(view.width * scale, (SHEET_SIDE - GAP * (columns + 1)) / columns, (((SHEET_SIDE - GAP * (rows + 1)) / rows) * view.width) / view.height));
+    const width = Math.floor(Math.min(view.width * scale, (side - GAP * (columns + 1)) / columns, (((side - GAP * (rows + 1)) / rows) * view.width) / view.height));
     if (width >= best.width) best = { columns, width, height: Math.round((width * view.height) / view.width) };
   }
   return best;
 }
+
+/** Lays pictures of one size on a grey sheet, left to right then down. */
+export const laySheet = (pictures: readonly OverlayOptions[], { columns, width, height }: SheetGrid) =>
+  sharp({ create: { width: columns * (width + GAP) + GAP, height: Math.ceil(pictures.length / columns) * (height + GAP) + GAP, channels: 3, background: "#808080" } })
+    .composite(pictures.map((p, i) => ({ ...p, left: GAP + (i % columns) * (width + GAP), top: GAP + Math.floor(i / columns) * (height + GAP) })))
+    .removeAlpha().raw().toBuffer({ resolveWithObject: true });
 
 /** The sheet as a JPEG that fits in one view: softer first, then smaller. */
 export async function sheetJpeg(sheet: { data: Buffer; info: { width: number; height: number } }, maxBytes = SHEET_MAX_BYTES): Promise<Buffer> {
@@ -81,12 +89,8 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
     }, stops === 1 ? 0 : (travel * i) / (stops - 1));
     if (wanted.includes(i + 1)) shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
   }
-  const { columns, width, height } = sheetGrid(shots.length, view, sheetScale(view.width, close)), rows = Math.ceil(shots.length / columns);
-  const tiles = await Promise.all(shots.map(async (shot, i) => ({
-    input: await sharp(shot).resize(width, height, { fit: "fill" }).toBuffer(),
-    left: GAP + (i % columns) * (width + GAP), top: GAP + Math.floor(i / columns) * (height + GAP),
-  })));
-  const bytes = await sheetJpeg(await sharp({ create: { width: columns * (width + GAP) + GAP, height: rows * (height + GAP) + GAP, channels: 3, background: "#808080" } }).composite(tiles).removeAlpha().raw().toBuffer({ resolveWithObject: true }));
+  const grid = sheetGrid(shots.length, view, sheetScale(view.width, close));
+  const bytes = await sheetJpeg(await laySheet(await Promise.all(shots.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
   const note = unseen(travel, stops, view.height);
   const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: wanted[i]!, percent: Math.round(share * 100) }] : []));
   return {

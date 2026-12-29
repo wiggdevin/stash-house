@@ -96,7 +96,7 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
     await expect(viewFrames(capRun, ["f1"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
     await expect(viewItems(scope, capRun, [{ itemId: "x" }], async () => new Uint8Array())).rejects.toMatchObject({ status: 429 });
 
-    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy") }] });
+    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy"), again: "Try again in a moment" }] });
     await expect(viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportUnavailableError("none"); } })).rejects.toMatchObject({ status: 503 });
 
     const snaps: Record<string, ReturnType<typeof frame>> = {

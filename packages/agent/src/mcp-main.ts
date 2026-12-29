@@ -64,7 +64,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
         assertFencedTool(ctx, name); assertSeatTool(ctx, name);
         const out = await withSeatLock(ctx, name, () => { entered = true; return handler(name === "view_items" ? { ...ctx, viewSignal: extra.signal } : ctx, input); });
         if (access && name === "search_library" && typeof out === "string") {
-          const hint = ctx.config.tools?.has("view_items") ? "For previews call view_items with items: [{itemId}] using each result's id." : "The owner can turn on images when creating a new canvas MCP pairing.";
+          const hint = ctx.config.tools?.has("view_items") ? access.limitError("view_items") ?? "For previews call view_items with items: [{itemId}] using each result's id." : "The owner can turn on images when creating a new canvas MCP pairing.";
           return { content: [{ type: "text" as const, text: out }, { type: "text" as const, text: hint }] };
         }
         if (out instanceof ImageResult) {
