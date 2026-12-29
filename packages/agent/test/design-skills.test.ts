@@ -175,6 +175,18 @@ describe("choosing design skills", () => {
     // Films shown on a page are not a storyboard
     ["Build a landing page with a film in the hero", ["website"]],
     ["Storyboard a film for our landing page", ["website", "storyboard"]],
+    // A plain page is a web page, whatever else the message lists or mentions
+    ["Make a page about our red kettle", ["website"]],
+    ["Make a page about our red kettle.\n\nFilms you can use: pouring, boiling, whistling", ["website"]],
+    ["Create a page where neighbours can meet the three puppets.\n\nFilms of them coming alive: one, two, three", ["website", "motion"]],
+    ["I need a booking page for the pottery class. Someone making social posts will link to it.", ["website", "ad"]],
+    ["Make a page for the kettle and a 10 second video of it", ["motion", "website"]],
+    ["Make a brand guidelines page for a ferry, to read online. A painter and someone making social posts should both be able to use it.", ["brand", "website"]],
+    ["Make an instagram ad for our page", ["ad"]],
+    ["Make a one page flyer for the fair", ["ad"]],
+    ["Make a 10 second video about our new page", ["motion", "storyboard"]],
+    ["Make a settings page", ["app"], { lastBuilt: phone }],
+    ["Make a page about the bakery", ["website"], { lastBuilt: { makeType: "ad" } }],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
   it.each<[string, DesignSkill[]]>([

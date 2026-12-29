@@ -11,7 +11,7 @@ export interface SkillRequest {
   /** The user's earlier messages, newest first. */ earlier?: readonly string[];
 }
 
-const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5;
+const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5, PAGE = 5.5;
 const QUOTED = /"[^"]*"|“[^”]*”/g;
 /** The text with quoted copy blanked, every other character in its place. A quoted name of a movement, as in: a "parallax" effect, is no copy. */
 const unquoted = (s: string) => s.replace(QUOTED, (q, at: number) => (/^ (?:scroll(?:ing)? )?(?:effects?|animations?|transitions?|motion|movement)\b/.test(s.slice(at + q.length)) ? q : " ".repeat(q.length)));
@@ -101,6 +101,8 @@ const MAKE = String.raw`(?:re-?)?(?:make|build|create|design)|mock ?up|generate|
 const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b(?:can|could|should|shall|if|do) )we) )(?:${MAKE}|start)|(?<!\b(?:you|they|people|users?|customers?|who) )(?:want|need))\b[^.!?;:\n]{0,80}))`, "g");
 /** Asks for a new one, not for a change to one that is there. */
 const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
+/** A page asked for as the thing to make: "make a page about…", "I need a booking page for…". Not "a one page flyer", and not "an ad for our page". */
+const MAKE_PAGE = new RegExp(String.raw`\b(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|explaining|showing|introducing|selling)\b)`);
 const MAKES_IT = new RegExp(String.raw`\b(?:${MAKE}|fix)\b`);
 /** A long message says what it wants first. What follows is mostly detail and copy. */
 const OPENING = 400, LATER = 3;
@@ -137,8 +139,9 @@ function scoreWords(text: string, opening = OPENING): Scores {
   const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said) || BARE_BOTH.test(said);
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  if (MAKE_PAGE.test(asked)) out.website = Math.max(out.website ?? 0, PAGE);
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
-  if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
+  if (Math.max(out.website ?? 0, out.app ?? 0) >= PAGE && (out.storyboard ?? 0) <= 4) delete out.storyboard;
   // "Make a video" asks for the film. A plan helps, so it comes second.
   else if ((out.storyboard ?? 0) <= 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
   if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
@@ -153,7 +156,7 @@ const notDesign = (text: string, own: Scores) =>
   || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
 
 /** What a message is about, and the kinds it asks to have made. */
-function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
+function readMessage(message: string): { own: Scores; wants: Set<DesignSkill> } {
   const own = scoreWords(message);
   const clauses = [...plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]!);
   const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
@@ -191,6 +194,10 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
   if (req.siteStart) about.add("website");
   if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
+  // In an app, "a settings page" is one of its screens.
+  if (about.has("app") && scores.website === PAGE) { scores.website = FIRST; wants.delete("website"); }
+  // Beside a thing clearly asked for, a kind only mentioned, such as who will use it or what it is for, comes after it.
+  for (const k of KINDS) if (wants.size && k !== "motion" && !wants.has(k) && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
   if (!wants.size) for (const s of about) {
     if (s !== "app" && scores.app === SCREEN) delete scores.app;
     for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
