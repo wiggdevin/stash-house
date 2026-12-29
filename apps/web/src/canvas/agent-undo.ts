@@ -26,8 +26,8 @@ export function createAgentUndo(um: Y.UndoManager) {
     /** The run that Undo takes now, or null when the person's own stack is next (or a run is still going). */
     next: (): string | null => (!runs.size && !um.undoStack.length ? (marks.at(-1) ?? null) : null),
     drop(receiptId: string) { const i = marks.indexOf(receiptId); if (i >= 0) marks.splice(i, 1); },
-    /** Undo just took a run: a change of its own, so the redo stack goes, and Redo has nothing to give back for it. */
-    took(receiptId: string) { this.drop(receiptId); um.clear(false, true); undone = true; },
+    /** Undo just took a run. The person's own redo steps stay; the run itself has nothing to redo. */
+    took(receiptId: string) { this.drop(receiptId); undone = true; },
     noRedo: () => undone && !um.redoStack.length && !um.undoStack.length,
   };
 }

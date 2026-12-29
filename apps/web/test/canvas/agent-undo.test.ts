@@ -42,6 +42,18 @@ describe("agent runs behind Cmd-Z", () => {
     expect([agent.next(), agent.noRedo()]).toEqual([null, false]);
   });
 
+  it("keeps the person's redo when it takes a run", () => {
+    const { um, agent, move, run, left } = setup();
+    um.clear();
+    move(100); um.stopCapturing();
+    run(1, "rec_1");
+    um.undo();
+    agent.took(agent.next()!);
+    expect(agent.noRedo()).toBe(false);
+    um.redo();
+    expect(left()).toBe(100);
+  });
+
   it("offers nothing while a run is going, after one that changed more than the canvas, or after a reset", () => {
     const { um, agent, run } = setup();
     um.clear();
