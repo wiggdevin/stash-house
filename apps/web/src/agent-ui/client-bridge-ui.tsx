@@ -1,5 +1,5 @@
 "use client";
-import { appPath, CLIENT_ACK_BROWSER_REASONS, ITEM_KINDS, ListItemsQuerySchema, unscopedPath, type ClientCommand } from "@stash/schema";
+import { appPath, CLIENT_ACK_BROWSER_REASONS, ITEM_KINDS, ListItemsQuerySchema, MakeIdSchema, unscopedPath, type ClientCommand } from "@stash/schema";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { itemsQueryFor, parseSearchParams, searchHref, type SearchParamsInput } from "@/app/(library)/(browse)/search/search-query";
@@ -405,6 +405,26 @@ async function tabKnown(tab: string, waitMs: number, stop?: AbortSignal): Promis
   stop?.addEventListener("abort", onStop, { once: true });
   try {
     return (await makerApi.pills(abort.signal)).some((p) => p.slug === tab);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    stop?.removeEventListener("abort", onStop);
+  }
+}
+
+/**
+ * Whether this workspace has the site: its page says "no longer exists" for any other id while its address is the one
+ * asked for, so arrival alone proves nothing. Null: the lookup failed.
+ */
+async function siteKnown(base: string, makeId: string, waitMs: number, stop?: AbortSignal): Promise<boolean | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), Math.max(0, waitMs));
+  const onStop = () => abort.abort();
+  stop?.addEventListener("abort", onStop, { once: true });
+  try {
+    const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}/site`, scopeOfBase(base)), { signal: abort.signal });
+    return res.ok ? true : res.status === 404 ? false : null;
   } catch {
     return null;
   } finally {
@@ -2158,7 +2178,9 @@ function refusalFailure(refusal: ClientCommandRefusal, meta: ClientCommandMeta):
  * page, /makes/site/<id>, is a page.
  */
 const isRouteHandlerPath = (path: string) =>
-  /^\/(?:api|media|export|_next|auth|ingest)(?:\/|$)/.test(path) || /^\/makes\/site\/[^/]+\/[^/]+(?:\/|$)/.test(path);
+  /^\/(?:api|media|export|_next|auth|ingest)(?:\/|$)/.test(path) || SITE_FILE_RE.test(path);
+const SITE_FILE_RE = /^\/makes\/site\/([^/]+)\/[^/]+(?:\/|$)/;
+const SITE_PAGE_RE = /^\/makes\/site\/([^/]+)\/?$/;
 
 /**
  * The address a navigate command goes to, in the run's own workspace. An explicit /w/<id> prefix is kept as it is and
@@ -2170,8 +2192,14 @@ function navigationTarget(href: string, meta: ClientCommandMeta): { target: stri
   if (!url) return { refused: failure("invalid_href", "Only in-app paths are allowed") };
   // A route handler is not a page: Next would leave the app to load it (a file, an export, a sign-in), and the tab
   // would unload before it could acknowledge anything.
-  if (isRouteHandlerPath(normalizePathname(unscopedPath(url.pathname)))) {
-    return { refused: failure("invalid_href", "Only in-app pages are allowed, not API, media, export or other non-page addresses.", { requested: href }) };
+  const path = normalizePathname(unscopedPath(url.pathname));
+  if (isRouteHandlerPath(path)) {
+    // The agent sees only the error text, so a site's preview file is answered with the page that opens the site.
+    const site = MakeIdSchema.safeParse(SITE_FILE_RE.exec(path)?.[1]);
+    const error = site.success
+      ? `That is a site's preview file, not a page. To open the site, navigate to /makes/site/${site.data}.`
+      : "Only in-app pages are allowed, not API, media, export or other non-page addresses.";
+    return { refused: failure("invalid_href", error, { requested: href }) };
   }
   const requested = workspaceOf(url.pathname);
   const baseWorkspace = workspaceOf(meta.base);
@@ -2651,6 +2679,18 @@ export async function executeClientCommand(
         if (!getFollowAgent()) return skipped();
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const what = `navigation to ${target}`;
+        const siteId = SITE_PAGE_RE.exec(normalizePathname(unscopedPath(expected.pathname)))?.[1];
+        if (siteId !== undefined) {
+          const known = MakeIdSchema.safeParse(siteId).success
+            ? await siteKnown(meta.base, siteId, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()), meta.signal)
+            : false;
+          // Stopped during the lookup: the run's command does nothing more, and nothing is acknowledged.
+          if (cancelled()) return dropped("the site was not opened");
+          if (newestActed > turn) return finish(supersededFailure(what, target));
+          if (pastDeadline(meta.expiresAt)) return finish(expiredFailure(what, target));
+          if (known === null) return finish(failure("unavailable", "The site could not be read to check it; nothing was opened.", { requested: command.href }));
+          if (!known) return finish(failure("invalid_href", `This workspace has no site ${siteId.slice(0, 80)}; nothing was opened.`, { requested: command.href }));
+        }
         const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
         if (earlier.waited !== "over") return earlierFailure(earlier, what, target);
         const stop = notToAct(what, target);

@@ -441,9 +441,30 @@ describe("navigate is acknowledged only once the browser is there", () => {
     }
     expect(router.push).not.toHaveBeenCalled();
     expect(here()).toBe("/");
-    // A published site's own page is a page.
-    expect(await run({ type: "navigate", href: "/makes/site/m1" }, { router })).toMatchObject({ ok: true });
-    expect(router.push).toHaveBeenCalledWith("/makes/site/m1");
+  });
+
+  it("opens a built site at its own page, and names that page when asked for a preview file", async () => {
+    const MAKE = `m_${"a".repeat(32)}`;
+    const f = mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), [`GET /api/makes/${MAKE}/site`]: () => json({}) });
+    const router = routerTo();
+    const file = await run({ type: "navigate", href: `/makes/site/${MAKE}/3/index.html` }, { router });
+    expect(file).toMatchObject({ ok: false, result: { reason: "invalid_href" }, error: expect.stringContaining(`navigate to /makes/site/${MAKE}.`) });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(await run({ type: "navigate", href: `/makes/site/${MAKE}` }, { router })).toMatchObject({ ok: true });
+    expect(router.push).toHaveBeenCalledWith(`/makes/site/${MAKE}`);
+    expect(f.find("GET", `/api/makes/${MAKE}/site`)).toHaveLength(1);
+  });
+
+  it("does not report a site opened that this workspace does not have, or that it could not check", async () => {
+    const MAKE = `m_${"a".repeat(32)}`;
+    const router = routerTo();
+    const answers: [string, () => Response][] = [["invalid_href", () => json({ error: "not found" }, 404)], ["unavailable", () => json({ error: "down" }, 500)]];
+    for (const [reason, answer] of answers) {
+      mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), [`GET /api/makes/${MAKE}/site`]: answer });
+      expect(await run({ type: "navigate", href: `/makes/site/${MAKE}` }, { router })).toMatchObject({ ok: false, result: { reason } });
+    }
+    expect(router.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/");
   });
 
   it("refuses a command past its deadline before navigating", async () => {

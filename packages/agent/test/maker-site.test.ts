@@ -38,6 +38,8 @@ describe("site maker: build, edit and section rebuild", () => {
     expect(getFrame(doc, out.frameId)).toMatchObject({ makeType: "site", makeId: MAKE, createdBy: AGENT });
     expect(out).toMatchObject({ makeId: MAKE, rev: 1, frameCreated: true });
     expect(out.pages[0].preview).toBe(`/makes/site/${MAKE}/1/index.html`);
+    expect(out.sitePageHref).toBe(`/makes/site/${MAKE}`);
+    expect(TOOL_DESCRIPTIONS.ui_command).toContain("/makes/site/<makeId>");
     expect(c1.calls.find((c) => c.path.endsWith("/site/build"))!.body).toMatchObject({ source: "spec", expectRev: 0, spec: { title: "Drop", palette: [], fontItemIds: [], pages, mode: "static" } });
 
     const mode = SITE_MAKER_TOOL_INPUTS.build_site.shape.mode;
