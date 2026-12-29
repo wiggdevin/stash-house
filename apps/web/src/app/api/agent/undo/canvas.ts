@@ -6,7 +6,7 @@
 // canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
 // document receives one update.
 import { getIdentityStore, getStore, hasCanvasDocument, releaseSyncGrant, type ReceiptStore, type Store } from "@stash/data";
-import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, mergeRunEdits, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
+import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, splitRunEdits, keepChangedSince, dropRunFields, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
@@ -330,38 +330,49 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
     const conflicts: UndoConflict[] = [], restored: string[] = [], reparented: string[] = [], notApplied: string[] = [];
-    const skipped = new Map<string, EditSkip>();
+    const skipped: EditSkip[] = [], touched = new Set<string>();
+    /** Names each node's kept fields once, for the first reason found. */
+    const skip = (found: readonly EditSkip[]) => {
+      for (const s of found) {
+        const told = skipped.filter((o) => o.id === s.id), keys = s.keys.filter((k) => !told.some((o) => o.keys.includes(k)));
+        if (!told.length || keys.length) skipped.push({ ...s, keys });
+      }
+    };
     let alreadyRestored = 0;
     const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
-    // The run's edits are undone as the one change they amount to (mergeRunEdits).
-    const run = mergeRunEdits(applied.flatMap((c) => (c.edit ? [c.edit] : [])));
+    // The edits between two removals are undone as the one change they amount to.
+    const run = splitRunEdits(applied.map((c) => (c.edit ? { edit: c.edit } : { removal: c.inverse })));
     // A font deleted since cannot be put back, and the sync server would refuse the whole update for it.
-    for (const n of run.edited) {
+    for (const n of run.whole.edited) {
       const font = n.fields.find((f) => f.key === "fontItemId");
       if (!font || typeof font.before !== "string" || !gate.resolveItem || gate.resolveItem(font.before, { binding: "font" })) continue;
-      n.fields = n.fields.filter((f) => f.key !== "fontItemId" && f.key !== "fontFamily");
-      skipped.set(`${n.id} font`, { id: n.id, keys: ["fontItemId", "fontFamily"], why: "invalid" });
+      const keys = ["fontItemId", "fontFamily"];
+      dropRunFields(run, n.id, keys);
+      skip([{ id: n.id, keys, why: "invalid" }]);
     }
-    const touched = new Set<string>();
-    let left: EditSkip[] = [], edited = false;
-    const revertEdits = () => {
-      if (!run.edited.length && !run.added.length) return;
-      const done = revertNodeEdit(scratch, run, SERVER);
-      for (const id of [...done.reverted, ...done.removed]) touched.add(id);
-      left = done.skipped;
-    };
-    for (const { inverse, edit } of [...applied].reverse()) {
-      if (edit) { if (!edited) revertEdits(); edited = true; continue; }
+    if (applied.some((c) => !c.edit) && (run.whole.edited.length || run.whole.added.length)) {
+      const judge = createCanvasDoc();
+      try {
+        Y.applyUpdate(judge, Y.encodeStateAsUpdate(doc));
+        skip(keepChangedSince(judge, run, SERVER));
+      } finally { judge.destroy(); }
+    }
+    for (let i = applied.length - 1; i >= 0; i--) {
+      const { inverse, edit } = applied[i]!, part = run.parts[i];
+      if (part) {
+        const done = revertNodeEdit(scratch, part, SERVER);
+        for (const id of [...done.reverted, ...done.removed]) touched.add(id);
+        skip(done.skipped);
+      }
+      if (edit) continue;
       const out = restoreRemovedNodes(scratch, inverse, SERVER, { gate });
       if (out.status === "refused") { conflicts.push(...out.conflicts.map((c) => canvasConflict(c.code, c.id, c.detail))); break; }
       if (out.status === "already-restored") alreadyRestored++;
       else { restored.push(...out.restored); reparented.push(...out.reparented); }
     }
-    // once more for what only a restored removal brought back
-    if (edited && !conflicts.length) revertEdits();
     restored.push(...touched);
-    for (const s of left) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
-    const kept = [...skipped.values()].map(keptConflict);
+    skip((run.whole.kept ?? []).filter((id) => scratch.getMap("artboards").has(id) || scratch.getMap("sections").has(id)).map((id) => ({ id, keys: [], why: "changed" })));
+    const kept = skipped.map(keptConflict);
     if (conflicts.length) return { ok: false, conflicts: conflicts.slice(0, 200) };
     if (kept.length && !restored.length && !reparented.length && !alreadyRestored) return { ok: false, conflicts: kept.slice(0, 200) };
     return { ok: true, update: restored.length || reparented.length ? Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(doc)) : null, restored: [...new Set(restored)], reparented, alreadyRestored, notApplied, skipped: kept.slice(0, 200) };

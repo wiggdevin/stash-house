@@ -2695,6 +2695,164 @@ describe("undoing an agent's edits to existing nodes", () => {
     expect((await recordEdit(runId, { inverse: { ...edit.inverse, version: 2 }, clocks: edit.clocks })).status).toBe(400);
   });
 
+  describe("a run that edits and removes", () => {
+    type Step = ((d: Y.Doc) => void) | string[];
+    /** Runs each step as one of the run's tool calls: a write is recorded as an edit, a list of ids is removed. */
+    const mixedRun = async (steps: (Step | { person: (d: Y.Doc) => void })[]) => {
+      const runId = nextRunId(), run = liveRunFor(runId);
+      for (const step of steps) {
+        if (Array.isArray(step)) expect((await record(runId, removeAsAgent(step))).status).toBe(200);
+        else if (typeof step === "function") expect((await recordEdit(runId, editAsAgent(step))).body).toMatchObject({ recorded: true });
+        else editDoc(step.person);
+      }
+      return flush(run);
+    };
+    /** Every node and group without the stamps a write leaves. */
+    const picture = () => JSON.parse(JSON.stringify(nodes(), (k, v) => (["updatedAt", "updatedBy", "orderIndex"].includes(k) ? undefined : v)));
+    const undone = async (receipt: AgentReceipt) => {
+      const out = await undo({ receiptId: receipt.id });
+      expect(out.body).toMatchObject({ ok: true, undone: true });
+      return out.body;
+    };
+    const move = (id: string, dx: number) => (d: Y.Doc) => { moveBy(d, [id], dx, 0, AGENT); };
+    const say = (id: string, text: string) => (d: Y.Doc) => { setText(d, id, text, AGENT); };
+    const frameOf = (id: string) => layerOf(id).parentId as string;
+    const second = (id: string) => editDoc((d) => addText(d, { frameId: frameOf(id), text: "Second", x: 10, y: 200, width: 400, height: 80 }, "local-user"));
+    const groupOf = (n = 3) => {
+      const names = ["fx-undo-a", "fx-undo-b", "fx-undo-c"].slice(0, n);
+      names.forEach(putImage);
+      return editDoc((d) => {
+        const items = names.map((itemId, i) => placeItem(d, { itemId, itemKind: "image", x: i * 600, y: 0 }, "local-user"));
+        return { items, group: groupNodes(d, items, "Row", "local-user") };
+      });
+    };
+    const boxOf = (id: string) => { const g = nodes().sections[id] as Node; return [g.left, g.top, g.width, g.height]; };
+
+    it("undoes a frame's move, a removal in that frame and a later edit", async () => {
+      const first = textLayer(), other = second(first), was = picture();
+      const receipt = await mixedRun([move(frameOf(first), 300), [other], say(first, "Agent")]);
+      expect((await undone(receipt)).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it.each<[string, (i: string[]) => Step[]]>([
+      ["moves a member, removes one, moves again", (i) => [move(i[1]!, 200), [i[0]!], move(i[1]!, 100)]],
+      ["removes a member, then moves another", (i) => [[i[0]!], move(i[1]!, 200)]],
+      ["moves a member, then removes another", (i) => [move(i[1]!, 200), [i[0]!]]],
+      ["removes twice with moves after each", (i) => [[i[0]!], move(i[1]!, 200), [i[2]!], move(i[1]!, 100)]],
+    ])("puts a group that fits its members back in full when the run %s", async (_name, steps) => {
+      const { items } = groupOf(), was = picture();
+      expect((await undone(await mixedRun(steps(items)))).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it("puts a frame back in a group it took it out of, moved it and then removed the group", async () => {
+      const first = textLayer(), frame = frameOf(first), other = frameOf(textLayer());
+      editDoc((d) => moveBy(d, [other], 3000, 0, "local-user"));
+      const group = editDoc((d) => groupNodes(d, [frame, other], "Row", "local-user")), was = picture();
+      const receipt = await mixedRun([(d) => { setGroup(d, [frame], null, AGENT); }, move(frame, 100), [group]]);
+      expect((await undone(receipt)).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it("puts a frame's size back when a layer it moved out of view goes back later in the same undo", async () => {
+      const first = textLayer(), other = second(first), frame = frameOf(first), was = picture(), width = layerOf(frame).width as number;
+      const receipt = await mixedRun([move(first, -Number(layerOf(first).width)), [other], (d) => { setBounds(d, frame, { width: width + 4000 }, AGENT); }]);
+      expect((await undone(receipt)).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it("finishes once when the canvas took the restore and its answer was lost, and keeps what someone wrote since", async () => {
+      const id = textLayer(), other = second(id);
+      const receipt = await mixedRun([say(id, "Draft"), [other], say(id, "Final")]);
+      peer.script = ["lost-ack", "down"];
+      expect((await undo({ receiptId: receipt.id })).body.ok).toBe(false);
+      expect([layerOf(id).text, layerOf(other).text]).toEqual(["Person wrote this", "Second"]);
+      editDoc((d) => setText(d, id, "Final", "local-user"));
+      await undone(receipt);
+      expect([layerOf(id).text, layerOf(other).text]).toEqual(["Final", "Second"]);
+    });
+
+    it("undoes a group it sized and then removed a member from", async () => {
+      const { items, group } = groupOf(), text = textLayer(), was = picture();
+      const receipt = await mixedRun([(d) => setBounds(d, group, { width: 4000 }, AGENT), [items[0]!], say(text, "Agent")]);
+      expect((await undone(receipt)).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it("undoes a member it put in a group it then removed", async () => {
+      const { items, group } = groupOf(2), text = textLayer(), loose = editDoc((d) => placeItem(d, { itemId: "fx-undo-a", itemKind: "image", x: 5000, y: 0 }, "local-user")), was = picture();
+      expect(items).toHaveLength(2);
+      const receipt = await mixedRun([(d) => { setGroup(d, [loose], group, AGENT); }, [group], say(text, "Agent")]);
+      expect((await undone(receipt)).partial).toBeUndefined();
+      expect(picture()).toEqual(was);
+    });
+
+    it("removes a layer it added, edited and removed again", async () => {
+      const id = textLayer(), other = second(id), was = picture();
+      let added = "";
+      const runId = nextRunId(), run = liveRunFor(runId);
+      await recordEdit(runId, editAsAgent((d) => { added = addText(d, { frameId: frameOf(id), text: "New", x: 0, y: 0, width: 100, height: 20 }, AGENT); }));
+      for (const step of [() => record(runId, removeAsAgent([other])), () => recordEdit(runId, editAsAgent(say(added, "Newer"))), () => record(runId, removeAsAgent([added]))]) expect((await step()).status).toBe(200);
+      await undone(flush(run));
+      expect(picture()).toEqual(was);
+    });
+
+    it("keeps a value someone set again after two edits with a removal between them", async () => {
+      const id = textLayer(), other = second(id);
+      const receipt = await mixedRun([say(id, "Draft"), [other], say(id, "Final"), { person: (d) => setText(d, id, "Draft", "local-user") }]);
+      expect((await undone(receipt)).partial).toBe(true);
+      expect(layerOf(id).text).toBe("Draft");
+      expect(layerOf(other).text).toBe("Second");
+    });
+
+    it("keeps a value someone wrote between the run's edits, back to a value it held before", async () => {
+      const id = textLayer(), [r1, r2] = [second(id), second(id)];
+      const receipt = await mixedRun([say(id, "Draft"), [r1], say(id, "Final"), { person: (d) => setText(d, id, "Draft", "local-user") }, [r2], say(id, "Last")]);
+      await undone(receipt);
+      expect(layerOf(id).text).toBe("Draft");
+      expect([layerOf(r1).text, layerOf(r2).text]).toEqual(["Second", "Second"]);
+    });
+
+    it("keeps a value someone wrote in a layer the run then removed", async () => {
+      const id = textLayer(), other = second(id);
+      const receipt = await mixedRun([say(id, "Draft"), [other], say(id, "Final"), { person: (d) => setText(d, id, "Draft", "local-user") }, [id]]);
+      expect((await undone(receipt)).partial).toBe(true);
+      expect(layerOf(id).text).toBe("Draft");
+    });
+
+    it("keeps a layer it added once someone wrote in it, though a removal came between", async () => {
+      const id = textLayer(), other = second(id);
+      let added = "";
+      const receipt = await mixedRun([
+        (d) => { added = addText(d, { frameId: frameOf(id), text: "One", x: 0, y: 0, width: 100, height: 20 }, AGENT); },
+        [other], (d) => setText(d, added, "Two", AGENT), { person: (d) => setText(d, added, "One", "local-user") },
+      ]);
+      expect((await undone(receipt)).partial).toBe(true);
+      expect(layerOf(added).text).toBe("One");
+      expect(layerOf(other).text).toBe("Second");
+    });
+
+    it("keeps a frame where it is when someone put a layer in it, though a removal came between its moves", async () => {
+      const id = textLayer(), frame = frameOf(id), loose = textLayer();
+      let mine = "";
+      const receipt = await mixedRun([move(frame, 5000), [loose], move(frame, 3000), { person: (d) => { mine = addText(d, { frameId: frame, text: "Mine", x: 10, y: 10, width: 100, height: 20 }, "local-user"); } }]);
+      const at = [frame, id, mine].map((n) => leftOf(n));
+      expect((await undone(receipt)).partial).toBe(true);
+      expect([frame, id, mine].map((n) => leftOf(n))).toEqual(at);
+      expect(layerOf(loose).text).toBe("Person wrote this");
+    });
+
+    it("keeps the size someone gave a group whose member the run moved before and after a removal", async () => {
+      const { items, group } = groupOf(2), loose = textLayer();
+      const receipt = await mixedRun([move(items[0]!, 100), [loose], move(items[0]!, 100), { person: (d) => setBounds(d, group, { width: 6000 }, "local-user") }]);
+      const box = boxOf(group);
+      expect((await undone(receipt)).partial).toBe(true);
+      expect(boxOf(group)).toEqual(box);
+      expect(leftOf(items[0]!)).toBe(0);
+    });
+  });
+
   it("previous=1 names the latest earlier reply's receipt in the calling run's conversation", async () => {
     const id = textLayer();
     const receipt = await editRun((d) => { setText(d, id, "Agent", AGENT); });
