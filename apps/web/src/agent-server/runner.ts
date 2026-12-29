@@ -972,8 +972,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
-    // A page made from nothing; a change to one that exists keeps that page's own look.
-    const newSite = skills.includes("website") && !lastBuilt && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
+    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's.
+    const newSite = skills.includes("website") && !skills.includes("remix") && !lastBuilt && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
     let looks: RecentLooks | null = null;
     if (newSite) safe(() => { looks = recentLooks(storeScope); }, "recent looks failed");
 
