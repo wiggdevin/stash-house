@@ -256,7 +256,7 @@ describe("scroll CSS cascade", () => {
   });
 
   it.skipIf(!testChromium())("computed styles: utilities win on links/buttons, plain link inherits, reveal hidden, stage sticky across build/rebuild/section-rebuild", async () => {
-    const RIGHT = { label: "rgb(17, 17, 17)", button: "rgb(17, 17, 17)", buttonWeight: "600", plainLink: "rgb(238, 237, 232)", section: "rgb(238, 237, 232)", revealOpacity: "0", stagePosition: "sticky" };
+    const RIGHT = { label: "rgb(17, 17, 17)", button: "rgb(17, 17, 17)", buttonWeight: "600", plainLink: "rgb(238, 237, 232)", section: "rgb(238, 237, 232)", revealOpacity: "0", stagePosition: "sticky", sceneProgress: "0" };
     const browser = await launchSiteBrowser();
     try {
       const tab = await browser.newPage();
@@ -265,7 +265,7 @@ describe("scroll CSS cascade", () => {
         expect(page).toContain(`<link rel="stylesheet" href="runtime/scrollcraft.css">\n<link rel="stylesheet" href="styles.css">`);
         writeFileSync(join(revDir, "probe.html"), page.replace(SCROLL_BODY_TAGS, ""));
         await tab.goto(`file://${join(revDir, "probe.html")}`);
-        return tab.evaluate(`(() => { const cs = (s) => getComputedStyle(document.querySelector(s)); return { label: cs('a[href="#cellar"].rounded-full').color, button: cs("button").color, buttonWeight: cs("button").fontWeight, plainLink: cs("a.underline").color, section: cs("section.p-8").color, revealOpacity: cs("[data-sc-in]").opacity, stagePosition: cs(".sc-stage").position }; })()`);
+        return tab.evaluate(`(() => { const cs = (s) => getComputedStyle(document.querySelector(s)); return { label: cs('a[href="#cellar"].rounded-full').color, button: cs("button").color, buttonWeight: cs("button").fontWeight, plainLink: cs("a.underline").color, section: cs("section.p-8").color, revealOpacity: cs("[data-sc-in]").opacity, stagePosition: cs(".sc-stage").position, sceneProgress: cs("[data-sc-act]").getPropertyValue("--sc-p") }; })()`);
       };
       const b1 = await buildRev(cSpec("scroll"));
       expect(await check(b1.outDir)).toEqual(RIGHT);
@@ -275,6 +275,24 @@ describe("scroll CSS cascade", () => {
       expect(await check(b2s.outDir)).toEqual(RIGHT);
       await rebuildSiteSection({ spec: cSpec("scroll", hero("Let's go")), key: "hero", current: b1.current, outDir: join(b1.root, "r2"), mediaDir: b1.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
       expect(await check(join(b1.root, "r2"))).toEqual(RIGHT);
+    } finally { await browser.close(); }
+  }, 30_000);
+
+  it.skipIf(!testChromium())("a scene opens on its first step before the runtime arrives, follows the scroll after it, and hides nothing without script", async () => {
+    const step = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage relative"><h2 class="opacity-[calc(1_-_var(--sc-p))]">First</h2><h3 class="opacity-[var(--sc-p)]">Second</h3></div></section>`;
+    const spec = cSpec("scroll", step), { outDir } = await buildRev(spec), browser = await launchSiteBrowser();
+    const READ = `(() => { const o = (s) => Number(getComputedStyle(document.querySelector(s)).opacity); return [o("h2"), o("h3")]; })()`;
+    writeFileSync(join(outDir, "probe.html"), readFileSync(join(outDir, "index.html"), "utf8").replace(SCROLL_BODY_TAGS, ""));
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`file://${join(outDir, "probe.html")}`);
+      expect(await tab.evaluate(READ)).toEqual([1, 0]);
+      await tab.goto(`file://${join(outDir, "index.html")}`);
+      await tab.evaluate("scrollTo(0, innerHeight)");
+      await tab.waitForFunction(`${READ}[1] > 0.5`);
+      const still = await browser.newPage({ javaScriptEnabled: false });
+      await still.goto(`file://${join(outDir, "index.html")}`);
+      expect(await still.evaluate(READ)).toEqual([1, 1]);
     } finally { await browser.close(); }
   }, 30_000);
 });

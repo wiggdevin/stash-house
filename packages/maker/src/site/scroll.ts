@@ -77,6 +77,9 @@ export const SCROLL_FALLBACK_CSS = `
 :where(a) { color: revert-layer; }
 button, input, select, textarea { font: revert-layer; color: revert-layer; }
 
+/* stash scroll: a scene opens on its first step until the runtime writes its progress */
+@media (scripting: enabled) { :where([data-sc-act]) { --sc-p: 0; } }
+
 /* stash scroll fallbacks */
 @media (scripting: none) {
   [data-sc-cue], [data-sc-in], [data-sc-stagger] > *, [data-sc-kinetic] { opacity: 1 !important; transform: none !important; }
