@@ -59,9 +59,20 @@ export const SCROLL_ALLOWED_ATTRS = {
 } as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
 export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
 
-export function scrollAttrOk(name: string, value: string): boolean {
-  if (!Object.hasOwn(SCROLL_ALLOWED_ATTRS, name)) return false;
-  const rule: ScrollAttrRule = SCROLL_ALLOWED_ATTRS[name as ScrollAttrName];
+/**
+ * Movement that follows the pointer. The engine can do it, and no page is built with it yet. A page a newer version
+ * stored with it can still be read and changed here, so that version can be taken back without locking its pages.
+ */
+export const SCROLL_POINTER_ATTRS = {
+  "data-sc-tilt": { kind: "number", min: -45, max: 45 },
+  "data-sc-magnet": { kind: "number", min: -1, max: 1 },
+  "data-sc-spotlight": { kind: "flag" },
+} as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
+
+export function scrollAttrOk(name: string, value: string, pointer = false): boolean {
+  const rules: Readonly<Record<string, ScrollAttrRule>> = pointer ? { ...SCROLL_ALLOWED_ATTRS, ...SCROLL_POINTER_ATTRS } : SCROLL_ALLOWED_ATTRS;
+  if (!Object.hasOwn(rules, name)) return false;
+  const rule = rules[name]!;
   const v = value.trim();
   // The runtime writes a count with as many decimals as it was given, and a number has 100 at most.
   const num = (t: string, min: number, max: number) => /^-?\d+(\.\d{1,100})?$/.test(t) && Number(t) >= min && Number(t) <= max;

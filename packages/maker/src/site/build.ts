@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { parse, parseFragment, serializeOuter } from "parse5";
-import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
+import { SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
 import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
 import { duplicateIdWarning, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
@@ -22,7 +22,7 @@ export interface PreparedFonts { fonts: SiteBoundFonts; copies: Map<string, stri
 export type FragmentSlot = number | "header" | "footer";
 type FragmentIds = { next: () => string } | { current: readonly string[] };
 export interface RenderedFragment { html: string; ids: string[]; wrapper: string | null; classes: Set<string>; warnings: string[]; anchor: string | null; map: Map<string, ElementSource | null>; }
-export interface RenderEnv { pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null; scroll: boolean; canvas: boolean; popover?: boolean; }
+export interface RenderEnv { pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null; scroll: boolean; canvas: boolean; popover?: boolean; pointer?: boolean; }
 export interface RenderedSite { docs: { path: string; title: string; file: string; html: string }[]; fragments: Map<FragmentSlot, RenderedFragment>[]; finals: Map<FragmentSlot, string>[]; classes: Set<string>; warnings: string[]; popover: string[]; }
 export interface SiteBuildInput {
   spec: SiteSpec; outDir: string; mediaDir: string; resolveMedia: (ref: MediaRef, slot?: MediaSlot) => ResolvedMedia | null;
@@ -48,6 +48,9 @@ const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-
 
 export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
+/** Whether these stored pages were built by a version that writes movement that follows the pointer. This one does not. */
+export const storedWithPointer = (pages: readonly { html: string }[]): boolean => pages.some(({ html }) =>
+  Object.keys(SCROLL_POINTER_ATTRS).some((n) => html.includes(n)) && elementsInOrder(parse(html) as unknown as HtmlNode).some((el) => Object.keys(SCROLL_POINTER_ATTRS).some((n) => attrVal(el, n) !== undefined)));
 export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));
 export const pageSlots = (spec: SiteSpec, pi: number, includeShared = true): FragmentSlot[] => [
@@ -188,7 +191,7 @@ function renderShared(kind: "header" | "footer", html: string, page: string, nex
 function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, nextId: () => string, env: RenderEnv, used: Set<string>, ids?: { taken: Set<string>; page: string }): RenderedFragment {
   const anchor = allocateSectionWrapperAnchor(section, si, env.canvas, used), wrapperId = anchor !== null ? nextId() : null;
   const map = new Map<string, ElementSource | null>();
-  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, popover: env.popover, ids, map });
+  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, popover: env.popover, pointer: env.pointer, ids, map });
   const warnings = r.warnings.map((w) => `${section.name}: ${w}`), mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
   if (anchor === null) return { classes: r.classes, warnings, map, html: mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html, ids: r.ids, wrapper: null, anchor: null };
   return { classes: r.classes, warnings, map, html: `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`, ids: [wrapperId!, ...r.ids], wrapper: wrapperId, anchor };
@@ -484,7 +487,7 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
     sources.set(refKey(ref), { itemId: ref.itemId, part: ref.part, role: "media" });
     return `media/${name}`;
   };
-  const rendered = renderSection(section, si, idAllocator(pi, maxStashCounter(page.html, pi) + 1), { pages: new Set(input.current.map((p) => p.path)), media, scroll, canvas: false }, used, { taken: new Set([...used].filter((id) => id.startsWith("anchor-"))), page: page.path });
+  const rendered = renderSection(section, si, idAllocator(pi, maxStashCounter(page.html, pi) + 1), { pages: new Set(input.current.map((p) => p.path)), media, scroll, canvas: false, pointer: storedWithPointer(input.current) }, used, { taken: new Set([...used].filter((id) => id.startsWith("anchor-"))), page: page.path });
   addWarnings(warnings, rendered.warnings);
   const docs = input.current.map((p, i) => ({ file: p.file, html: i === pi ? page.html.slice(0, range.start) + rendered.html + page.html.slice(range.end) : p.html }));
   if (mentionsPopover(rendered.html)) { const problems = popoverProblems(docs[pi]!.html, page.path); if (problems.length) throw new SiteBuildError(problems.join("; ")); }

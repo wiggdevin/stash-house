@@ -9,8 +9,9 @@ import {
   addRuntimeIntegrity, buildSite, cssProblems, PLAY_FALLBACK_WARNING, ScrubEncodeError, encodePlayVideo, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
   readStoredScrollRuntime, rebuildSiteSection, runtimeIntegrity, sanitizeFragment, SCROLL_BODY_TAGS, SCROLL_FALLBACK_CSS,
   SCROLL_HEAD_TAGS, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_SITE_FILES,
-  scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs,
+  scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs, verifySiteBase, writeSiteChange,
 } from "../src/site";
+import { renderSitePages } from "../src/site/build";
 import { SCROLL_RUNTIME_DIR } from "../src/site/runtime/hashes";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "../src/site/sanitize";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
@@ -82,6 +83,60 @@ describe("scroll runtime pins, sanitizer & refusal hints", () => {
       expect(scrollAttrStatic(name).length).toBeLessThanOrEqual(218);
     }
     expect(STAGGER_NEEDS_IN.length).toBeLessThanOrEqual(218);
+  });
+});
+
+describe("pages with movement that follows the pointer", () => {
+  const MOVING = `<section data-sc-act="flow"><h1 data-sc-tilt="8" data-sc-in>Paper boats</h1><a href="#top" data-sc-magnet="0.4" class="p-2">Book</a><p data-sc-spotlight>Open late</p></section>`;
+  const names = (html: string) => [...html.matchAll(/ (data-sc-(?:tilt|magnet|spotlight)(?:="[^"]*")?)/g)].map((m) => m[1]);
+  const ALL = ['data-sc-tilt="8"', 'data-sc-magnet="0.4"', "data-sc-spotlight"];
+  const spec = scrollSpec({ pages: [{ path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><p>Plain</p></section>` }] }] });
+
+  /** What a version that writes these attributes would have stored for the same page. */
+  async function built(newer: boolean) {
+    const b = await buildRev(spec, { resolveMedia: () => null });
+    let n = 0;
+    const html = newer ? renderSitePages(spec, { pages: new Set(["index"]), media: () => null, scroll: true, canvas: false, pointer: true }, () => ({ next: () => `s0${(n++).toString(36)}` })).docs[0]!.html : b.current[0]!.html;
+    const current = [{ ...b.current[0]!, html }];
+    const id = (tag: string) => html.match(new RegExp(`<${tag} data-stash-id="([^"]+)"`))![1]!;
+    let k = 0;
+    const change = async (ops: Parameters<typeof writeSiteChange>[0]["ops"]) => {
+      const outDir = join(b.root, `next-${k++}`), r = await writeSiteChange({ spec, bindings: b.out.bindings, current, ops, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+      if (r.unchanged) throw new Error("expected a change");
+      return { warnings: r.warnings, html: readFileSync(join(outDir, "index.html"), "utf8") };
+    };
+    return { ...b, html, current, id, change };
+  }
+
+  it("are never written by this version, which says so", async () => {
+    const b = await built(false);
+    expect(names(b.html)).toEqual([]);
+    expect(b.out.warnings.filter((w) => /data-sc-(tilt|magnet|spotlight)/.test(w))).toHaveLength(3);
+    for (const n of ["data-sc-tilt", "data-sc-magnet", "data-sc-spotlight"]) expect(Object.hasOwn(SCROLL_ALLOWED_ATTRS, n)).toBe(false);
+  });
+  it.each([[false, []], [true, ALL]] as const)("can be read and changed whether or not a newer version stored them (%s)", async (newer, kept) => {
+    const b = await built(newer);
+    expect(names(b.html)).toEqual(kept);
+    expect(verifySiteBase({ spec, bindings: b.out.bindings, current: b.current }).pointer).toBe(newer);
+    const text = await b.change([{ op: "text", page: "index", stashId: b.id("h1"), text: "Tin boats" }]);
+    expect([text.html.includes("Tin boats"), names(text.html)]).toEqual([true, kept]);
+    const cls = await b.change([{ op: "class", page: "index", stashId: b.id("a"), add: ["p-8"], remove: ["p-2"] }]);
+    expect([/class="p-8"/.test(cls.html), names(cls.html)]).toEqual([true, kept]);
+    const section = await b.change([{ op: "section", key: "words", html: `<section><p data-sc-tilt="3">New</p></section>` }]);
+    expect(names(section.html)).toEqual(newer ? [...kept, 'data-sc-tilt="3"'] : []);
+  });
+  it("keep it when one section is rebuilt", async () => {
+    for (const newer of [false, true]) {
+      const b = await built(newer), outDir = join(b.root, "section");
+      await rebuildSiteSection({ spec, key: "boats", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+      expect(names(readFileSync(join(outDir, "index.html"), "utf8"))).toEqual(newer ? ALL : []);
+    }
+  });
+  it("keep only values the engine can use, and none in a still page", () => {
+    const html = `<p data-sc-tilt="90">a</p><p data-sc-tilt="">b</p><p data-sc-magnet="4">c</p><p data-sc-spotlight="x">d</p><p data-sc-tilt="-12">e</p>`;
+    const on = sanitizeFragment(html, { ...opts(true), pointer: true });
+    expect([names(on.html), on.warnings.length]).toEqual([['data-sc-tilt="-12"'], 3]); // the two tilts share one warning
+    expect(names(sanitizeFragment(html, { ...opts(false), pointer: true }).html)).toEqual([]);
   });
 });
 

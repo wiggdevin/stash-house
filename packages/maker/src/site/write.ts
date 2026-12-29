@@ -5,7 +5,7 @@ import { allocateSiteKey, scrollAttrOk, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SI
 import {
   allocateSectionWrapperAnchor, boundElsewhere, BoundMediaMissing, finishSite, fragmentIdCounts, FragmentIdsMismatch,
   linkTargetWarnings, maxStashCounter, mediaBindingKey, mediaFileName, mentionsPopover, planSiteFonts, POPOVER_OFF,
-  popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses,
+  popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses, storedWithPointer,
   withPlayable, type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
@@ -190,7 +190,7 @@ function editToSource(at: Located, current: readonly SiteRevPage[], spec: SiteSp
   return attrEdit(at, "alt", edit.value.slice(0, 500), fragSource(spec, fragKey(at.pi, at.frag)));
 }
 
-function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover">, stored: SiteBindings | null) {
+function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover" | "pointer">, stored: SiteBindings | null) {
   const keys: string[] = [], derived = new Map<string, string>(), edits: SourceEdit[] = [], values = new Map<string, string>();
   const diffMsg = "its pages differ from its stored description beyond text, links and alt text";
   const drawn = drawWithCurrentIds(spec, current, { ...base, media: (ref, slot) => { const k = mediaBindingKey(ref, slot); if (!keys.includes(k)) keys.push(k); return `media/ref-${keys.indexOf(k)}`; } });
@@ -240,7 +240,7 @@ function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<
 const specMentionsPopover = (spec: SiteSpec | null) =>
   !!spec && [spec.header?.html, spec.footer?.html, ...spec.pages.flatMap((p) => p.sections.map((s) => s.html))].some((h) => h !== undefined && mentionsPopover(h));
 
-function prepareBaseAs(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover">) {
+function prepareBaseAs(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover" | "pointer">) {
   if (!input.spec) throw needsRebuild("it has no stored description of its pages");
   let spec = input.spec, bindings: SiteBindings = input.bindings ?? { media: {} }, lifted = 0;
   let site = input.bindings ? drawWithCurrentIds(spec, input.current, { ...envBase, media: boundOnly(bindings) }) : null;
@@ -256,15 +256,16 @@ function tryFallback<T>(fn: () => T, cond: boolean, fallback: () => T): T {
   try { return fn(); } catch (e) { if (!(e instanceof SiteWriteError && e.code === "needs_rebuild") || !cond) throw e; try { return fallback(); } catch { throw e; } }
 }
 
-function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll">) {
-  const named = (env: Pick<RenderEnv, "pages" | "scroll" | "popover">) =>
+function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "pointer">) {
+  const named = (env: Pick<RenderEnv, "pages" | "scroll" | "popover" | "pointer">) =>
     tryFallback(() => ({ ...prepareBaseAs(input, { ...env, canvas: false }), canvas: false }), !!input.spec, () => ({ ...prepareBaseAs(input, { ...env, canvas: true }), canvas: true }));
   return tryFallback((): ReturnType<typeof named> & { popover?: false } => named(envBase), specMentionsPopover(input.spec), () => ({ ...named({ ...envBase, popover: false }), popover: false as const }));
 }
 
 export function verifySiteBase(input: SiteBaseInput) {
   if (new Set(input.current.map((p) => p.path)).size !== input.current.length) throw needsRebuild("its page paths are ambiguous");
-  return prepareBase(input, { pages: new Set(input.current.map((p) => p.path)), scroll: input.spec?.mode === "scroll" });
+  const pointer = storedWithPointer(input.current);
+  return { ...prepareBase(input, { pages: new Set(input.current.map((p) => p.path)), scroll: input.spec?.mode === "scroll", pointer }), pointer };
 }
 
 function checkStoredSpec(spec: SiteSpec): void {
@@ -608,7 +609,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES, scroll = input.spec?.mode === "scroll", pages = new Set(input.current.map((p) => p.path));
   const base = verifySiteBase(input);
   if (input.ops.some((op) => op.op !== "text" && op.op !== "attr" && op.op !== "section") && base.spec.pages.some((p) => p.sections.some((s) => !s.key))) throw needsRebuild("its stored description has unkeyed sections");
-  const envBase = { pages, scroll, canvas: base.canvas, ...(base.popover === false ? { popover: false } : {}) };
+  const envBase = { pages, scroll, canvas: base.canvas, pointer: base.pointer, ...(base.popover === false ? { popover: false } : {}) };
   if (input.currentCss !== undefined && base.bindings.fonts && input.ops.some((op) => ["class", "palette", "fonts", "media"].includes(op.op)) && !(await cssMatchesBase(base, input.currentCss, scroll, input.tailwindDir)))
     throw needsRebuild("its stylesheet differs from the verified bound theme");
   if (!input.ops.length || input.ops.length > 50) fail("send 1 to 50 operations", "bad_value");
