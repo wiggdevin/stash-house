@@ -1,5 +1,6 @@
-import { addText, createCanvasDoc, createFrame } from "@stash/doc";
+import { addText, createCanvasDoc, createFrame, setText } from "@stash/doc";
 import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
 import { jsonRes, makeTestCtx } from "./helpers";
 
@@ -51,5 +52,19 @@ describe("recording agent canvas edits for undo", () => {
     expect(out).toContain('"undone":true');
     expect(text()).toBe("Person wrote this");
     expect(sent.at(-1)!.body.cancel).toMatchObject({ changeId: 1 });
+  });
+
+  it("undo_run leaves alone what the canvas never received, though someone else holds the same value", async () => {
+    const { ctx, doc, id } = make();
+    const before = Y.encodeStateAsUpdate(doc);
+    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
+    // the sync server refused the write: the reloaded canvas is without it, and a teammate typed the same words
+    const reloaded = createCanvasDoc();
+    Y.applyUpdate(reloaded, before);
+    setText(reloaded, id, "Agent words", "local-user");
+    (ctx as { canvas: Y.Doc }).canvas = reloaded;
+    const out = String(await H.undo_run(ctx, {}));
+    expect(out).toContain('"undone":false');
+    expect((reloaded.getMap("artboards").get(id) as Y.Map<unknown>).get("text")).toBe("Agent words");
   });
 });

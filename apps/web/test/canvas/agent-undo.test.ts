@@ -1,6 +1,7 @@
 import { createCanvasDoc, createFrame, createUndoManager, LOCAL, setBounds } from "@stash/doc";
+import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
-import { createAgentUndo } from "../../src/canvas/agent-undo";
+import { createAgentUndo, undoStep } from "../../src/canvas/agent-undo";
 
 // The order Undo keeps between a person's own changes and the agent runs they started on the same canvas.
 
@@ -72,5 +73,39 @@ describe("agent runs in the canvas undo order", () => {
     expect(agent.noRedo()).toBe(true);
     move(300); um.undo();
     expect(agent.noRedo()).toBe(false);
+  });
+});
+
+describe("the person's own step under an agent run that was undone", () => {
+  /** The browser doc and the server's, where the agent writes and the run is undone; neither write is tracked here. */
+  function synced() {
+    const t = setup(), server = new Y.Doc();
+    const pull = () => Y.applyUpdate(server, Y.encodeStateAsUpdate(t.doc, Y.encodeStateVector(server)), "remote");
+    const push = () => Y.applyUpdate(t.doc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(t.doc)), "remote");
+    const serverSet = (value: number) => {
+      const node = [...server.getMap("artboards").values()][0] as Y.Map<unknown>;
+      node.set("left", value); push();
+    };
+    return { ...t, pull, serverSet };
+  }
+
+  it("is taken back once the run's values are back to what that step left", () => {
+    const { um, agent, move, left, pull, serverSet } = synced();
+    move(100); um.stopCapturing(); move(200); pull();
+    agent.start(1); serverSet(999); agent.receipt(1, "rec_1"); agent.end(1);
+    serverSet(200); agent.took("rec_1"); // the run's undo, written by the server
+    undoStep(um);
+    expect(left()).toBe(100);
+    undoStep(um);
+    expect(left()).toBe(0);
+  });
+
+  it("never overwrites a value someone else left there", () => {
+    const { um, agent, move, left, pull, serverSet } = synced();
+    um.clear(); // only the move is the person's to undo here
+    move(100); pull();
+    agent.start(1); serverSet(999); agent.end(1);
+    undoStep(um);
+    expect(left()).toBe(999);
   });
 });

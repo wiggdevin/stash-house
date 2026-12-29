@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   captureNodes, createCanvasDoc, createFrame, addText, groupIsFit, groupNodes, moveBy, nodeEditInverse, nodeEditInverseProblem,
-  ops, revertNodeEdit, setLocked, setStyle, setText, SERVER, type NodeEditInverse, type OpOrigin,
+  ops, revertNodeEdit, setLocked, setStyle, setText, supersededEdits, SERVER, type NodeEditInverse, type OpOrigin,
 } from "../src/index.ts";
 
 const A: OpOrigin = "agent:sol", U = "local-user" as const;
@@ -78,5 +78,52 @@ describe("revertNodeEdit", () => {
     revertNodeEdit(d, inverse, SERVER);
     expect(get(d, g)!.width).toBe(width);
     expect(groupIsFit(d, g)).toBe(true);
+  });
+});
+
+describe("undoing a whole run", () => {
+  const revertRun = (d: Y.Doc, run: NodeEditInverse[]) => {
+    const stale = supersededEdits(d, run);
+    const rest = [...run].reverse().flatMap((inverse) => revertNodeEdit(d, inverse, SERVER, stale.blocked).skipped);
+    return [...stale.skipped, ...rest];
+  };
+  const threeColors = () => {
+    const t = canvas(), color = () => get(t.d, t.text)!.color as string;
+    setStyle(t.d, [t.text], { color: "#0000ff" }, U);
+    const run = ["#00ff00", "#ff0000"].map((c) => record(t.d, () => setStyle(t.d, [t.text], { color: c }, A)));
+    return { ...t, run, color };
+  };
+
+  it("goes back past its own repeated edits", () => {
+    const t = threeColors();
+    expect(revertRun(t.d, t.run)).toEqual([]);
+    expect(t.color()).toBe("#0000ff");
+  });
+
+  it("keeps a teammate's value even when the run held it on the way", () => {
+    const t = threeColors();
+    setStyle(t.d, [t.text], { color: "#00ff00" }, U);
+    expect(revertRun(t.d, t.run)).toEqual([{ id: t.text, keys: ["color"], why: "changed" }]);
+    expect(t.color()).toBe("#00ff00");
+  });
+
+  it("keeps a node it added and then edited once someone set the first value again", () => {
+    const t = canvas();
+    let id = "";
+    const run = [record(t.d, () => { id = addText(t.d, { frameId: t.frame, text: "One", x: 0, y: 0, width: 100, height: 20 }, A); })];
+    run.push(record(t.d, () => setText(t.d, id, "Two", A)));
+    setText(t.d, id, "One", U);
+    expect(revertRun(t.d, run)).toEqual([{ id, keys: expect.arrayContaining(["text"]), why: "changed" }]);
+    expect(get(t.d, id)!.text).toBe("One");
+  });
+
+  it("takes a moved frame's locked layer back with it", () => {
+    const t = canvas();
+    setLocked(t.d, [t.text], true, U);
+    const was = get(t.d, t.text)!;
+    const inverse = record(t.d, () => moveBy(t.d, [t.frame], 30, 40, A));
+    expect(get(t.d, t.text)!.left).toBe(was.left + 30);
+    expect(revertNodeEdit(t.d, inverse, SERVER).skipped).toEqual([]);
+    expect(get(t.d, t.text)).toMatchObject({ left: was.left, top: was.top, locked: true });
   });
 });

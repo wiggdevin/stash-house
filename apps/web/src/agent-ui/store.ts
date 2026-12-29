@@ -361,13 +361,14 @@ const KEEPING_TOOLS: ReadonlySet<string> = new Set<AgentToolName>([
 ]);
 
 /** Tells the open canvas where a run from this page starts, what it left to undo and when it ends. */
-function announceRun(scope: AgentScope, run: number, notice: { phase: "start" | "end" } | { phase: "receipt"; receiptId: string; canvas: string | null }) {
+function announceRun(scope: AgentScope, run: number, notice: { phase: "start" | "end" | "reset" } | { phase: "receipt"; receiptId: string; canvas: string | null }) {
   if (scope.type !== "canvas" || typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent<AgentRunNotice>(AGENT_RUN_EVENT, { detail: { canvasId: scope.canvasId, run, ...notice } }));
 }
 
 function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream, run: number) {
   if (e.type === "receipt" && e.undoable) announceRun(scope, run, { phase: "receipt", receiptId: e.receiptId, canvas: e.canvas ?? null });
+  if (e.type === "tool_result" && e.ok && e.name === "undo_run") announceRun(scope, run, { phase: "reset" });
   if (e.type === "client_command") {
     receiveClientCommand(e, stream);
     return;

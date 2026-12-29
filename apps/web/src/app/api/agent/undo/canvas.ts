@@ -6,7 +6,7 @@
 // canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
 // document receives one update.
 import { getIdentityStore, getStore, hasCanvasDocument, releaseSyncGrant, type ReceiptStore, type Store } from "@stash/data";
-import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
+import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, supersededEdits, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
@@ -333,9 +333,11 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
     const skipped = new Map<string, EditSkip>();
     let alreadyRestored = 0;
     const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
+    const stale = supersededEdits(doc, applied.flatMap((c) => (c.edit ? [c.edit] : [])));
+    for (const s of stale.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
     for (const { inverse, edit } of [...applied].reverse()) {
       if (edit) {
-        const done = revertNodeEdit(scratch, edit, SERVER);
+        const done = revertNodeEdit(scratch, edit, SERVER, stale.blocked);
         restored.push(...done.reverted, ...done.removed);
         for (const s of done.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
         continue;

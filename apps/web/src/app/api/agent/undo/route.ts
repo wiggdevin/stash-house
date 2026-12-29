@@ -17,7 +17,7 @@ import { requestContext, RequestScopeError } from "@/lib/auth/context";
 import { readJson } from "@/library/server/http";
 import {
   cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasRestoreGate, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange, previousRunReceipt,
-  parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema, receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas,
+  parseCanvasChanges, canvasConflict, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema, receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas,
   type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
@@ -481,7 +481,10 @@ interface CanvasUndo {
 interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true }; pending: UndoPending | null }
 const planSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
   ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored, notApplied: plan.notApplied.slice(0, 2000), ...(plan.skipped.length ? { skipped: plan.skipped } : {}) });
-const pendingSummary = (p: UndoPending, canvasId: string) => ({ canvasId, restored: p.restored, reparented: p.reparented, alreadyRestored: 0 });
+const pendingSummary = (p: UndoPending, canvasId: string) => ({
+  canvasId, restored: p.restored, reparented: p.reparented, alreadyRestored: 0,
+  ...(p.kept ? { skipped: p.kept.map((id) => canvasConflict("member-changed", id, "changed since the agent wrote it, so it was kept")) } : {}),
+});
 const undoneAnswer = (u: CanvasUndo, restored: unknown[], canvas: Record<string, unknown>) => {
   const skipped = (canvas.skipped as UndoConflict[] | undefined) ?? [];
   const summary = skipped.length ? `Partly undid: ${u.receipt.summary} (kept what changed since on ${new Set(skipped.map((s) => s.id)).size} node(s))` : `Undid: ${u.receipt.summary}`;
@@ -659,7 +662,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
         if (plan.update && !provesDelivery(plan.update)) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
-        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack, u.trashId, { id: u.attempt, earlier: [] }) : null;
+        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack, u.trashId, { id: u.attempt, earlier: [] }, plan.skipped.map((s) => s.id)) : null;
         if (pending) beginUndoPending(receipts, receipt.id, pending);
         else receipts.markUndone(receipt.id);
         return { data, plan, pending };
@@ -788,7 +791,7 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
           if (full) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)], why: "attempts" };
           const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined && pending.putBackLeft !== undefined
             ? { changes: pending.putBack, taken: pending.putBackTaken, left: pending.putBackLeft } : null;
-          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId, { id: u.attempt, earlier });
+          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId, { id: u.attempt, earlier }, plan.skipped.map((s) => s.id));
           beginUndoPending(receipts, receipt.id, next);
           return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
         }

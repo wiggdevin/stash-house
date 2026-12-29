@@ -61,7 +61,7 @@ import { placeInGroups, resolveGroup, type AddSelection, type GroupResult } from
 import { TRAY_DRAG_MAX } from "@/tray/selection";
 import { cn } from "@/lib/cn";
 import { Button, EmptyState, IconButton, Tooltip } from "@/ui";
-import { AGENT_RUN_EVENT, createAgentUndo, undoAgentRun, type AgentRunNotice } from "./agent-undo";
+import { AGENT_RUN_EVENT, createAgentUndo, undoStep, undoAgentRun, type AgentRunNotice } from "./agent-undo";
 import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
@@ -264,7 +264,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         }
         return setError(`${label}: ${problem}`);
       }
-      if (dir === "undo") undo.undo(); else undo.redo();
+      if (dir === "undo") undoStep(undo); else undo.redo();
     };
     const ids = undoStepItemIds(doc, undo, dir);
     if (!ids.length) return take({});

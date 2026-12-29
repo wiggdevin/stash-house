@@ -2650,6 +2650,20 @@ describe("undoing an agent's edits to existing nodes", () => {
     expect([layerOf(first).text, layerOf(second).text]).toEqual(["Person wrote this", "Person again"]);
   });
 
+  it("keeps a teammate's value after two edits of one field, and a resumed undo still says partly", async () => {
+    const first = textLayer(), second = textLayer(), runId = nextRunId(), run = liveRunFor(runId);
+    for (const text of ["Draft", "Final"])
+      expect((await recordEdit(runId, editAsAgent((d) => { setText(d, first, `${text} one`, AGENT); setText(d, second, `${text} two`, AGENT); }))).body).toMatchObject({ recorded: true });
+    const receipt = flush(run);
+    editDoc((d) => { setText(d, second, "Draft two", "local-user"); });
+    peer.script = ["lost-ack", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    const retry = await undo({ receiptId: receipt.id });
+    expect(retry.body).toMatchObject({ outcome: "undone", partial: true });
+    expect(retry.body.summary).toMatch(/^Partly undid/);
+    expect([layerOf(first).text, layerOf(second).text]).toEqual(["Person wrote this", "Draft two"]);
+  });
+
   it("undoes nothing when every value has been changed since", async () => {
     const id = textLayer();
     const receipt = await editRun((d) => { setText(d, id, "Agent", AGENT); });

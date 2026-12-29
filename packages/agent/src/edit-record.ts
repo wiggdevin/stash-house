@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { captureNodes, nodeEditIds, nodeEditInverse, revertNodeEdit, type EditSkip, type NodeEditInverse } from "@stash/doc";
+import { captureNodes, nodeEditIds, nodeEditInverse, revertNodeEdit, supersededEdits, type EditSkip, type NodeEditInverse } from "@stash/doc";
 import { currentCanvas, flushed, origin } from "./maker/http";
 import { cancelRemoval } from "./removal-budget";
 import { isOutsideAgent } from "./room";
@@ -8,7 +8,7 @@ import type { ToolContext } from "./tools";
 type Doc = Y.Doc;
 const NODE_MAX = 500; // the change schema's bound on nodeIds
 /** The edits this run made, kept so it can take them back before its receipt exists. Keyed on the run's budget object. */
-const runEdits = new WeakMap<object, { inverse: NodeEditInverse; changeId: number | null }[]>();
+const runEdits = new WeakMap<object, { inverse: NodeEditInverse; changeId: number | null; writer: string; clock: number }[]>();
 /** Records go out one at a time, so the receipt holds edits in the order they were written. */
 const sending = new WeakMap<object, Promise<unknown>>();
 
@@ -41,7 +41,7 @@ export async function recordedEdit<T>(ctx: ToolContext, doc: Doc, label: (n: num
   let recorded = true;
   if (inverse) {
     const n = nodeEditIds(inverse).length;
-    const entry = { inverse, changeId: null as number | null };
+    const entry = { inverse, changeId: null as number | null, writer, clock };
     const held = runEdits.get(ctx.budget);
     if (held) held.push(entry); else runEdits.set(ctx.budget, [entry]);
     if (n <= NODE_MAX && clock > was) {
@@ -63,10 +63,12 @@ export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: stri
   const held = runEdits.get(ctx.budget);
   if (!held?.length) return null;
   const doc = await currentCanvas(ctx), reverted = new Set<string>(), removed = new Set<string>(), skipped: EditSkip[] = [];
-  const done: (number | null)[] = [];
-  for (const { inverse, changeId } of [...held].reverse()) {
-    const out = revertNodeEdit(doc, inverse, origin(ctx));
-    if (!out.skipped.length) done.push(changeId);
+  // A write the sync server refused is not on the canvas: whatever matches it there is someone else's.
+  const arrived = held.filter((e) => Y.getState(doc.store, Number(e.writer)) >= e.clock);
+  const stale = supersededEdits(doc, arrived.map((e) => e.inverse));
+  skipped.push(...stale.skipped);
+  for (const { inverse } of [...arrived].reverse()) {
+    const out = revertNodeEdit(doc, inverse, origin(ctx), stale.blocked);
     out.reverted.forEach((id) => reverted.add(id));
     out.removed.forEach((id) => removed.add(id));
     skipped.push(...out.skipped);
@@ -75,6 +77,6 @@ export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: stri
   const result = await flushed(ctx, { reverted: [...reverted], removed: [...removed], skipped: skipped.slice(0, 50) }, doc);
   // Off the receipt once the canvas holds the revert: left on it, undo could later write the old value over someone
   // who has since set the value this run had written.
-  for (const changeId of done) await cancelRemoval(ctx, changeId);
+  for (const { changeId } of held) await cancelRemoval(ctx, changeId);
   return result;
 }
