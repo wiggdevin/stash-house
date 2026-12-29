@@ -1,4 +1,3 @@
-import { stripFailureMarker } from "@stash/schema";
 import { createCanvasDoc, listItemNodes, LOCAL, remove } from "@stash/doc";
 import { ResearchSaveProvenanceSchema } from "@stash/schema";
 import { describe, expect, it } from "vitest";
@@ -208,7 +207,7 @@ describe("research failures reach the agent as the route reports them", () => {
       const res = await callMcpTool(ctx, "research_web", { query: "swiss poster" });
       expect(res.isError).toBe(true);
       expect(res.text).toMatch(text);
-      expect(JSON.parse(stripFailureMarker(res.text.slice(res.text.indexOf("{"))))).toEqual(detail);
+      expect(JSON.parse(res.text.slice(res.text.indexOf("{")))).toEqual(detail);
     }
     // an agent run that cannot record the save for undo: nothing was saved, and the same call fails the same way
     for (const [status, reason] of [[409, "full"], [503, "journal-unavailable"], [403, "foreign-run"], [403, "no-run"], [413, "too-large"]] as const) {
@@ -216,7 +215,7 @@ describe("research failures reach the agent as the route reports them", () => {
       const refused = await callMcpTool(ctx, "save_web_asset", { url: "https://example.com/a.png" });
       expect(refused.isError).toBe(true);
       expect(refused.text).toMatch(new RegExp(`^save_web_asset failed \\(HTTP ${status}\\): the run cannot record this change\\. Sending the same call again will fail the same way\\. Nothing was saved\\. \\{`));
-      expect(JSON.parse(stripFailureMarker(refused.text.slice(refused.text.indexOf("{"))))).toEqual({ status, code: null, retryable: false, reason, changed: false });
+      expect(JSON.parse(refused.text.slice(refused.text.indexOf("{")))).toEqual({ status, code: null, retryable: false, reason, changed: false });
     }
     reply = [502, { error: "could not fetch remote URL (TimeoutError)", code: null, retryable: true }];
     const save = await callMcpTool(ctx, "save_web_asset", { url: "https://example.com/a.png" });

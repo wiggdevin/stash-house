@@ -120,7 +120,8 @@ export async function observerRequest(req: Request, body: unknown, c: BrokerConn
     error = { status: response.status };
     if (response.ok) {
       const rpc = await response.clone().json().catch(() => null);
-      if (rpc?.result?.isError) error = { message: rpc.result.content?.[0]?.text };
+      if (rpc?.result?.isError) error = observerFailure(rpc.result.content?.[0]?.text);
+      else if (rpc?.error) error = { code: rpc.error.code === -32602 ? "invalid_input" : undefined };
       if (rpc?.result && !rpc.result.isError) {
         error = undefined;
         if (name === LIVE_TOOL && c.pixels) {
@@ -138,6 +139,11 @@ export async function observerRequest(req: Request, body: unknown, c: BrokerConn
     error = { status: (e as { status?: unknown } | null)?.status, errorClass: (e as Error | null)?.constructor?.name };
     throw e;
   } finally { record((log) => log.tool(c.id, name, Date.now() - start, error)); }
+}
+
+/** A refused view answers JSON with a `refusal` code; a refused read answers our own sentence. Neither text is kept. */
+function observerFailure(text: unknown): ToolFailure {
+  try { return { code: (JSON.parse(String(text)) as { refusal?: unknown }).refusal }; } catch { return { message: text }; }
 }
 
 export const observerStateForTests = () => { const s = state(); return { pending: s.pending, permits: [...s.permits.values()].reduce((n, p) => n + p.held, 0), peers: s.peers.size }; };

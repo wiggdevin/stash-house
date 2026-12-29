@@ -27,7 +27,7 @@ function notOwnDraft(make: Make, canvasId: string, frameId: string): string | nu
 }
 async function postMake(ctx: ToolContext, body: unknown): Promise<{ make: Make; status: number }> {
   const res = await apiFetch(ctx, "/makes", post(body)), json: any = await res.json().catch(() => null);
-  if (!res.ok) throw new ToolError(typeof json?.error === "string" ? json.error.slice(0, 300) : `HTTP ${res.status}`);
+  if (!res.ok) throw new ToolError(typeof json?.error === "string" ? json.error.slice(0, 300) : `HTTP ${res.status}`, { failure: { status: res.status } });
   return { make: MakeResponseSchema.parse(json).make, status: res.status };
 }
 function rowFrom(doc: Doc, f: FrameNode, n: number): { x: number; y: number }[] | string {

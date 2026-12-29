@@ -56,7 +56,7 @@ export default async function AgentLog() {
         <div className="mt-8 mb-3"><SectionHeader>Activity</SectionHeader></div>
         {rows.filter(r=>!r.feature).map(r=><details key={r.id} className="border-t border-white/6 py-3 text-xs text-muted-foreground">
           <summary className="cursor-pointer text-sm text-foreground">{r.door} · {r.kind==="limit"?r.error:r.tool??r.driver} · {r.tool?(r.ok?"ok":why(r)||"error"):r.state}</summary>
-          {r.code && <p className="mt-2 text-foreground">{r.error}</p>}
+          {r.ok===false && <p className="mt-2 text-foreground">{r.error}</p>}
           <p className="mt-2">{r.runId} · {r.scope} · {r.model}</p>
           <p>{time(r.at)} {r.durationMs!==null ? "· "+r.durationMs+" ms" : r.reason}</p>
         </details>)}

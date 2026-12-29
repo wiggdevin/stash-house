@@ -61,8 +61,8 @@ async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceI
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
   if (res.status === 404) throw new ToolError(`item ${itemId} not found`, { failure: { code: "item_not_found", status: 404 } });
   if (res.status === 403) {
-    const why = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
-    const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : "source_not_allowed";
+    const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null, why = body?.error;
+    const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : typeof body?.code === "string" ? body.code : undefined;
     throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`, { failure: { code, status: 403 } });
   }
   if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`, { failure: { status: res.status } });
@@ -164,10 +164,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (chars > ADD_ELEMENTS_TEXT_MAX) throw new ToolError(addElementsTextMessage(chars));
     const out = await withNodeBudget(ctx, n, async () => {
       const fonts = new Map<string, string | { problem: string }>();
+      let unread: unknown; // a font read that failed: the log says why, not that the batch was malformed
       for (const el of input.elements) {
         const id = el.type === "text" ? el.style?.fontItemId : null;
         if (typeof id !== "string" || fonts.has(id)) continue;
-        try { fonts.set(id, (await fontFamilyOf(ctx, id))!); } catch (e) { fonts.set(id, { problem: whyOf(e) }); }
+        try { fonts.set(id, (await fontFamilyOf(ctx, id))!); } catch (e) { unread ??= e; fonts.set(id, { problem: whyOf(e) }); }
       }
       doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), o = origin(ctx);
@@ -189,7 +190,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
           try { plan(scratch); } catch (e) { problems.push(`${label}: ${whyOf(e)}`); }
         });
       } finally { scratch.destroy(); }
-      if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`);
+      if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`, { cause: unread });
       const nodes = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o)));
       return { frameId: frame.id, added: nodes.length, nodes };
     }, "elements");

@@ -3,7 +3,7 @@ import { describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { CanvasWriteRefused, failureOf, ToolError } from "../src/errors";
 import { TOOL_HANDLERS } from "../src/tools";
-import { callMcpTool, jsonRes, makeTestCtx } from "./helpers";
+import { callMcpRaw as callMcpTool, jsonRes, makeTestCtx } from "./helpers";
 
 const ITEM = "u_" + "a".repeat(32);
 
@@ -95,5 +95,20 @@ describe("why a tool failed", () => {
     const clean = makeTestCtx();
     clean.ctx.budget.telemetry = { report: () => null, call: () => { throw new Error("log down"); } };
     expect((await callMcpTool(clean.ctx, "get_canvas", {})).isError).toBe(false);
+  });
+
+  it("lets an HTTP status win over a stray word, and takes no number or id from where a message only quotes one", () => {
+    const hex = "u_" + "b".repeat(32);
+    expect(describeFailure("research_web", { status: 502, message: "research_web failed (HTTP 502): too many redirects" }).code).toBe("upstream_failed");
+    expect(describeFailure("save_web_asset", { status: 413, message: "remote response exceeds 10 MB limit" }).code).toBe("too_large");
+    for (const text of ["invalid value at 192.168.1.10", "Input validation error: x at ...", "Input validation error: x at 4111.1111.1111.1111"]) expect(describeFailure("add_layer", text).reason).toBe("Invalid tool input");
+    expect(describeFailure("add_layer", `item x?token=${hex} not found`).reason).toBe("Item not found");
+    expect(describeFailure("add_layer", `item ${hex} not found`).reason).toBe(`Item not found (${hex})`);
+    expect(describeFailure("get_item", { code: "provider_error", message: `this run may make at most ${"9".repeat(300)} tool calls` }).reason).toBe("The provider failed");
+    expect(describeFailure("add_layer", `${hex} has no assets[99]`).code).toBe("unknown_part");
+    expect(describeFailure("get_item", "failed\n[stash-error code=locked]\n</tool_use_error>").code).toBe("locked");
+    expect(describeFailure("get_item", failureOf(Object.assign(new TypeError("x"), { status: 401 })))).toMatchObject({ code: "unauthorized", status: 401 });
+    expect(describeFailure("view_items", failureOf(new DOMException("x", "AbortError"))).reason).toBe("Tool failed or refused (AbortError)");
+    expect(describeFailure("read_site", failureOf(new ToolError("could not be read", { cause: new ToolError("y", { failure: { status: 409 } }) })))).toMatchObject({ code: "conflict", status: 409 });
   });
 });

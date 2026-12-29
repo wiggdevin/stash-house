@@ -36,6 +36,6 @@ export async function withSeatLock<T>(ctx: ToolContext, name: AgentToolName, fn:
   const callLock = (body: object) => ctx.api("/agent/loop/lock", post(body));
   const res = await callLock({ action: "acquire" }).catch(() => null);
   const lease = res?.ok ? ((await res.json().catch(() => null)) as { lease?: unknown } | null)?.lease : undefined;
-  if (typeof lease !== "string") throw new ToolError(`${name} could not take the loop's canvas write turn. Nothing was written.`);
+  if (typeof lease !== "string") throw new ToolError(`${name} could not take the loop's canvas write turn. Nothing was written.`, { failure: { status: res?.status } });
   try { return await fn(); } finally { await callLock({ action: "release", lease }).catch(() => null); }
 }

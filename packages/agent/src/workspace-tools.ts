@@ -333,7 +333,7 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
   // without a known outcome, a failure that still says undone: true undid the data but not (confirmed) the canvas
   const partly = known ? known.lead === "only partly undid" : outcome !== "already-undone" && body?.undone === true;
   if (outcome === "already-undone" || (!known && !partly && !retryable)) {
-    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`);
+    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`, { failure: { status: res.status } });
   }
   const hint = known?.hint ?? (partly
     ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
@@ -349,7 +349,7 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
     dataUndone: partly,
     ...(ids.length ? { unconfirmedNodeIds: ids.slice(0, 50), ...(ids.length > 50 ? { moreUnconfirmed: ids.length - 50 } : {}) } : {}),
   };
-  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`);
+  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`, { failure: { status: res.status } });
 }
 
 const CHROME_REFRESH_WAIT_MS = 1500;

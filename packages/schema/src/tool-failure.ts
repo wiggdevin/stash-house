@@ -36,6 +36,12 @@ export const TOOL_FAILURE_REASONS = {
   client_error: "The browser failed to apply it", expired: "The command expired", displaced: "Another tab took over",
   workspace_mismatch: "The browser is in another workspace", redirected: "The page redirected elsewhere",
   rejected: "The command was rejected", cancelled: "Cancelled", stale: "The browser state was stale", failed: "Tool failed or refused",
+  interrupted: "The run ended while the tool was running",
+  // live views
+  no_selection: "Nothing is selected", not_one_frame: "Select one frame", not_one_clip: "Select one clip", not_animated: "The selection is not animated",
+  tab_not_live: "No open tab is live", not_cleared: "The selection is not cleared for viewing", no_local_source: "There is no local source to read", busy: "Busy",
+  sampler_unavailable: "The video sampler is unavailable", window_empty: "The time window is empty", render_failed: "Rendering failed",
+  stale_revision: "The revision changed", stale_selection: "The selection changed",
   // site writes
   not_text: "The target is not text", bad_value: "The value is not allowed", bad_page: "No such page", ambiguous: "The target is ambiguous",
   wrapper: "The target is a wrapper", collision: "It collides with something there", structure: "The structure does not allow it",
@@ -53,29 +59,33 @@ export type ToolFailureRecord = { code: ToolFailureCode; status: number | null; 
 const knownCode = (v: unknown): ToolFailureCode | undefined => (typeof v === "string" && Object.hasOwn(TOOL_FAILURE_REASONS, v) ? (v as ToolFailureCode) : undefined);
 const knownStatus = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 400 && v <= 599 ? v : null);
 // a closed list too: a class name read back from text could otherwise be anything the text says
-const CLASSES = new Set(["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError", "AggregateError", "ZodError", "AbortError", "TimeoutError", "ConnectError", "AgentHttpError"]);
+const CLASSES = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError", "AggregateError", "ZodError", "AbortError", "TimeoutError", "ConnectError", "AgentHttpError"]);
 const knownClass = (v: unknown): string | undefined => (typeof v === "string" && CLASSES.has(v) ? v : undefined);
 const BY_STATUS: Record<number, ToolFailureCode> = {
-  400: "invalid_input", 401: "unauthorized", 403: "refused", 404: "not_found", 408: "timeout", 409: "conflict", 413: "too_large",
+  410: "expired", 400: "invalid_input", 401: "unauthorized", 403: "refused", 404: "not_found", 408: "timeout", 409: "conflict", 413: "too_large",
   422: "invalid_input", 429: "rate_limited", 500: "internal", 501: "not_implemented", 502: "upstream_failed", 503: "unavailable", 504: "timeout",
 };
 /** Our own messages, for errors that carry no code (and the text a CLI hands back). The first match wins. */
 const BY_TEXT: readonly [RegExp, ToolFailureCode][] = [
-  [/this run did not start that job/i, "job_not_owned"], [/cannot start a generation/i, "approval_required"],
+  [/this run did not start that job/i, "job_not_owned"], [/cannot start a generation|paid run needs the user's approval/i, "approval_required"],
   [/Input validation error|^(?:nothing was (?:added|removed): \d+ of \d+ elements are invalid)/i, "invalid_input"],
-  [/short tool names only/i, "corrective_attempt"], [/bare tool name/i, "bare_tool_name"],
+  [/short tool names only/i, "corrective_attempt"], [/bare tool name/i, "bare_tool_name"], [/^interrupted$/, "interrupted"],
   [/not in the items this run may use|may use only items/i, "source_not_allowed"], [/mock placeholder/i, "placeholder_item"],
-  [/this run (?:has used its \w+ limit|has \d+ of its \d+ nodes left|may [\w ]+ at most \d+)|^Tool limit reached/i, "run_limit"],
-  [/canvas is too large/i, "canvas_full"], [/web API is not reachable/i, "web_api_unreachable"], [/came back malformed/i, "malformed_response"],
+  [/this run (?:has used its \w+ limit|has \d+ of its \d+ nodes left|may [\w ]+ at most \d+)|^Tool limit reached|\bcap reached\b/i, "run_limit"],
+  [/is not available (?:in this run|to seat)/i, "refused"],
+  [/canvas is too large/i, "canvas_full"], [/web API is not reachable/i, "web_api_unreachable"], [/came back malformed|answer the site tools cannot read/i, "malformed_response"],
   [/still being generated/i, "still_generating"], [/is locked\b|in locked frame/i, "locked"], [/was not made by this agent/i, "not_editable"],
-  [/\bis a [\w-]+ node, not |is not a (?:frame|text) layer|draws a video|change a site with change_site|storyboard shot/i, "wrong_node_type"],
-  [/has no image or video to draw/i, "no_media"], [/is remote media/i, "remote_media"], [/is not assets\[n\] or cover|has no (?:assets\[\d+\]|cover)\b/i, "unknown_part"],
+  [/\bis a [\w-]+ node, not |is not a (?:frame|text) layer|is not a frame$|not a site frame|draws a video|change a site with change_site|storyboard shot/i, "wrong_node_type"],
+  [/has no image or video to draw/i, "no_media"], [/is remote media/i, "remote_media"], [/is not assets\[n\] or cover|has no (?:assets\[\d+\]|cover)(?!\w)/i, "unknown_part"],
   [/changed (?:on the canvas |since |while )|not on the canvas: it was removed/i, "stale_read"],
-  [/\bframe \S+ (?:not found|is not on it)/i, "frame_not_found"], [/\bnode \S+ not found|layer item \S+ was not found/i, "node_not_found"],
-  [/\bitem \S+ not found/i, "item_not_found"], [/palette/i, "palette_refused"], [/not found/i, "not_found"],
-  [/limit|at most|too many/i, "run_limit"], [/invalid|argument/i, "invalid_input"],
+  [/\bframe \S+ (?:not found|is not on (?:it|this canvas)|is gone from the canvas)/i, "frame_not_found"], [/\bnode \S+ not found|layer item \S+ was not found/i, "node_not_found"],
+  [/\bitem \S+ not found/i, "item_not_found"],
 ];
-const MARKER = /\n\[stash-error((?: (?:code=[a-z0-9_]{1,40}|status=\d{3}|class=[A-Za-z]{1,45}))+)\]\s*$/;
+/** Looser guesses, used only when there is no HTTP status to go by. */
+const BY_WORD: readonly [RegExp, ToolFailureCode][] = [
+  [/palette/i, "palette_refused"], [/not found/i, "not_found"], [/limit|at most|too many/i, "run_limit"], [/invalid|argument/i, "invalid_input"],
+];
+const MARKER = /\n\[stash-error((?: (?:code=[a-z0-9_]{1,40}|status=\d{3}|class=[A-Za-z]{1,45}))+)\](?=(?:\s*<\/[A-Za-z_]{1,40}>)*\s*$)/;
 /**
  * The line the chat MCP server adds to a failed result, so the code and status reach the run log through the CLI, which
  * hands back text only. Empty when the failure carries none. Only closed-list values are written or read.
@@ -94,8 +104,9 @@ function parseText(text: string): ToolFailure {
   return { message: marker ? text.slice(0, marker.index) : text, code: fields.code, status: fields.status ? Number(fields.status) : undefined, errorClass: fields.class };
 }
 
-// prefixed stash ids only (a bare UUID may be someone's token), and only for the failures that are about one of them
-const ID = /(?<![A-Za-z0-9_-])(?:rc|rr|mh|[rcmgus])_[a-f0-9]{32}(?![A-Za-z0-9_-])/g;
+// prefixed stash ids only (a bare UUID may be someone's token), standing alone as our messages write them (not inside a
+// query or a path), and only for the failures that are about one of them
+const ID = /(?<=^|[\s:,(])(?:rc|rr|mh|[rcmgus])_[a-f0-9]{32}(?=$|[\s,;.):])/g;
 const NAMES_IDS: ReadonlySet<ToolFailureCode> = new Set(["item_not_found", "frame_not_found", "node_not_found", "source_not_allowed", "source_not_found", "source_not_image", "placeholder_item", "unknown_part", "no_media", "remote_media", "locked", "not_editable", "wrong_node_type", "still_generating"]);
 const COMMANDS = new Set<string>(ClientCommandSchema.options.map((o) => o.shape.type.value));
 const inputNames = new Map<string, Set<string>>();
@@ -118,12 +129,13 @@ function namesOf(tool: string): Set<string> {
 /** The inputs a validation error names (" at frameId"), kept only when the tool's schema has every part of the path. */
 function badInputs(tool: string, message: string): string[] {
   const names = namesOf(tool), paths = [...message.matchAll(/ at ([A-Za-z0-9_.[\]]{1,80})(?=$|[\s;,])/gm)].map((m) => m[1]!);
-  return [...new Set(paths.filter((p) => p.split(/[.[\]]+/).filter(Boolean).every((part) => /^\d{1,4}$/.test(part) || names.has(part))))].slice(0, 5);
+  const known = (path: string) => { const parts = path.split(/[.[\]]+/).filter(Boolean); return names.has(parts[0] ?? "") && parts.every((part) => /^\d{1,3}$/.test(part) || names.has(part)); };
+  return [...new Set(paths.filter(known))].slice(0, 5);
 }
 function reasonFor(tool: string, code: ToolFailureCode, message: string, cls: string | undefined): string {
   // the run's own caps name the number, which is the useful part
-  const cap = /^this run may (?:view images|call view_items|make|start|remove) at most \d+ (?:times|tool calls|generations|nodes)\b/i.exec(message);
-  if (cap) return cap[0];
+  const cap = /^this run may (?:view images|call view_items|make|start|remove) at most \d{1,4} (?:times|tool calls|generations|nodes)\b/i.exec(message);
+  if (cap && code === "run_limit") return cap[0];
   let reason: string = TOOL_FAILURE_REASONS[code];
   const command = tool === "ui_command" ? /^ui_command (\w+) was not applied/.exec(message)?.[1] : undefined;
   if (command && COMMANDS.has(command)) reason = `ui_command ${command} was not applied: ${reason}`;
@@ -143,7 +155,8 @@ export function describeFailure(tool: string, failure: string | ToolFailure): To
     const f = typeof failure === "string" ? parseText(failure) : failure;
     const message = typeof f.message === "string" ? f.message.slice(0, 4000) : "", status = knownStatus(f.status);
     const carried = knownCode(f.code);
-    let code = carried ?? BY_TEXT.find(([re]) => re.test(message))?.[1] ?? (status ? BY_STATUS[status] : undefined) ?? "unknown";
+    const match = (table: typeof BY_TEXT) => table.find(([re]) => re.test(message))?.[1];
+    let code = carried ?? match(BY_TEXT) ?? (status ? BY_STATUS[status] : match(BY_WORD)) ?? "unknown";
     // the web API answers an item outside the run's allowlist as 403 source_not_found
     if (code === "source_not_found" && status === 403) code = /mock placeholder/i.test(message) ? "placeholder_item" : "source_not_allowed";
     return { code, status, reason: reasonFor(tool, code, message, knownClass(f.errorClass)) };

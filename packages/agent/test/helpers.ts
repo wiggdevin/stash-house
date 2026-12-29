@@ -1,3 +1,4 @@
+import { stripFailureMarker } from "@stash/schema";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createCanvasDoc, createFrame, LOCAL, setFrameMake } from "@stash/doc";
@@ -116,7 +117,13 @@ export async function withMcpClient<T>(ctx: ToolContext, fn: (client: Client) =>
   try { return await fn(client); } finally { await Promise.all([client.close(), server.close()]); }
 }
 
+/** What the model reads: the runner strips the log's failure marker before the reply leaves the server. */
 export async function callMcpTool(ctx: ToolContext, name: string, args: Record<string, unknown>) {
+  const res = await callMcpRaw(ctx, name, args);
+  return { ...res, text: stripFailureMarker(res.text) };
+}
+
+export async function callMcpRaw(ctx: ToolContext, name: string, args: Record<string, unknown>) {
   return withMcpClient(ctx, async (client) => {
     const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
     return { isError: res.isError === true, text: res.content.map((c) => c.text ?? "").join("\n") };

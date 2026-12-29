@@ -15,17 +15,17 @@ export class CanvasWriteRefused extends ToolError {
 }
 /**
  * What a thrown value says about a failed call: the code and status it carries (its own, or its cause's), our message
- * for classifying it, and for an error that is not ours only its class name. Never throws.
+ * for classifying it, and for an error that is not ours its class name. Never throws.
  */
 export function failureOf(error: unknown): ToolFailure {
   try {
-    if (!(error instanceof ToolError)) return { errorClass: (error as Error | null)?.constructor?.name };
-    let at: unknown = error, tag: ToolFailure = {};
+    let at: unknown = error, tag: ToolFailure = {}, errorClass: unknown;
     for (let depth = 0; depth < 4 && at instanceof Error; depth++, at = at.cause) {
       const own = at as Error & { failure?: FailureTag; code?: unknown; status?: unknown };
+      if (!(at instanceof ToolError)) errorClass ??= at.constructor?.name === "DOMException" ? at.name : at.constructor?.name;
       const code = own.failure?.code ?? own.code, status = own.failure?.status ?? own.status;
       if (code !== undefined || status !== undefined) { tag = { code, status }; break; }
     }
-    return { ...tag, message: error.message };
+    return { ...tag, errorClass, ...(error instanceof ToolError ? { message: error.message } : {}) };
   } catch { return {}; }
 }

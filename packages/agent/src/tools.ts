@@ -82,7 +82,7 @@ const RECORD_ERROR_MAX = 300;
  * recorded removal only when the canvas holds them: a removal that was recorded but never applied is never undone.
  */
 type RemovalClocks = Record<string, number>;
-type RecordAnswer = { refusal: string } | { refusal: null; changeId: number | null };
+type RecordAnswer = { refusal: string; status?: number } | { refusal: null; changeId: number | null };
 /** Records a canvas removal on this run's undo list (POST /agent/undo) before the canvas changes. */
 async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, clocks: RemovalClocks): Promise<RecordAnswer> {
   if (ctx.config.scope.type !== "canvas") return { refusal: "not a canvas conversation" };
@@ -98,7 +98,7 @@ async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, cloc
   const body: any = await res.json().catch(() => null);
   if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 1 ? body.changeId : null };
   const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
-  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
+  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}`, status: res.status };
 }
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
@@ -426,7 +426,7 @@ async function readRestoreItems(ctx: ToolContext, rg: RestoreGate, ids: readonly
       if (res.status === 404) { rg.items.set(id, null); return; }
       const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
       if (!res.ok || !body?.item || typeof body.item.kind !== "string") {
-        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`);
+        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`, { failure: { status: res.status } });
       }
       rg.items.set(id, body.item);
     }));
@@ -544,7 +544,7 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   if (undo) { refund(); throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`); }
   if (clock < 1) { refund(); throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)"); }
   const answer = await recordRemoval(ctx, dry.inverse, { [String(writer)]: clock });
-  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`); }
+  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`, { failure: { status: answer.status } }); }
   // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn under
   // the same writer, so a peer edit to these nodes while the record was in flight leaves them in place rather than
   // remove something else, and the clocks the record carries are the ones this write reaches.
