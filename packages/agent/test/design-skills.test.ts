@@ -132,6 +132,21 @@ describe("choosing design skills", () => {
     ["Make it feel like home", []],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
+  it.each<[string, DesignSkill[]]>([
+    ["Build a website and app", ["app", "website"]],
+    ["Build an app and website", ["app", "website"]],
+    ["Build a website and an app", ["app", "website"]],
+    ["Design a site and mobile app for a bakery", ["app", "website"]],
+    ["Make an app and landing page for a bakery", ["app", "website"]],
+    ["Make a website and matching iPhone app", ["app", "website"]],
+    // One page that is about an app, or shows a piece of one
+    ["Build a landing page for my app and website", ["website"]],
+    ["Build a landing page and app store badge", ["website"]],
+    ["Build a landing page and app icon", ["website"]],
+    ["Build a landing page and show our app in the hero", ["website"]],
+    ["Build a website and app landing page", ["website"]],
+  ])("counts the things asked for: %s", (message, want) => expect([...routeSkills({ message })].sort()).toEqual(want));
+
   it("does not take loose words late in pasted copy for a request", () => {
     const copy = "Make a poster for our spring concert, with this text on it. " + "Doors open at seven and the music starts at eight in the old hall by the river. ".repeat(6);
     for (const end of ["Everything you need is on our site.", "Everything you need is on our website.", "They make websites and apps for schools."])

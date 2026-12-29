@@ -94,6 +94,14 @@ type Scores = Partial<Record<DesignSkill, number>>;
 const entries = (s: Scores) => Object.entries(s) as [DesignSkill, number][];
 const top = (s: Scores) => Math.max(0, ...Object.values(s));
 
+/** Two things asked for with no article before the second: "a website and app". Not a piece of one ("and app icon"), and not what one page is for ("a page for my app and website"). */
+const BARE_BOTH = (() => {
+  const also = String.raw`,? (?:and|plus) (?:(?:matching|companion|mobile|phone|native|iphone|ios|android|landing|marketing|home|web|simple) ){0,2}`;
+  const notFor = String.raw`(?<!\b(?:for|about|of) (?:(?:an?|the|this|my|our|your|their|his|her|its) )?(?:[\w'-]+ )?)`;
+  const whole = String.raw`\b(?!['-]|,? (?:stores?|icons?|screenshots?|logos?|badges?|buttons?|landing|marketing|launch|promo|download|web ?sites?|sites?|pages?)\b)`;
+  return new RegExp(String.raw`${notFor}\b(?:(?:apps?|screens?)${also}(?:[\w-]*pages?|web ?sites?|sites?)|(?:pages?|sites?|websites?)${also}apps?)${whole}`);
+})();
+
 function scoreWords(text: string, opening = OPENING): Scores {
   const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), rest = said.slice(opening), out: Scores = {};
   for (const name of DESIGN_SKILL_NAMES) {
@@ -101,7 +109,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
   }
-  const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said);
+  const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said) || BARE_BOTH.test(said);
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   return out;
