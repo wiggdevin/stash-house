@@ -2,7 +2,7 @@ import { addText, createCanvasDoc, createFrame, setText } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { jsonRes, makeTestCtx } from "./helpers";
+import { jsonRes, MAKE_D, makeTestCtx, parseUntrusted, siteMake, siteState, siteVersion } from "./helpers";
 
 // An agent's canvas edit goes on its run's receipt, and the run can take it back before that receipt exists.
 
@@ -117,5 +117,28 @@ describe("recording agent canvas edits for undo", () => {
     during = () => Promise.resolve(H.set_text(ctx, { nodeId: id, text: "Two" }));
     await H.undo_run(ctx, {});
     expect(sent.filter((c) => c.body?.cancel).map((c) => c.body.cancel.changeId)).toEqual([1]);
+  });
+
+  it("a frame the run made goes off its receipt once a site is built in it", async () => {
+    const doc = createCanvasDoc(), sent: any[] = [];
+    let changes = 0, settle = retired;
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: {
+        "POST /agent/undo": (c) => { sent.push(c.body); return c.body.record ? [200, { ok: true, recorded: true, changeId: ++changes }] : [settle().status, {}]; },
+        "POST /makes": (c) => [201, { make: siteMake(c.body.frameId) }],
+        [`POST /makes/${MAKE_D}/site/build`]: () => [200, { state: siteState({ rev: 1 }), version: siteVersion(1) }],
+      },
+    });
+    const pages = [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }];
+    const other = (await H.create_frame(ctx, { makeType: "ad", presetId: "ad-square" } as never) as { frameId: string }).frameId;
+    const { frameId } = await H.create_frame(ctx, { makeType: "site", presetId: "site-desktop" } as never) as { frameId: string };
+    expect(sent.map((b) => b.record.inverse.added.map((n: { id: string }) => n.id))).toEqual([[other], [frameId]]);
+    await H.build_site(ctx, { frameId, title: "Drop", pages } as never);
+    expect(sent.slice(2)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 2 } }]);
+    // this reply can still take back its other frame, and says it kept the site
+    const out = parseUntrusted(await H.undo_run(ctx, {}));
+    expect(out).toMatchObject({ undone: true, partial: true, removed: [other], skipped: [expect.objectContaining({ id: frameId, why: "changed" })] });
+    expect(sent.slice(3)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 1 } }]);
   });
 });

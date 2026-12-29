@@ -2,6 +2,7 @@ import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFra
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError } from "../errors";
+import { forgetAddedFrame } from "../edit-record";
 import { bandOf } from "../placement";
 import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
@@ -308,6 +309,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
+    await forgetAddedFrame(ctx, frame.id);
     // The site is built and linked by now, so trouble with the look or the other screens is a warning, not a failure.
     let screens: ShownApp = {}, screenWarnings: string[] = [];
     try { await take(); const placed = showApp(ctx, doc, frame.id, makeId, !!input.app, pagesOf(out.state)); if (placed.screenFrameIds) await ctx.flush?.(doc); screens = placed; }

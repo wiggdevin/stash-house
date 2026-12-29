@@ -99,3 +99,15 @@ export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: stri
   const clear = await clearRecords(ctx, held.map((e) => e.changeId));
   return { ...result, partial: skipped.length > 0 || !clear, ...(clear ? {} : { note: UNCLEARED }) };
 }
+
+/**
+ * Takes the record of a frame this run made off its receipt once a site is linked to it: undo never removes a frame
+ * that holds a site, so that record could only ever be refused. Kept when the server does not clear it.
+ */
+export async function forgetAddedFrame(ctx: ToolContext, frameId: string): Promise<void> {
+  await sending.get(ctx.budget);
+  for (const e of runEdits.get(ctx.budget) ?? []) {
+    const { edited, added } = e.inverse;
+    if (!edited.length && added.length === 1 && added[0]!.id === frameId && await cancelRemoval(ctx, e.changeId)) e.changeId = null;
+  }
+}
