@@ -5,7 +5,7 @@ import { findSummary } from "@/library/server/catalog";
 /** How many of the user's newest sites are read, and how many of them must share a colour or typeface before it is a habit. */
 const SITES_MAX = 6, HABIT_MIN = 3, COLORS_MAX = 6, SHARED_COLORS_MAX = 3, NAME_MAX = 40;
 /** Goes with the rules, not with the data, and only when there is a habit to break. */
-export const RECENT_LOOKS_RULE = "`recentLooks` in the untrusted context lists the last sites made here, newest first, and under `shared` what they keep having in common. When you build a new site, start from its own subject and take its main colour, its accent and its big typeface from outside `shared`. Two exceptions: a site for the same brand as one of them, and a colour or typeface the user or the brand asks for. It never changes a site that is already built.";
+export const RECENT_LOOKS_RULE = "`recentLooks` in the untrusted context lists the last sites made here, newest first, and under `shared` what they keep having in common. When you build a new site, start from its own subject and take its main colour, its accent and its big typeface from outside `shared`. Two exceptions: a site for the same brand as one of them, and a colour or typeface the user, the brand or a reference the user picked asks for. It never changes a site that is already built.";
 
 export interface RecentLooks { sites: { name: string; colors: string[]; fonts: string[] }[]; shared: string[] }
 
@@ -24,12 +24,11 @@ export function colorFamily(hex: string): string | null {
 /** Colours and typefaces of the sites this user made last, so that the next one is not the same page again. */
 export function recentLooks(scope: StoreScope): RecentLooks | null {
   const store = getStore(scope);
-  const rows = store.prepare(`SELECT title, json_extract(json,'$.spec.palette') AS palette, json_extract(json,'$.spec.fontItemIds') AS fonts FROM makes
-    WHERE workspace_id=:workspace AND created_by=:actor AND make_type='site' AND rev>0 AND json_extract(json,'$.spec.palette') IS NOT NULL ORDER BY created_at DESC LIMIT ?`).all(SITES_MAX) as { title: string; palette: string; fonts: string | null }[];
-  const sites = rows.map((r) => ({
-    name: r.title.replace(/\s+/g, " ").trim().slice(0, NAME_MAX), colors: JSON.parse(r.palette) as string[],
-    fonts: (JSON.parse(r.fonts ?? "[]") as string[]).flatMap((id) => findSummary(id, store)?.title ?? []),
-  }));
+  const rows = store.prepare(`SELECT title, json_extract(json,'$.spec.palette') AS palette, json_extract(json,'$.spec.fontItemIds') AS fonts FROM (SELECT title, json FROM makes
+    WHERE workspace_id=:workspace AND created_by=:actor AND make_type='site' AND rev>0 ORDER BY created_at DESC LIMIT ?)`).all(SITES_MAX) as { title: string; palette: string | null; fonts: string | null }[];
+  // An item that is no font family sets no type: the build leaves it out.
+  const font = (id: string) => { const item = findSummary(id, store); return item?.kind === "font-family" ? item.title : []; };
+  const sites = rows.flatMap((r) => (r.palette ? { name: r.title.replace(/\s+/g, " ").trim().slice(0, NAME_MAX), colors: JSON.parse(r.palette) as string[], fonts: (JSON.parse(r.fonts ?? "[]") as string[]).flatMap(font) } : []));
   if (sites.length < HABIT_MIN) return null;
   const habits = (values: (s: (typeof sites)[number]) => string[], max: number) => {
     const count = new Map<string, number>();
