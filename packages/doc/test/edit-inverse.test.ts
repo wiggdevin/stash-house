@@ -113,6 +113,19 @@ describe("undoing a whole run", () => {
     expect(get(t.d, id)!.text).toBe("One");
   });
 
+  it("keeps a node it added once it has written over someone's words there, and gives them back", () => {
+    const t = canvas();
+    let id = "";
+    const run = [record(t.d, () => { id = addText(t.d, { frameId: t.frame, text: "One", x: 0, y: 0, width: 100, height: 20 }, A); })];
+    setText(t.d, id, "Two", U);
+    run.push(record(t.d, () => setText(t.d, id, "One", A)));
+    expect(revertRun(t.d, run)).toEqual([{ id, keys: [], why: "changed" }]);
+    expect(get(t.d, id)!.text).toBe("Two");
+    // asked again, nothing more goes
+    expect(revertRun(t.d, run)).toEqual([{ id, keys: [], why: "changed" }]);
+    expect(get(t.d, id)!.text).toBe("Two");
+  });
+
   it("takes a moved frame's locked layer back with it", () => {
     const t = canvas();
     setLocked(t.d, [t.text], true, U);
