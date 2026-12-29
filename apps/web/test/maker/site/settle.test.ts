@@ -42,7 +42,7 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     const f = setup();
     await f.write(pin(`<div class="absolute inset-0 ${slow}"></div>`));
     const { jpeg, site } = await look(f, { act: 0, progress: 0.5, width: 1440 });
-    expect([await light(jpeg) < 4, site!.progress]).toEqual([true, 0.5]);
+    expect([await light(jpeg) < 4, site!.progress, site!.note]).toEqual([true, 0.5, undefined]);
   }, 30_000);
 
   it("shows a slow entrance arrived at the last stop of a whole-page sheet", async () => {
@@ -54,13 +54,22 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     expect([await light(jpeg, 0.25, 0.25) < 4, await light(jpeg, 0.25, 0.75) < 4]).toEqual([true, true]);
   }, 30_000);
 
-  it("scrolls to where a scene is once an entrance above it has grown to its full height", async () => {
+  it("scrolls to where a scene is once an entrance above it has grown to its full height, and says the scene is out of step", async () => {
     const places: number[] = [];
     const f = setup({ atShot: async (tab) => places.push(await tab.evaluate(() => scrollY)) });
     await f.write(`<div class="h-[1000px] starting:h-0 transition-[height] duration-[2400ms]"></div>${pin("<p>Scene</p>")}`);
-    await look(f, { act: 0, progress: 0.5, width: 1440 });
+    const { site } = await look(f, { act: 0, progress: 0.5, width: 1440 });
     // 1000 px above the scene, then half of the two screens it travels
     expect(places).toEqual([1900]);
+    // The runtime still has the scene where it was before the entrance, for visitors too, so that is what gets reported.
+    expect([site!.progress, site!.note]).toEqual([1, expect.stringContaining("changed height after the page loaded")]);
+  }, 30_000);
+
+  it("counts a page's stops once a revealed element has grown to its full height", async () => {
+    const f = setup();
+    // the runtime times only opacity and transform here, and without ! its rule would win and no height would move
+    await f.write('<div data-sc-in class="h-[1700px] starting:h-0 transition-[height]! duration-[2400ms]!"></div>');
+    expect((await look(f, { width: 1440, whole: true })).site).toMatchObject({ stops: 2, travel: 800 });
   }, 30_000);
 
   it("ends an entrance that only starts when another one ends", async () => {
@@ -95,6 +104,25 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     await f.write('<p>Bottles <b data-sc-count="0 4,200">4,200</b></p>');
     await look(f);
     expect(texts).toEqual(["4,200"]);
+  }, 30_000);
+
+  /** What the counters that have started say a moment after each picture, when a late tick would have shown. */
+  const counters = () => { const seen: string[][] = []; return { seen, f: setup({ atShot: async (tab) => seen.push(await tab.evaluate(async () => {
+    await new Promise((done) => setTimeout(done, 150));
+    return Array.from(document.querySelectorAll("b")).filter((b) => { const { top } = b.getBoundingClientRect(); return top >= 0 && top < innerHeight * 0.85; }).map((b) => b.innerText); // as shown: settling replaces textContent
+  })) }) }; };
+  it("shows the end of a count that takes longer than a picture waits, written the way the runtime writes it", async () => {
+    const { f, seen } = counters();
+    await f.write('<p><b data-sc-count="0 4200" data-sc-count-ms="10000">4200</b> <b data-sc-count="0 12000" data-sc-count-ms="10000">12,000</b></p>');
+    await look(f);
+    expect(seen).toEqual([["4200", "12,000"]]);
+  }, 30_000);
+
+  it("shows every count at its end on a sheet whose waiting time runs out", async () => {
+    const { f, seen } = counters();
+    await f.write('<div class="h-[810px]"><b data-sc-count="0 4200">4200</b></div>'.repeat(5));
+    expect((await look(f, { width: 1440, whole: true })).site!.stops).toBe(5);
+    expect(seen.slice(0, 5)).toEqual(Array(5).fill(["4200"]));
   }, 30_000);
 
   it("leaves a counter part-way through a scroll position where the scroll put it", async () => {

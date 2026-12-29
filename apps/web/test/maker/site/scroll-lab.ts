@@ -109,9 +109,10 @@ export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = 
       await browser.close();
     }
   };
-  const render: typeof import("@stash/maker/export").renderPage = async (req) => {
+  const render: typeof import("@stash/maker/export").renderPage = async (req, deps) => {
     const { renderPage } = await import("@stash/maker/export");
     return renderPage(req, {
+      ...deps,
       launch: async () => {
         const browser = await launchSiteBrowser();
         return {
@@ -153,10 +154,10 @@ export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = 
           origin,
           {
             read: async () => ({ frame: getFrame(canvas, frameId)!, children: [] }),
-            render: async (req) => {
+            render: async (req, deps) => {
               expect(req.javaScript).toBe(true);
               expect(req.url).toBe(origin + "/makes/site/" + makeId + "/" + rev() + "/index.html");
-              return render(req);
+              return render(req, deps); // with the limits a real view has
             },
           },
           undefined,

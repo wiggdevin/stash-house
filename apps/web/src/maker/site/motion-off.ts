@@ -1,7 +1,10 @@
 import type { PageLike } from "@stash/maker/export";
+import { settlePage } from "./settle";
 
 /** Most lines one view carries, so a broken page does not fill the reply. */
 const MOTION_OFF_MAX = 8;
+/** Most pairs of words compared, so a page with thousands in one place does not hold the view up. */
+const PAIRS_MAX = 2_000_000;
 
 /**
  * What a visitor who turned motion off cannot read on this page: words that lie on other words, and words whose box
@@ -11,10 +14,12 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
   if (!page.evaluate || !page.emulateMedia) return [];
   await page.emulateMedia({ reducedMotion: "reduce" });
   try {
-    const found = (await page.evaluate(async () => {
-      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
-      const label = (el: Element) => { const t = (el.textContent ?? "").replace(/\s+/g, " ").trim(); return t.length > 40 ? `${t.slice(0, 40)}…` : t; };
-      const words: { el: Element; rects: DOMRect[] }[] = [], over: [string, string][] = [], cut: string[] = [];
+    // Turning motion off can start a transition of its own. What counts is where it leads.
+    await settlePage(page, 0);
+    const { lines, more } = (await page.evaluate(({ most, pairsMax }: { most: number; pairsMax: number }) => {
+      const short = (t: string) => (t.length > 40 ? `${t.slice(0, 40)}…` : t);
+      type Word = { n: number; text: string; left: number; top: number; right: number; bottom: number };
+      const words = new Map<string, Word>(), over = new Set<string>(), cut = new Set<string>();
       const pen = document.createElement("canvas").getContext("2d");
       // A line's box is taller than its letters, so the lines of a tight heading have boxes that overlap while no letter touches.
       const ink = (r: DOMRect, text: string, style: CSSStyleDeclaration) => {
@@ -25,32 +30,48 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
         return bottom > top ? new DOMRect(r.left, top, r.width, bottom - top) : r;
       };
       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-        const el = n.parentElement;
-        if (!n.nodeValue?.trim() || !el || el.closest("script,style,[popover],.ios-icon") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      for (let node = walk.nextNode(), n = 0; node; node = walk.nextNode(), n++) {
+        const el = node.parentElement, text = (node.nodeValue ?? "").replace(/\s+/g, " ").trim();
+        if (!text || !el || el.closest("script,style,[popover],.ios-icon") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
         const range = document.createRange();
-        range.selectNodeContents(n);
-        const style = getComputedStyle(el);
-        let rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2).map((r) => ink(r, n.nodeValue!.trim(), style));
+        range.selectNodeContents(node);
+        const style = getComputedStyle(el), view = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+        let rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2).map((r) => ink(r, text, style));
         for (let p: Element | null = el; p && p !== document.body && rects.length; p = p.parentElement) {
-          const flow = getComputedStyle(p).overflowX + getComputedStyle(p).overflowY, b = p.getBoundingClientRect();
-          if (flow === "visiblevisible" || /auto|scroll/.test(flow)) continue;
+          const { overflowX, overflowY } = getComputedStyle(p), b = p.getBoundingClientRect();
+          if (overflowX === "visible" && overflowY === "visible") continue;
           if (b.width < 3 && b.height < 3) rects = []; // words kept for screen readers only
           else {
-            rects = rects.filter((r) => Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > r.height * 0.4 && Math.min(r.right, b.right) - Math.max(r.left, b.left) > r.width * 0.2);
-            if (!rects.length) cut.push(label(el));
+            if (overflowX !== "visible") { view.left = Math.max(view.left, b.left); view.right = Math.min(view.right, b.right); }
+            if (overflowY !== "visible") { view.top = Math.max(view.top, b.top); view.bottom = Math.min(view.bottom, b.bottom); }
+            rects = rects.filter((r) => Math.min(r.bottom, view.bottom) - Math.max(r.top, view.top) > r.height * 0.4 && Math.min(r.right, view.right) - Math.max(r.left, view.left) > r.width * 0.2);
+            // out of view in a box that scrolls is not lost: a visitor scrolls to it
+            if (!rects.length && !/auto|scroll/.test(overflowX + overflowY)) cut.add(`With motion off, "${short(text)}" is cut away and cannot be seen.`);
           }
         }
-        if (rects.length) words.push({ el, rects });
+        for (const r of rects) {
+          const word = { n, text, left: Math.max(r.left, view.left), top: Math.max(r.top, view.top), right: Math.min(r.right, view.right), bottom: Math.min(r.bottom, view.bottom) };
+          const key = [text, word.left, word.top, word.right, word.bottom].join("|");
+          if (!words.has(key)) words.set(key, word);
+        }
       }
-      words.forEach((a, i) => words.slice(i + 1).forEach((b) => {
-        if (a.el.contains(b.el) || b.el.contains(a.el)) return;
-        const hit = a.rects.some((r) => b.rects.some((s) => Math.min(r.right, s.right) - Math.max(r.left, s.left) > 4 && Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top) > Math.min(r.height, s.height) * 0.3));
-        if (hit) over.push([label(a.el), label(b.el)]);
-      }));
-      return { over, cut };
-    }, undefined)) as { over: [string, string][]; cut: string[] };
-    const lines = [...new Set([...found.over.map(([a, b]) => `With motion off, "${a}" lies on "${b}".`), ...found.cut.map((t) => `With motion off, "${t}" is cut away and cannot be seen.`)])];
-    return lines.length > MOTION_OFF_MAX ? [...lines.slice(0, MOTION_OFF_MAX), `And ${lines.length - MOTION_OFF_MAX} more like these.`] : lines;
+      // From the top down, each word against those that begin before it ends, until there is more to say than fits.
+      const down = [...words.values()].sort((a, b) => a.top - b.top);
+      let pairs = 0;
+      for (let i = 0; i < down.length && over.size <= most && pairs < pairsMax; i++) {
+        const a = down[i]!;
+        for (let k = i + 1; k < down.length && down[k]!.top < a.bottom && over.size <= most && pairs < pairsMax; k++, pairs++) {
+          const b = down[k]!, low = Math.min(a.bottom - a.top, b.bottom - b.top);
+          if (a.n === b.n || Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 4 || Math.min(a.bottom, b.bottom) - b.top <= low * 0.3) continue;
+          // the same words almost in the same place are a glow or a shadow
+          if (a.text === b.text && (["left", "top", "right", "bottom"] as const).every((side) => Math.abs(a[side] - b[side]) < low * 0.2)) continue;
+          const [first, second] = a.n < b.n ? [a, b] : [b, a];
+          over.add(`With motion off, "${short(first.text)}" lies on "${short(second.text)}".`);
+        }
+      }
+      const all = [...over, ...cut];
+      return { lines: all.slice(0, most), more: all.length > most || pairs >= pairsMax };
+    }, { most: MOTION_OFF_MAX, pairsMax: PAIRS_MAX })) as { lines: string[]; more: boolean };
+    return more && lines.length ? [...lines, "And more like these."] : lines;
   } finally { await page.emulateMedia({ reducedMotion: null }); }
 }

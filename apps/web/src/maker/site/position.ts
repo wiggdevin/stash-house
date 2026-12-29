@@ -40,11 +40,16 @@ export async function positionSite(page: PageLike, view: SiteFrameView): Promise
   const facts = (await page.evaluate(({ act, progress, travel, target }: SiteFrameView & { travel: number | null; target: number }) => {
     const el = document.querySelectorAll<HTMLElement>("[data-sc-act]")[act ?? 0];
     const value = el?.style.getPropertyValue("--sc-p"), measured = value ? Number(value) : null;
+    // Where the scene is now, against where the runtime noted it when the page loaded.
+    const box = el?.getBoundingClientRect(), above = el?.dataset.scAct === "flow" ? innerHeight : 0;
+    const here = box ? (above - box.top) / (above ? box.height + innerHeight : Math.max(box.height - innerHeight, 1)) : null;
     const note = progress !== undefined && measured !== null && Math.abs(measured - progress) > 0.02
       ? travel === 1 ? "This act has no travel. Use a span of 1.5 or more."
         : target < 0 ? "Scroll clamped at the top of the page."
         : target > document.documentElement.scrollHeight - innerHeight ? "Scroll clamped at the bottom of the page."
-        : Number(el?.dataset.scDwell) > 0 ? "Dwell remaps raw progress." : "Scroll rounded to a whole pixel."
+        : Number(el?.dataset.scDwell) > 0 ? "Dwell remaps raw progress."
+        : here !== null && Math.abs(here - progress) <= 0.02 ? "Something above or in this scene changed height after the page loaded, so the scene runs out of step, for visitors too. Let it move or fade in without changing height."
+        : "Scroll rounded to a whole pixel."
       : undefined;
     const scrollWidth = document.documentElement.scrollWidth;
     return {

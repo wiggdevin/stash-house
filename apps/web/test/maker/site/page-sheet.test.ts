@@ -5,6 +5,8 @@ import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
 import { type PageLike, resolveChromium } from "@stash/maker/export";
 import { emptyBand, pageSheet, SHEET_MAX_BYTES, SHEET_SIDE, sheetGrid, sheetJpeg, sheetScale } from "@/maker/site/page-sheet";
+import { motionOffProblems } from "@/maker/site/motion-off";
+import { launchSiteBrowser } from "../../../../../packages/maker/test/site-browser";
 import { setup, T } from "./scroll-lab";
 
 const stripes = '<div class="h-[900px] bg-[repeating-linear-gradient(90deg,#000_0_40px,#fff_40px_80px)]"></div>';
@@ -99,10 +101,12 @@ it("takes stops only with the whole page, four at most", () => {
   expect([ok({ whole: true, stops: [1, 12] }), ok({ stops: [1] }), ok({ whole: true, stops: [] }), ok({ whole: true, stops: [1, 2, 3, 4, 5] }), ok({ whole: true, stops: [0] }), ok({ whole: true, stops: [13] })]).toEqual([true, false, false, false, false, false]);
 });
 
+const motionOff = async (f: ReturnType<typeof setup>) => ((await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } }))) as ImageResult & { meta: { shown: { site: { motionOff?: string[] } }[] } }).meta.shown[0]!.site.motionOff;
+
 it.skipIf(!resolveChromium())("names words that lie on each other or vanish when motion is off, and says nothing once each has its place", async () => {
   const f = setup();
   const stage = (first: string, second: string, stage = "") => `<section data-sc-act="pin" data-sc-span="3"><div data-sc-stage class="sc-stage overflow-hidden ${stage}"><p data-sc-cue="0 0.4" class="${first}">First of two</p><p data-sc-cue="0.6" class="${second}">Second of two</p></div></section>`;
-  const seen = async () => ((await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } }))) as ImageResult & { meta: { shown: { site: { motionOff?: string[] } }[] } }).meta.shown[0]!.site.motionOff;
+  const seen = () => motionOff(f);
   // md:block is written after motion-reduce:hidden in the stylesheet, so without ! the first words stay
   await f.write(stage("hidden md:block absolute left-10 top-10 text-6xl motion-reduce:hidden", "absolute left-10 top-10 text-6xl"));
   expect(await seen()).toEqual(['With motion off, "First of two" lies on "Second of two".']);
@@ -116,7 +120,7 @@ it.skipIf(!resolveChromium())("names words that lie on each other or vanish when
 it.skipIf(!resolveChromium())("lets the lines of a tight heading stand close, and still names lines whose letters collide", async () => {
   const f = setup();
   const heading = (leading: string, second: string, more = "") => `<h2 class="text-[160px] ${leading} ${more}"><span class="block">It is in the</span><span class="block">${second}</span></h2>`;
-  const seen = async () => ((await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } }))) as ImageResult & { meta: { shown: { site: { motionOff?: string[] } }[] } }).meta.shown[0]!.site.motionOff;
+  const seen = () => motionOff(f);
   await f.write(heading("leading-[0.75]", "house"));
   expect(await seen()).toBeUndefined();
   await f.write(heading("leading-[0.75]", "house", "uppercase"));
@@ -125,4 +129,57 @@ it.skipIf(!resolveChromium())("lets the lines of a tight heading stand close, an
   expect(await seen()).toBeUndefined();
   await f.write(heading("leading-[0.4]", "house"));
   expect(await seen()).toEqual(['With motion off, "It is in the" lies on "house".']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("judges the page motion off leads to, not one still on its way there", async () => {
+  const f = setup();
+  await f.write('<div class="relative h-96 text-6xl"><p class="absolute left-10 top-10">Stays here</p><p class="absolute left-10 top-10 transition-opacity duration-[2400ms] motion-reduce:opacity-0">Fades away</p></div>');
+  expect(await motionOff(f)).toBeUndefined();
+}, 60000);
+
+it.skipIf(!resolveChromium())("counts only the part of a word its box lets through", async () => {
+  const f = setup();
+  await f.write('<div class="relative h-40"><p class="absolute left-0 top-0 w-[45px] overflow-hidden whitespace-nowrap">Wide words here</p><p class="absolute left-[50px] top-0">Label</p></div>');
+  expect(await motionOff(f)).toBeUndefined();
+  // out of view in a box that scrolls: neither on the label below it nor cut away, a visitor scrolls to it
+  await f.write('<div class="relative h-60"><div class="h-20 w-60 overflow-y-auto"><p class="h-24">In view</p><p>Further down</p></div><p class="absolute left-0 top-24">Outside</p></div>');
+  expect(await motionOff(f)).toBeUndefined();
+}, 60000);
+
+it.skipIf(!resolveChromium())("finds words on the words they are nested in, and lets a heading with a coloured span be", async () => {
+  const spanLines: number[] = [];
+  const f = setup({ atShot: async (tab) => spanLines.push(await tab.locator("span").evaluate((el) => el.getClientRects().length)) });
+  await f.write('<p class="relative text-6xl">SALE<span class="absolute left-0 top-0">NOW</span></p>');
+  expect(await motionOff(f)).toEqual(['With motion off, "SALE" lies on "NOW".']);
+  // tails of one line hang between the tall letters of the next, and the span runs over the break
+  await f.write('<h2 class="w-[1100px] text-[160px] leading-[0.75]">Simply <span class="text-[#ff0000]">jumpy and happy</span> things</h2>');
+  expect([await motionOff(f), spanLines.at(-1)]).toEqual([undefined, 2]);
+}, 60000);
+
+it.skipIf(!resolveChromium())("takes the same words in the same place for an effect, and in another place for a collision", async () => {
+  const f = setup();
+  const twice = (second: string) => `<div class="relative h-96 text-6xl"><p class="absolute left-10 top-10">Glow</p><p class="absolute top-10 ${second}">Glow</p></div>`;
+  await f.write(twice("left-[42px] blur-sm"));
+  expect(await motionOff(f)).toBeUndefined();
+  await f.write(twice("left-24"));
+  expect(await motionOff(f)).toEqual(['With motion off, "Glow" lies on "Glow".']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("stays quick and brief on a thousand words in one place", async () => {
+  const browser = await launchSiteBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const check = async (words: string[]) => {
+      await page.setContent(words.map((w) => `<i style="position:absolute;inset:0">${w}</i>`).join(""));
+      let sent = 0;
+      const evaluate = async (fn: never, arg: never) => { const got = await page.evaluate(fn, arg); sent += JSON.stringify(got ?? null).length; return got; };
+      const from = performance.now(), lines = await motionOffProblems({ evaluate, emulateMedia: page.emulateMedia.bind(page) } as unknown as PageLike);
+      return { lines, brief: sent < 2000, quick: performance.now() - from < 1500 };
+    };
+    const same = Array<string>(1000).fill("Word");
+    expect(await check(same)).toEqual({ lines: [], brief: true, quick: true });
+    expect(await check([...same, "Other"])).toEqual({ lines: ['With motion off, "Word" lies on "Other".'], brief: true, quick: true });
+    const { lines, ...cost } = await check(same.map((w, i) => w + i));
+    expect([lines.length, lines[8], cost]).toEqual([9, "And more like these.", { brief: true, quick: true }]);
+  } finally { await browser.close(); }
 }, 60000);
