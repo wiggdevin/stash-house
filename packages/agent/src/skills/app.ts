@@ -3,7 +3,7 @@ const icon = (name: string, size = "text-[22px]") => `<i class="ios-icon ${size}
 export const app = `App screens (phone app design)
 Goal: screens that pass for a shipped app its people use and like. Never a poster or a wireframe.
 1. Settle, one line each: who uses it, where and how often; the one task that matters most; what can go wrong. Then the flow: the way in, the main action, what it brings, the way back.
-- Show the screens that prove that flow. Three unless the user names a number; six at most. Each has a different job and so a different layout: never the same screen again with other content. Keep one thing in place from screen to screen, so people see what changed.
+- Show the screens that prove that flow. Three unless the user names a number; six at most. Each has its own job, and its layout follows from it. The same screen appears twice only to show a change: before and after, empty and full, an error and the way out. Keep one thing in place from screen to screen, so people see what changed.
 - The character can live in how things are organised, the main gesture, what the information looks like, the words, type, pictures or feedback. The parts people know stay plain iPhone parts: status bar, titles, tab bar, buttons, camera controls and sheets. Asked to be bold? Never at the cost of reading or using it: no giant, slanted or 3D lettering on controls, and no props over them.
 - Leave out any line, box or button the task works without. Keep what people need to finish, go back or recover.
 2. Look before you draw, unless the user says not to. Find two to four real app screens or close references and take one concrete thing from each: how it orders things, a control, a rhythm, a crop.

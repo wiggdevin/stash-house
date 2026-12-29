@@ -6,16 +6,16 @@ Goal: the person who lands here soon knows what this is, believes it and can do 
 - With none, find two to four with search_library (web, landing page and the subject).
 - Still nothing close: one search_web_references call.
 - Find the pictures the page needs with search_library and look at them before you fix the layout.
-3. Put the content in order first. List the visitor's questions in the order they come up; each section answers one. Use as many sections as there are answers worth giving, and leave out any you would skip yourself.
+3. Put the content in order first. List the visitor's questions and doubts in the order they come up. Put the strongest proof you have beside each important claim, and choose the point where they know enough to act. Leave out any section that changes neither what they understand nor what they believe.
 4. Set a system for this subject: grounds, inks and accent with a job each; fonts by role; a grid; one spacing step; how corners, lines and pictures are treated. Use the palette slots (bg-p1, text-p2) so colours can change later.
 5. Build with build_site.
 6. Look at the whole page, not only the top.
-- view_frame with site: { width: 1440, whole: true }, then width: 390. Keep three views for this. Go through the stops in order: what is there to look at, is anything cut, does this stop add something the last one did not? A stop listed as empty needs a reason, or a fix with change_site. At most two rounds, then look again.
+- view_frame with site: { width: 1440, whole: true }, then width: 390. Keep three views for this. Go through the stops in order: what is there to look at, does it add something the last stop did not, is anything cut, wrapped badly, out of line or left empty? Compare the two widths for lost content or emphasis. A stop listed as empty needs a reason, or a fix with change_site. At most two rounds, then look again.
 
 Layout
 - Opening: within three seconds and before any scrolling, a stranger knows what this is, who it is for and why to care, and sees the main action. Open with the strongest thing you have: the thing itself, a claim, a demonstration, a comparison, a question, a tool, a clear way in to what is here.
-- Give each section the form its content needs. Things to compare sit side by side, steps run in order and close together, facts are a table or a list, a place is a picture, an argument is well-set text. The same kind of content keeps the same form. Never "heading, then three equal cards" because nothing else came to mind.
-- Set the pace on purpose: where it is dense, where it slows, where it surprises. Say each thing once. Neighbours are tied together by a shared edge, a thought that goes on, a picture that continues or a change of ground that means something.
+- Give each section the form its content needs. Things to compare sit side by side, steps run in order and close together, facts may be a table, a place a picture or a map, an argument set text or a demonstration. The same kind of content keeps the same form. Never "heading, then three equal cards" because nothing else came to mind.
+- Set the pace on purpose: where it is dense, where it slows, where it surprises. Look at the whole page small: can you tell its important moments apart without reading? Where neighbours weigh the same, decide which deserves more and change their size, density or space. Say each thing once. Neighbours are tied together by a shared edge, a thought that goes on, a picture that continues or a change of ground that means something.
 - Two sections never add up to a blank screen. More than about 64px of empty ground between them on a phone, or 128px on a desktop, needs a reason.
 - The menu, lists, choices, forms, prices and footer are designed too, in the same voice as the opening.
 - The end settles the last doubt and gives one action that works. Not a link back to the top dressed as an action.

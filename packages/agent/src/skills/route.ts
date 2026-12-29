@@ -19,6 +19,10 @@ const unquoted = (s: string) => s.replace(QUOTED, (q, at: number) => (/^ (?:scro
 const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
 /** A finished moving piece asked for by name. Not a page or an app that moves, and not the plan for a film (a storyboard, a video prompt). */
 const FILM = /\b(?:mp4s?|gifs?|motion (?:graphics?|pieces?|designs?|reels?)|(?:title|opening|end) (?:sequences?|cards?)|(?:logo|title) (?:reveals?|animations?|stings?)|(?:animated|moving|motion|video) (?:ads?|adverts?|posts?|posters?|logos?|titles?|banners?)|(?:\d+|five|six|ten|fifteen|twenty|thirty|sixty)[- ]?(?:s|secs?|seconds?) (?:[\w-]+ ){0,2}?(?:videos?|clips?|films?|spots?|ads?|teasers?|loops?|animations?|promos?)|(?:video|tv|promo|social|launch) (?:spots?|clips?|teasers?))\b/;
+/** A film asked for as the thing to make, with no plan for one named. */
+const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[^.!?]{0,40}\b(?:videos?|films?|trailers?|clips?|reels?)\b/;
+/** A brand guide that is one page to read online. */
+const GUIDE_PAGE = /\bbrand[- ](?:guidelines?|guides?|books?|manuals?) (?:web ?)?(?:page|site)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
@@ -32,7 +36,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [5, /\b(?:sites?|portfolio)\b/], [3, /\b(?:hero|nav ?bar|navigation|header|footer|headline|cta|call to action|sections?|pages?)\b/],
   ],
   brand: [
-    [6, /\b(?:branding|rebrand(?:ing)?|brand (?:identity|kits?|guidelines?|books?|system|voice|board|directions?)|visual identity|logos?|wordmarks?|style ?guides?)\b/],
+    [6, /\b(?:branding|rebrand(?:ing)?|brand[- ](?:identity|kits?|guidelines?|guides?|books?|manuals?|system|voice|board|directions?)|visual identity|logos?|wordmarks?|style ?guides?)\b/],
     [4, /\b(?:identity|packaging|colou?r (?:palettes?|schemes?|system)|palettes?|font pair(?:ing|s)?|type(?:face)? pair(?:ing|s)?|naming)\b/], [2, /\bbrand\b/],
   ],
   ad: [
@@ -126,6 +130,9 @@ function scoreWords(text: string, opening = OPENING): Scores {
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
   if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
+  // "Make a video" asks for the film. A plan helps, so it comes second.
+  else if (out.storyboard === 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
+  if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
   // The plan for a film is asked for, not the film.
   if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
   return out;

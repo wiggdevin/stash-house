@@ -5,6 +5,6 @@ export const picture = `Pictures and image prompts
 3. Write the prompt as one clear paragraph with what matters for that kind. A photo needs subject and action, place, light (where from, hard or soft, time of day), lens and distance, crop, material. An illustration needs its medium, line, colour and how detailed it is. Show the mood through things that can be seen. Then what stays exactly as in the source.
 4. Be exact about counts, positions and which side. Put words that must appear in the picture in quotes, and keep them few.
 5. No piles of style words ("stunning, 8k, masterpiece"), no living artist's name, no real person the user did not provide.
-6. For a set, repeat the same light, distance, material and colour words in every prompt, so the pictures belong together.
+6. For a set, decide what ties the pictures together (light, colour, material, one lens) and repeat those words exactly. Change the rest on purpose: a set needs near and far, whole and detail.
 - Prepare it with estimate_generation, and say in one line that the user presses Run. For options, change one real thing per version: angle, light or setting.
 7. When asked only for a prompt, give it in chat in full, ready to copy.`;
