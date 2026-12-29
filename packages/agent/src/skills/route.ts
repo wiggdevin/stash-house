@@ -24,17 +24,22 @@ const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[
 /** A film named only as what a still thing is for, about or taken from: "a poster for a film", "a still image from this video". */
 const FILM_NAMED = String.raw` (?:(?:an?|the|this|that|these|those|my|our|your|their|its|his|her)\b )?(?:[\w'-]+ ){0,3}?(?:videos?|films?|movies?|trailers?|clips?|reels?|gifs?|mp4s?)\b`;
 const FOR_FILM = new RegExp(String.raw`\b(?:for|about|of)${FILM_NAMED}`, "g"), FROM_FILM = new RegExp(String.raw`\b(?:for|about|of|from)${FILM_NAMED}`, "g");
-/** A film asked for itself: a word for making, then the film, with no page or part of one between them. "Make a hero with a video" asks for the hero. */
-const FILM_ASKED = new RegExp(String.raw`\b(?:make|create|build|design|produce|render|animate|edit|turn|give me|want|need)\b(?:(?!\b(?:pages?|(?:web|micro) ?sites?|sites?|hero|header|footer|sections?|one[- ]pagers?)\b)[^.!?]){0,40}?(?:${FILM.source}|\b(?:videos?|films?|trailers?|reels?)\b)(?! (?:(?:web|landing|home)[ -]?)?(?:pages?|sites?|hero|header|backgrounds?|sections?|galler(?:y|ies)|players?|apps?)\b)`);
-/** Where that film goes or what it is about: "for the top of our web page", "that sends people to our landing page". */
-const ITS_PAGE = /\b(?:for|on|onto|to|into|in|at|of|from|about) (?:(?!(?:and|plus|with)\b)[\w'-]+ ){0,5}?(?:web ?sites?|micro ?sites?|sites?|(?:web|landing|home)[ -]?pages?|pages?)(?: (?:hero|header|footer|banner|background))?\b/g;
-/** The text with the page a film is for blanked, every other character in its place, and whether a film is asked for. */
-function filmFirst(s: string): { text: string; film: boolean } {
-  const m = FILM_ASKED.exec(s);
-  if (!m) return { text: s, film: false };
-  const from = m.index + m[0].length, stop = s.slice(from).search(/[.!?]/), end = stop < 0 ? s.length : from + stop;
-  return { text: s.slice(0, from) + s.slice(from, end).replace(ITS_PAGE, (p) => " ".repeat(p.length)) + s.slice(end), film: true };
-}
+/** A web page or a part of one, by name. */
+const PAGE_PART = String.raw`(?:(?:web|landing|home)[ -]?pages?|pages?|(?:web ?|micro ?)?sites?|one[- ]pagers?|hero|header|footer|sections?|backgrounds?)`;
+/** A word for making and then a film, with nothing of a page between them: "make a hero with a video" asks for the hero, "make a hero video" for the film. "A video slider" is no film. */
+const FILM_ASKED = new RegExp(String.raw`\b(?:make|create|build|design|produce|render|generate|animate|edit|give me|want|need|turn [^.!?]{1,40}? into)\b((?:(?!\b${PAGE_PART}\b(?! (?:videos?|films?|clips?|loops?|animations?|gifs?)\b))[^.!?]){0,40}?)(?:${FILM.source}|\b(?:videos?|films?|trailers?|reels?)\b|\b(?:an?|some|two|three|four|short|quick|little|looping|silent|funny|hero) clips?\b)(?![- ](?:${PAGE_PART}|galler(?:y|ies)|players?|apps?|sliders?|carousels?|grids?|walls?|embeds?|modals?|lightbox(?:es)?|thumbnails?|cards?|blocks?|components?|librar(?:y|ies)|art|paths?|masks?)\b)`, "g");
+/** The film that follows is one there already is: "make the video autoplay", "turn this film into a page". */
+const THAT_ONE = /\b(?:the|this|that|these|those|my|our|your|their|his|her|its)\b(?:(?!\b(?:an?|another|one|some|new|as)\b).)*$/;
+/** It answers the person watching, so it is part of a page. */
+const ANSWERS = /\b(?:on|when) (?:hover|click|tap|load)\w*\b|\bauto-?plays?\b/;
+/** A film put in a page, or wanted on one, is work on the page: "a video in the hero of our website", "I need a video on our homepage", "a video behind the headline". */
+const PLACED = new RegExp(String.raw`(?:\b(?:in|into|inside|within)|\b(?:want|need|give me)\b[^.!?]{0,60}? on) (?:(?:the |a )?(?:top|bottom|start|end|front|back|hero|header|footer|background) of )?(?:(?:the|an?|this|that|my|our|your|their|his|her|its) )?(?:[\w-]+ ){0,2}?${PAGE_PART}\b(?!'|[- ]style)|\b(?:behind|beside|next to|under|underneath|above|below|between|instead of|in place of) (?:the|this|that|my|our|these|those) (?:[\w-]+ ){0,2}?(?:${PAGE_PART}|headlines?|headings?|titles?|text|copy|words|buttons?|menu|nav|form|cards?|photos?|pictures?|images?)\b`);
+/** Where a film goes or what it is about: "for the top of our web page", "that sends people to our landing page". */
+const ITS_PAGE = /\b(?:for|on|onto|to|into|in|at|of|from|about) (?:(?:the |a )?(?:top|bottom|start|end|front|back|hero|header|footer|background) of )?(?:(?:the|an?|this|that|my|our|your|their|his|her|its) )?(?:(?!(?:and|plus|with|an?)\b)[\w'-]+ ){0,2}?(?:(?:web|landing|home)[ -]?pages?|pages?|(?:web ?|micro ?)?sites?)(?: (?:hero|header|footer|banner|background))?\b/g;
+/** Whether a new film is asked for. */
+const asksForFilm = (s: string) => !SCROLLS.test(s) && !ANSWERS.test(s) && !PLACED.test(s) && [...s.matchAll(FILM_ASKED)].some((m) => !THAT_ONE.test(m[1]!));
+/** For a film, the pages it is for are blanked, every other character in its place. They are not what is to be made. */
+const withoutItsPage = (s: string) => (asksForFilm(s) ? s.replace(ITS_PAGE, (p) => " ".repeat(p.length)) : s);
 /** The film is a second thing to make, beside its plan, in either order: "a storyboard and a title sequence". */
 const FILM_TOO = new RegExp(String.raw`\bstory ?boards?,? (?:and|plus|then|also)\b[^.!?]{0,40}?${FILM.source}|${FILM.source},? (?:and|plus|then|also)\b[^.!?]{0,40}?\bstory ?boards?\b`);
 /** What an ad is made of, when that is a film: "a campaign of three 15 second videos". */
@@ -153,7 +158,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
   const asked = unquoted(filmed);
   for (const name of DESIGN_SKILL_NAMES) {
     // Copy to put on the page, such as "Scroll down", asks for no movement.
-    const all = name === "motion" ? asked : name === "website" ? filmFirst(said).text : name === "storyboard" && !WORDS.storyboard[0]![1].test(said) ? filmed : said, rest = all.slice(opening);
+    const all = name === "motion" ? asked : name === "website" ? withoutItsPage(said) : name === "storyboard" && !WORDS.storyboard[0]![1].test(said) ? filmed : said, rest = all.slice(opening);
     const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
     const n = Math.max(find(all.slice(0, opening)), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
@@ -165,7 +170,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
   if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
   // "Make a video" asks for the film. A plan helps, so it comes second.
-  else if ((out.storyboard ?? 0) <= 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
+  else if ((out.storyboard ?? 0) <= 4 && (MAKE_FILM.test(asked) || asksForFilm(asked))) out.motion = Math.max(out.motion ?? 0, 5);
   if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
   // The plan for a film is asked for, not the film.
   if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
@@ -211,6 +216,9 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
   if (req.siteStart) about.add("website");
   if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
+  // A film is a film whatever page is open or came before. The website skill beside it would bring the instructions for pages that move.
+  const film = asksForFilm(unquoted(text.replace(DENIED, " ")));
+  if (film) about.delete("website");
   let carried: DesignSkill[] = [];
   // A short message that names nothing goes on with what was asked before. New movement for what is open is about that.
   if (subject(own) < SECOND && text.split(" ").length <= 12 && !(wants.size && about.size))
@@ -218,7 +226,7 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
       const then = readMessage(before).own;
       if (notDesign(plain(before), then)) continue;
       // Words such as "button" are details, so only a clear subject carries over.
-      const said = entries(then).filter(([k, n]) => n > SECOND && k !== "craft");
+      const said = entries(then).filter(([k, n]) => n > SECOND && k !== "craft" && !(film && k === "website"));
       if (!said.length) continue;
       carried = said.map(([k]) => k);
       for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1, SECOND);
@@ -242,8 +250,7 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const said = unquoted(text.replace(DENIED, " "));
   if (FILM_TOO.test(said) || (picked.includes("ad") && OF_FILMS.test(said))) add("motion");
   // Movement is usually for what is open: "create a scroll animation", or a title sequence for this brand.
-  // A film made for the page that is open is still a film, and what the website skill brings with it is about pages that move.
-  if (picked[0] === "motion") for (const k of about) if (k !== "website" || !filmFirst(said).film) add(k);
+  if (picked[0] === "motion") for (const k of about) add(k);
   if (!(about.size ? [...about] : carried).some((k) => HAS_PAGES.includes(k)) && asksForPage(req.message, own)) add("website");
   return picked.length || craft < FIRST ? picked : ["craft"];
 }
