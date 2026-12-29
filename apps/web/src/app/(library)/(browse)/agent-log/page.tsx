@@ -9,6 +9,8 @@ export const dynamic = "force-dynamic";
 // which cost about 11 ms per render of 1000 rows. Same output; an invalid date still reads "Invalid Date".
 const stamp = new Intl.DateTimeFormat("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const time = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? "Invalid Date" : stamp.format(d); };
+// a failed call's machine code and HTTP status; rows from before codes have neither
+const why = (r: { code: string | null; status: number | null }) => [r.code, r.status && `HTTP ${r.status}`].filter(Boolean).join(" · ");
 
 export default async function AgentLog() {
   const host = (await headers()).get("host");
@@ -48,11 +50,13 @@ export default async function AgentLog() {
         {automatic.map(r=><div key={r.id} className="border-b border-white/6 py-3">
           <p className="mb-1 font-medium text-white">{r.tool ?? "Unreported run"}</p>
           <p>{r.error ?? r.reason ?? r.state}</p>
+          {r.code && <p className="mt-1 font-mono text-xs text-muted-foreground">{why(r)}</p>}
           <p className="mt-2 text-xs text-muted-foreground">{r.door} · {r.model} · {time(r.at)}</p>
         </div>)}
         <div className="mt-8 mb-3"><SectionHeader>Activity</SectionHeader></div>
         {rows.filter(r=>!r.feature).map(r=><details key={r.id} className="border-t border-white/6 py-3 text-xs text-muted-foreground">
-          <summary className="cursor-pointer text-sm text-foreground">{r.door} · {r.kind==="limit"?r.error:r.tool??r.driver} · {r.tool?(r.ok?"ok":"error"):r.state}</summary>
+          <summary className="cursor-pointer text-sm text-foreground">{r.door} · {r.kind==="limit"?r.error:r.tool??r.driver} · {r.tool?(r.ok?"ok":why(r)||"error"):r.state}</summary>
+          {r.code && <p className="mt-2 text-foreground">{r.error}</p>}
           <p className="mt-2">{r.runId} · {r.scope} · {r.model}</p>
           <p>{time(r.at)} {r.durationMs!==null ? "· "+r.durationMs+" ms" : r.reason}</p>
         </details>)}

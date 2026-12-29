@@ -66,7 +66,7 @@ const DOC_MAX_CHARS = 20_000, TEXT_MAX = 400, REFERENCE_READ_BUDGET = 10_000, RE
 const CARD_READ_BUDGET = 40_000, CARD_PREVIEW_ROWS = 10, CARD_PREVIEW_TEXT = 200, CARD_PREVIEW_BODY = 1000, GROUP_READ_MAX = 1_000;
 const SECTION_MEMBERS_SHOWN = 50, SECTION_MEMBERS_TOTAL = 200, MAX_LANDING_FRAMES = 24, REASONS_MAX = 8, REASON_MAX = 120;
 export class ImageResult { constructor(readonly meta: unknown, readonly images: readonly { data: string; mimeType: "image/jpeg" | "image/png" }[]) {} }
-class HttpToolError extends ToolError { constructor(message: string, readonly status: number) { super(message); } }
+class HttpToolError extends ToolError { constructor(message: string, readonly status: number, code?: string) { super(message, { failure: { code, status } }); } }
 
 const clip = (s: unknown, n = TEXT_MAX) => (typeof s === "string" ? (s.length > n ? `${s.slice(0, n)}…` : s) : s);
 const quoted = (v: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(v))) - 2;
@@ -113,7 +113,7 @@ function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): 
 }
 async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status);
+  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status, typeof body?.code === "string" ? body.code : undefined);
   return body as T;
 }
 function fitRead(out: Json, keys: readonly string[]): Json {

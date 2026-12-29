@@ -5,7 +5,8 @@ import { frictionInstructions, AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TO
 import { request as httpRequest } from "node:http";
 import { googleToolAllowed, readConfig } from "./config";
 import { teach, type ConnectionAccess } from "./connect-guide";
-import { ToolError } from "./errors";
+import { ToolError, failureOf } from "./errors";
+import { failureMarker } from "@stash/schema";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
 import { CanvasPeerManager } from "./peer-manager";
@@ -67,7 +68,11 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
           return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
         }
         return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };
-      } catch (err) { return { isError: true, content: [{ type: "text" as const, text: err instanceof ToolError ? err.message : "tool failed" }] }; }
+      } catch (err) {
+        // the chat run log sees only this text (through the CLI), so the code and status travel in it
+        const why = err instanceof ToolError ? err.message : "tool failed";
+        return { isError: true, content: [{ type: "text" as const, text: access ? why : why + failureMarker(failureOf(err)) }] };
+      }
     });
   }
   return server;

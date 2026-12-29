@@ -196,6 +196,12 @@ if (name.startsWith("codex")) {
       for (const [id, tool, inp] of [["toolu_e", "get_item", { itemId: "x" }], ["toolu_f", "build_site", { title: "x", pages: [] }]]) toolPair(id, `mcp__stash__${tool}`, inp, [{ type: "text", text }], true);
       finish("Fixing it."); break;
     }
+    case "coded-error": {
+      init();
+      const text = `the agent may use only items the user selected; not allowed: u_${"a".repeat(32)}\n[stash-error code=source_not_allowed status=403]`;
+      toolPair("toolu_c", "mcp__stash__get_item", { itemId: "x" }, [{ type: "text", text }], true);
+      done("It was refused."); break;
+    }
     case "two-errors":
       init(); for (const n of ["search_library", "get_item"]) toolPair(n, `mcp__stash__${n}`, {}, [{ type: "text", text: "refused" }], true);
       done("Neither call worked."); break;

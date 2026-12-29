@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { FrictionReport, TelemetryQuery } from "@stash/schema";
+import { describeFailure, type FrictionReport, type TelemetryQuery, type ToolFailure } from "@stash/schema";
 import { getIdentityStore, runInTransaction } from "./store";
 import { nowIso } from "./util";
 
@@ -10,19 +10,22 @@ type Reason = "finished" | "error" | "cancelled" | "idle" | "ceiling" | "expired
 type Entry = Run & {
   runId: string; startedAt: string; endedAt: string | null; reason: Reason | null; state: "running" | "finished" | "killed" | "error" | "cancelled";
   unreported: number; at: string; kind: FrictionReport["kind"] | "run" | "tool" | "limit"; feature: string | null;
-  what: string | null; idea: string | null; severity: string | null; tool: string | null; durationMs: number | null; error: string | null; friction: number;
+  what: string | null; idea: string | null; severity: string | null; tool: string | null; durationMs: number | null; error: string | null; code: string | null; status: number | null; friction: number;
 };
 
-export function addLoopColumns(db: DatabaseSync): void {
+function addColumns(db: DatabaseSync, table: "telemetry_runs" | "telemetry_events", columns: readonly (readonly [string, string])[]): void {
   runInTransaction(db, () => {
-    const cols = new Set((db.prepare("PRAGMA table_info(telemetry_runs)").all() as { name: string }[]).map((c) => c.name.toLowerCase()));
-    for (const [name, type] of [["loopId", "TEXT"], ["seat", "INTEGER"], ["round", "INTEGER"]] as const) {
+    const cols = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name.toLowerCase()));
+    for (const [name, type] of columns) {
       if (cols.has(name.toLowerCase())) continue;
-      try { db.exec(`ALTER TABLE telemetry_runs ADD COLUMN ${name} ${type}`); }
+      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`); }
       catch (e) { if (!/duplicate column/i.test(String((e as Error).message))) throw e; }
     }
   });
 }
+export const addLoopColumns = (db: DatabaseSync): void => addColumns(db, "telemetry_runs", [["loopId", "TEXT"], ["seat", "INTEGER"], ["round", "INTEGER"]]);
+/** A failed call's machine code and HTTP status; `error` keeps the readable reason. Rows from before have neither. */
+export const addFailureColumns = (db: DatabaseSync): void => addColumns(db, "telemetry_events", [["code", "TEXT"], ["status", "INTEGER"]]);
 
 const ready = new WeakSet<DatabaseSync>();
 function database() {
@@ -33,6 +36,7 @@ function database() {
       CREATE TABLE IF NOT EXISTS telemetry_events (id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES telemetry_runs(id) ON DELETE CASCADE, at TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT, what TEXT, idea TEXT, severity TEXT, tool TEXT, durationMs INTEGER, error TEXT);
       CREATE INDEX IF NOT EXISTS telemetry_run ON telemetry_events(runId);`);
     addLoopColumns(db);
+    addFailureColumns(db);
     db.prepare("UPDATE telemetry_runs SET endedAt=?, state='killed', reason='server_restart' WHERE endedAt IS NULL AND door IN ('connect-mcp','observer','companion') AND startedAt<?").run(nowIso(), new Date(performance.timeOrigin).toISOString());
     ready.add(db);
   }
@@ -42,16 +46,6 @@ function database() {
 const clean = (s: string, max: number) =>
   /bearer\s|\b(?:sk-|gh[pousr]_|xox[baprs]-)|password|secret|credential|api[ _-]?key|token\s*[:=]|data:|base64|[a-z0-9_+/-]{32,}|:\/\/\S+@|\bprompt\s*[:=]/i
     .test(s.replace(/(?<![a-z0-9_+/-])(?:[crmg]_[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?![a-z0-9_+/-])/gi, " ")) ? "[redacted]" : s.slice(0, max);
-
-const SAFE_ERRORS: [RegExp, string][] = [
-  [/this run did not start that job/i, "This run did not start that job"], [/palette/i, "Palette selection refused"],
-  [/not found/i, "Not found"], [/cannot start a generation/i, "Generation requires approval"],
-  [/limit|at most|too many/i, "Tool limit reached"], [/invalid|argument/i, "Invalid tool input"],
-];
-const safeError = (text: string) =>
-  /^this run may (view images|call view_items|make|start|remove) at most \d+ (times|tool calls|generations|nodes)\b/i.test(text)
-    ? text.split(/[;(]/, 1)[0]!.slice(0, 80).replace(/(times|tool calls|generations|nodes).*/, "$1")
-    : SAFE_ERRORS.find(([re]) => re.test(text))?.[1] ?? "Tool failed or refused";
 
 export function telemetry(workspace: string) {
   const snapshots = (field: "conversationId" | "scope", value: string) => new Map(
@@ -76,12 +70,12 @@ export function telemetry(workspace: string) {
       const state = reason === "idle" || reason === "ceiling" || reason === "expired" || reason === "server_restart" ? "killed" : reason;
       database().prepare("UPDATE telemetry_runs SET endedAt=?,state=?,reason=? WHERE workspace=? AND id=? AND endedAt IS NULL").run(nowIso(), state, reason, workspace, id);
     },
-    tool(id: string, name: string, ms: number, error?: string) {
-      const db = database();
+    tool(id: string, name: string, ms: number, error?: string | ToolFailure) {
+      const db = database(), failed = error === undefined ? null : describeFailure(name, error);
       runInTransaction(db, () => {
         const n = Number(db.prepare("SELECT count(*) AS n FROM telemetry_events WHERE runId=? AND kind IN ('tool','limit')").get(id)!.n);
         if (n === 500) db.prepare("INSERT INTO telemetry_events(id,runId,at,kind,error) SELECT ?,id,?,'limit','Log limit reached' FROM telemetry_runs WHERE workspace=? AND id=? AND endedAt IS NULL").run(randomUUID(), nowIso(), workspace, id);
-        else if (n < 500) db.prepare("INSERT INTO telemetry_events(id,runId,at,kind,tool,durationMs,error) SELECT ?,id,?,'tool',?,?,? FROM telemetry_runs WHERE workspace=? AND id=? AND endedAt IS NULL").run(randomUUID(), nowIso(), name.slice(0, 64), Math.max(0, Math.round(ms)), error === undefined ? null : safeError(error), workspace, id);
+        else if (n < 500) db.prepare("INSERT INTO telemetry_events(id,runId,at,kind,tool,durationMs,error,code,status) SELECT ?,id,?,'tool',?,?,?,?,? FROM telemetry_runs WHERE workspace=? AND id=? AND endedAt IS NULL").run(randomUUID(), nowIso(), name.slice(0, 64), Math.max(0, Math.round(ms)), failed?.reason ?? null, failed?.code ?? null, failed?.status ?? null, workspace, id);
         if (error !== undefined) db.prepare("UPDATE telemetry_runs SET failed=1 WHERE workspace=? AND id=?").run(workspace, id);
       });
     },

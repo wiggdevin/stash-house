@@ -1118,7 +1118,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     }));
     const body: unknown = await res.json().catch(() => null);
     const problem = clientAckProblem(res.status, body);
-    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem));
+    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem), { failure: { code: problem.reason ?? problem.status, status: res.status } });
     return untrusted(body);
   },
 

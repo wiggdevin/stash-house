@@ -182,7 +182,7 @@ async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on5
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code: typeof body?.code === "string" ? body.code : undefined, status: res.status } });
   }
   return { body: body as T, status: res.status };
 }

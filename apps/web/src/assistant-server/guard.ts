@@ -84,13 +84,12 @@ export const assistantSaveSwitchedOn = () => process.env.STASH_ASSISTANT_SAVE_UR
 
 const BOOT = Date.now().toString(36), STARTED_KEY = Symbol.for("stash.assistant.telemetry");
 const started = (): Set<string> => ((globalThis as typeof globalThis & { [STARTED_KEY]?: Set<string> })[STARTED_KEY] ??= new Set());
-const ERROR_CLASS: Record<number, string> = { 400: "invalid input", 403: "refused", 404: "not found", 409: "refused: in progress", 413: "refused: too large", 422: "refused", 429: "limit reached", 503: "refused: switched off" };
 
 function logCall(id: string, tool: string, ms: number, status: number, now: Date) {
   const runId = `asst_${id.slice(3)}_${now.toISOString().slice(0, 10).replaceAll("-", "")}_${BOOT}`;
   record((log) => {
     if (!started().has(runId)) { log.start({ id: runId, scope: id, door: "assistant", driver: "stash-library", model: "none" }); started().add(runId); }
-    log.tool(runId, tool, ms, status < 400 ? undefined : (ERROR_CLASS[status] ?? "failed"));
+    log.tool(runId, tool, ms, status < 400 ? undefined : { status });
   });
 }
 

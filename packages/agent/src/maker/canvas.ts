@@ -59,12 +59,13 @@ function whyOf(e: unknown): string {
 const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(whyOf(e)); } };
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
-  if (res.status === 404) throw new ToolError(`item ${itemId} not found`);
+  if (res.status === 404) throw new ToolError(`item ${itemId} not found`, { failure: { code: "item_not_found", status: 404 } });
   if (res.status === 403) {
     const why = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
-    throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`);
+    const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : "source_not_allowed";
+    throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`, { failure: { code, status: 403 } });
   }
-  if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`);
+  if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`, { failure: { status: res.status } });
   const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
   if (!body?.item || typeof body.item.id !== "string" || typeof body.item.kind !== "string") throw new ToolError(`item ${itemId} came back malformed`);
   return body.item;
