@@ -704,7 +704,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       });
       if (!receipt) return true;
       live.journal?.receipt(receipt.id, receipt.changes.length);
-      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
+      // Named when every change is to one canvas: that canvas's own Undo may then take the run.
+      const canvases = new Set(receipt.changes.map((c) => ("kind" in c && c.kind === "canvas" && "canvasId" in c ? String(c.canvasId) : null))), [canvas] = canvases;
+      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length, ...(canvases.size === 1 && canvas ? { canvas } : {}) });
       return true;
     } catch {
       log("receipt recording failed");
