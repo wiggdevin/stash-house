@@ -31,6 +31,7 @@ import { buildInspiration, readCanvasEntries, type Inspiration } from "./inspira
 import { makeMark, readLastBuilt, SITE_MAKE_TOOLS, type LastBuilt } from "./last-built";
 import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
+import { RECENT_LOOKS_RULE, recentLooks, type RecentLooks } from "./recent-looks";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
 import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, processStartTime, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
@@ -44,7 +45,7 @@ interface SeatRun extends LoopSeatSetting { rounds: number; ownFrames: string[];
 interface PromptData {
   inspiration?: Inspiration["digest"]; lastBuilt?: LastBuilt | null; recap?: { role: "user" | "assistant"; text: string }[];
   refs?: RefsPrompt | null; cutOff?: boolean; interrupted?: boolean; awareness?: Awareness;
-  loop?: { seat: number; round: number; rounds: number; yourFrames: string[]; peers: LoopPeer[] };
+  loop?: { seat: number; round: number; rounds: number; yourFrames: string[]; peers: LoopPeer[] }; recentLooks?: RecentLooks | null;
 }
 type ItemResolver = (itemId: string) => { title: string; cover: MediaRef | null } | null;
 type ErrorEvent = Extract<ChatEvent, { type: "error" }>;
@@ -293,6 +294,7 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
     } : {}),
     ...(data.inspiration ? { inspiration: data.inspiration } : {}), ...(data.lastBuilt ? { lastBuilt: data.lastBuilt } : {}),
     ...(data.recap?.length ? { recap: data.recap } : {}), ...(data.refs?.items.length ? { refs: data.refs } : {}), ...(data.loop ? { loop: data.loop } : {}),
+    ...(data.recentLooks ? { recentLooks: data.recentLooks } : {}),
   };
   const esc = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
   const aware = data.awareness ? Object.fromEntries(Object.entries(data.awareness).filter(([, v]) => v !== undefined)) : {};
@@ -456,10 +458,12 @@ export function researchPayloadOf(text: string): ResearchToolPayload | null {
 
 /** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds). */
 const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "create_item", "save_web_asset"]);
+/** The most items one search shows the agent. The chat's own card stops at TOOL_RESULT_ITEMS_MAX, but the agent may use any it was shown. */
+const SEARCH_ITEMS_MAX = 50;
 
 const storeResolver = (itemId: string, store: Store): ReturnType<ItemResolver> => { const s = findSummary(itemId, store); return s ? { title: s.title, cover: s.cover?.media ?? null } : null; };
 
-export function resultItems(name: AgentToolName, text: string, resolve: ItemResolver): ToolResultItem[] | undefined {
+export function resultItems(name: AgentToolName, text: string, resolve: ItemResolver, max = TOOL_RESULT_ITEMS_MAX): ToolResultItem[] | undefined {
   const data = parseResult(text);
   if (!data || typeof data !== "object") return undefined;
   const list = (v: unknown, key: string): unknown[] => (Array.isArray(v) ? v.map((x) => (x && typeof x === "object" ? (x as Record<string, unknown>)[key] : null)) : []);
@@ -484,7 +488,7 @@ export function resultItems(name: AgentToolName, text: string, resolve: ItemReso
   else return undefined;
   const out: ToolResultItem[] = [], seen = new Set<string>();
   for (const id of ids) {
-    if (out.length >= TOOL_RESULT_ITEMS_MAX) break;
+    if (out.length >= max) break;
     if (typeof id !== "string" || !ITEM_ID.test(id) || seen.has(id)) continue;
     seen.add(id);
     let found: ReturnType<ItemResolver> = null;
@@ -882,8 +886,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       }
       const i = openEstimates.indexOf(callId);
       if (i >= 0) openEstimates.splice(i, 1);
-      const items = ok ? resultItems(name, text, (id) => storeResolver(id, store.store)) : undefined;
-      if (ok && LOCAL_SOURCE_TOOLS.has(name)) for (const it of items ?? []) live.siteSourceItemIds?.add(it.itemId);
+      const shown = ok ? resultItems(name, text, (id) => storeResolver(id, store.store), SEARCH_ITEMS_MAX) : undefined, items = shown?.slice(0, TOOL_RESULT_ITEMS_MAX);
+      if (ok && LOCAL_SOURCE_TOOLS.has(name)) for (const it of shown ?? []) live.siteSourceItemIds?.add(it.itemId);
       if (ok && name === "compose_ad" && panel) { const made = parseResult(text); if (made && typeof made === "object" && typeof (made as { frameId?: unknown }).frameId === "string") panel.composed((made as { frameId: string }).frameId); }
       const film = ok && name === "render_motion" ? parseResult(text) : null;
       const ref = film?.job?.status === "done" && film.output ? MotionRenderRefSchema.safeParse({ makeId: film.makeId, jobId: film.job.id }) : null;
@@ -968,12 +972,17 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
+    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's.
+    const newSite = skills.includes("website") && !skills.includes("remix") && !lastBuilt && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
+    let looks: RecentLooks | null = null;
+    if (newSite) safe(() => { looks = recentLooks(storeScope); }, "recent looks failed");
+
     const recap = recapOf(earlier), refs = refsPrompt(refSnapshot, (id) => storeResolver(id, store.store), { picked: req.pickedRefs, message: req.message });
     const last = history.at(-1), cutOffBefore = !!last && last.role === "assistant" && last.events.some((e) => e.type === "error" && e.code === "timeout");
     // A reply that a stop or restart cut off; not one still being written by another live run of this conversation.
     const interruptedBefore = !cutOffBefore && !!last && wasCutOff(last) && ![...g.runs.values()].some((r) => r.replyId === last.id);
     let prepared: DriverRun;
-    const skillRules = skillBlock(skills, allowed), withSkills = (rules: string) => (skillRules ? `${rules}\n${skillRules}` : rules);
+    const skillRules = skillBlock(skills, allowed), withSkills = (rules: string) => [rules, ...(skillRules ? [skillRules] : []), ...(looks ? [RECENT_LOOKS_RULE] : [])].join("\n");
     try {
       const workRoot = assertOutsideDataHome(join(/*turbopackIgnore: true*/ dirname(defaultStorePath()), "agent-work"), "agent work folder");
       mkdirSync(workRoot, { recursive: true }); assertOutsideDataHome(workRoot, "agent work folder");
@@ -981,7 +990,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         model, resume,
         system: withSkills(seat ? `${systemRules(req, allowGeneration, entry.vision, !!refs, false, false, allowed)}\n${seatRules(seat, allowed, !!attachments.length)}`
           : `${fence ? fencedRules(req, fence, allowed, !!refs) : systemRules(req, allowGeneration, entry.vision, !!refs, panels, autonomous, allowed)}\n${frictionInstructions}`),
-        prompt: buildPrompt(req, { awareness, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
+        prompt: buildPrompt(req, { awareness, recentLooks: looks, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
           env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),

@@ -176,10 +176,10 @@ describe("lastBuilt follow-ups & recent search_library site sources", () => {
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
   });
 
-  it("recentSourceSet keeps last 200 unique ids and promotes repeats to the end", () => {
-    const set = recentSourceSet(fixtureScope(), [...Array.from({ length: 250 }, (_, i) => `lib-x${i}`), "lib-x10"]);
-    expect([set.size, set.has("lib-x50"), set.has("lib-x51"), [...set].at(-1)]).toEqual([200, false, true, "lib-x10"]);
-    set.add("lib-x51"); expect([set.size, [...set].at(-1)]).toEqual([200, "lib-x51"]);
+  it("recentSourceSet keeps the last 1000 unique ids, enough for every search of a long run, and promotes repeats to the end", () => {
+    const set = recentSourceSet(fixtureScope(), [...Array.from({ length: 1050 }, (_, i) => `lib-x${i}`), "lib-x10"]);
+    expect([set.size, set.has("lib-x50"), set.has("lib-x51"), [...set].at(-1)]).toEqual([1000, false, true, "lib-x10"]);
+    set.add("lib-x51"); expect([set.size, [...set].at(-1)]).toEqual([1000, "lib-x51"]);
     set.add("lib-new"); expect(set.has("lib-x52")).toBe(false);
   });
 
