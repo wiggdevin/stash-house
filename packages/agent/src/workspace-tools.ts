@@ -1,5 +1,5 @@
 import {
-  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
+  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre, GROUP_PAD,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
@@ -179,6 +179,7 @@ function layoutPositions(
   sizes: { width: number; height: number; x?: number; y?: number }[],
   layout: "grid" | "row" | "column" | "free",
   gap: number,
+  pad = 0,
 ): { x: number; y: number }[] {
   if (layout === "free") {
     return sizes.map((s) => ({
@@ -198,7 +199,7 @@ function layoutPositions(
   if (layout === "row") {
     const totalW = sizes.reduce((a, s) => a + s.width, 0) + Math.max(0, sizes.length - 1) * gap;
     const maxH = Math.max(...sizes.map((s) => s.height));
-    const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + maxH / 2 }, width: totalW, height: maxH, gap });
+    const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + maxH / 2 }, width: totalW + pad * 2, height: maxH + pad * 2, gap, labels: "card" });
     let cursorX = center.x - totalW / 2;
     return sizes.map((s) => {
       const cx = cursorX + s.width / 2;
@@ -210,7 +211,7 @@ function layoutPositions(
   if (layout === "column") {
     const maxW = Math.max(...sizes.map((s) => s.width));
     const totalH = sizes.reduce((a, s) => a + s.height, 0) + Math.max(0, sizes.length - 1) * gap;
-    const center = findFreeCentre(doc, { near: { x: near.x + maxW / 2, y: near.y + totalH / 2 }, width: maxW, height: totalH, gap });
+    const center = findFreeCentre(doc, { near: { x: near.x + maxW / 2, y: near.y + totalH / 2 }, width: maxW + pad * 2, height: totalH + pad * 2, gap, labels: "card" });
     let cursorY = center.y - totalH / 2;
     return sizes.map((s) => {
       const cy = cursorY + s.height / 2;
@@ -231,7 +232,7 @@ function layoutPositions(
   });
   const totalW = colWidths.reduce((a, w) => a + w, 0) + Math.max(0, cols - 1) * gap;
   const totalH = rowHeights.reduce((a, h) => a + h, 0) + Math.max(0, rows - 1) * gap;
-  const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + totalH / 2 }, width: totalW, height: totalH, gap });
+  const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + totalH / 2 }, width: totalW + pad * 2, height: totalH + pad * 2, gap, labels: "card" });
   const x0 = center.x - totalW / 2, y0 = center.y - totalH / 2;
   const colOffsets: number[] = [];
   let accX = x0;
@@ -691,6 +692,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
             toPlace.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
             layout,
             gap,
+            sectionSlot ? GROUP_PAD : 0,
           )
         : [];
 
@@ -1409,7 +1411,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   resize_frame_preset: "Resize a frame to a named presetId or explicit width and height.",
   update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
-  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error. A navigation the server redirects (to sign in, say) fails with reason redirected and the address the page went to. activate_action with actionId \"chat:new\" starts a new chat, in the library or on a canvas: use it when the user asks to clear, reset or restart the chat. It happens after this reply ends, and the old chat stays in Chat history. You cannot delete a chat: the user does that in Chat history.",
+  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error. To open a built site, navigate to /makes/site/<makeId> (build_site returns it as sitePageHref): a preview file address is not a page. A navigation the server redirects (to sign in, say) fails with reason redirected and the address the page went to. activate_action with actionId \"chat:new\" starts a new chat, in the library or on a canvas: use it when the user asks to clear, reset or restart the chat. It happens after this reply ends, and the old chat stays in Chat history. You cannot delete a chat: the user does that in Chat history.",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
   collect_inspiration: "Fan out across design galleries (brand identity, websites, landing pages, navigation, footers, calls to action) for a brief, such as 'a wine management app', and gather up to 120 references into a review page. Use this when the person asks to fan out, gather or collect inspiration. Nothing enters the library: the person reviews and saves there. Then give them the href, and what stood out with pageUrl links; sources says what was read, what failed and what needs a real browser.",
   save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and its provenance, whole and unchanged, to keep where it came from. Fields you leave out are filled from research_web's results in this run only when exactly one result fits what you pass; when the same result came back from more than one search, pass the provenance of the one you mean, or the save stays unverified. provenance.verified is true only when the claim matched what research saw (evidence: matched); an error with changed: false saved nothing. A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",

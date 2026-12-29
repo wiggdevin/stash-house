@@ -77,7 +77,7 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
   try {
     const preset = framePreset(PRESET)!, band = bandOf(ctx.config.context.visible);
     const near = ctx.config.seat ? ctx.config.seat.lane : band ? { x: band.x + band.width / 2, y: band.y + band.height / 2 } : { x: 0, y: 0 };
-    const at = findFreeCentre(doc, { near, width: preset.width, height: preset.height });
+    const at = findFreeCentre(doc, { near, width: preset.width, height: preset.height, gap: FRAME_DUPLICATE_GAP, labels: "frame" });
     const id = runWithCanvasCap(ctx, doc, (t) => { const made = createFrame(t, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, origin(ctx)); if (t !== doc) setFrameMake(t, made, LINK_PROBE_ID, origin(ctx)); return made; });
     return { id, makeId: null, created: true };
   } catch (e) { refundMakerBudget(ctx, "nodes"); throw e; }
@@ -268,7 +268,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     }
     const source = input.direction?.palette.source, copied = source === "exact" || source === "given" ? [] : await copyWarnings(ctx, makeId, out.version.rev, sel.refs);
     return untrusted({
-      makeId, frameId: frame.id, frameCreated: frame.created, ...siteReview(ctx, frame.id, makeId), rev: out.version.rev,
+      makeId, sitePageHref: `/makes/site/${makeId}`, frameId: frame.id, frameCreated: frame.created, ...siteReview(ctx, frame.id, makeId), rev: out.version.rev,
       pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
       warnings: [...out.version.warnings, ...directionWarnings, ...copied], note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
     });
@@ -318,10 +318,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try { cur = await currentCanvas(ctx); } catch { return drop("the canvas could not be read again after the copy was made."); }
     const now = getFrame(cur, src.id);
     if (!now || boundSiteMake(ctx, src.id) !== site.makeId) return drop(`frame ${src.id} changed while its site was copied.`);
-    const at = findFreeCentre(cur, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
+    const at = findFreeCentre(cur, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP, labels: "frame" });
     try { createFrame(cur, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: input.title ?? `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId }, origin(ctx)); } catch { return drop("the copy could not be placed on the canvas."); }
     try { await ctx.flush?.(cur); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
-    return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
+    return untrusted({ frameId, makeId: copyId, sitePageHref: `/makes/site/${copyId}`, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");

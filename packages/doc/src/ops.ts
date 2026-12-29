@@ -3,7 +3,7 @@ import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, CanvasItemNodeSchema, FRAME_CHILDREN_MAX, FRAME_EDGE_MAX,
   GROUP_NAME_MAX, GenPanelStateSchema, LIVE_PANEL_NODE_TYPE, LivePanelNodeSchema, PartSnapshotSchema,
-  VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
+  SHOT_CAPTION_BAND, VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
 import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
@@ -585,6 +585,9 @@ export const snapshot = (doc: Y.Doc): Record<string, unknown> => ({
 type Box = { left: number; top: number; width: number; height: number };
 export type Direction = "right" | "left" | "bottom" | "top";
 export const PLACEMENT_GAP = 20;
+// A frame's title is drawn above it at a fixed 18px on screen (maker-canvas FrameLayer), so it takes 18 / zoom world
+// units there: this much keeps it readable down to 12.5% zoom.
+export const FRAME_LABEL_CLEARANCE = 144;
 const PLACEMENT_LINES = 64;
 const hits = (a: Box, b: Box, g: number) =>
   b.left < a.left + a.width + g && b.left + b.width > a.left - g && b.top < a.top + a.height + g && b.top + b.height > a.top - g;
@@ -618,14 +621,29 @@ export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cac
   const height = Math.max(BEHAVIOUR.minNodeEdge, finite(input.height ?? card.cardHeight, "height"));
   return input.display === "sheet" && width < SHEET_MIN_WIDTH ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) } : { width, height };
 }
-export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[] }): { x: number; y: number } {
+/** obstacles() without the layers inside a frame: a layer is clipped to its frame, so what hangs outside it is not seen. */
+export function canvasObstacles(doc: Y.Doc, exclude: string[] = []): (Box & { id: string })[] {
+  const all = values<Json>(doc, "artboards"), frames = new Set(all.filter((n) => n.type === "frame").map((n) => n.id as string));
+  const local = new Set(all.filter((n) => frames.has(n.parentId) && isNativeNodeType(n.type)).map((n) => n.id as string));
+  return obstacles(doc, exclude).filter((b) => !local.has(b.id));
+}
+// `labels` keeps frame titles readable: "card" leaves the title of every frame on the canvas clear, and "frame" leaves
+// room above the placed box for its own title too. Without it only `gap` separates boxes.
+export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[]; labels?: "card" | "frame" }): { x: number; y: number } {
   const gap = o.gap ?? PLACEMENT_GAP, w = finite(o.width, "width"), h = finite(o.height, "height");
-  const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") }, obs = obstacles(doc, o.exclude);
-  const free = (cx: number, cy: number) => !obs.some((b) => hits({ left: cx - w / 2, top: cy - h / 2, width: w, height: h }, b, gap));
+  const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") }, obs = o.labels ? canvasObstacles(doc, o.exclude) : obstacles(doc, o.exclude);
+  const frames = o.labels ? values<Json>(doc, "artboards").filter((n) => n.type === "frame") : [], title = Math.max(gap, FRAME_LABEL_CLEARANCE);
+  const titled = new Set(frames.map((n) => n.id as string));
+  // a storyboard shot has its caption drawn under it
+  const captioned = new Set(frames.filter((n) => n.makeType === "storyboard").map((n) => n.id as string));
+  // The clear space needed between an obstacle and the box above it, and between an obstacle and the box below it.
+  const over = (id: string) => (titled.has(id) ? title : gap), under = (id: string) => (o.labels === "frame" ? title : gap) + (captioned.has(id) ? SHOT_CAPTION_BAND : 0);
+  const free = (cx: number, cy: number) => !obs.some((b) =>
+    b.left < cx + w / 2 + gap && b.left + b.width > cx - w / 2 - gap && b.top - over(b.id) < cy + h / 2 && b.top + b.height + under(b.id) > cy - h / 2);
   if (free(near.x, near.y)) return near;
   const nearest = (v: number[], at: number) => [...new Set(v)].sort((a, b) => Math.abs(a - at) - Math.abs(b - at)).slice(0, PLACEMENT_LINES);
   const xs = nearest([near.x, ...obs.flatMap((b) => [b.left + b.width + gap + w / 2, b.left - gap - w / 2])], near.x);
-  const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + gap + h / 2, b.top - gap - h / 2])], near.y);
+  const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + under(b.id) + h / 2, b.top - over(b.id) - h / 2])], near.y);
   const cands = xs.flatMap((x) => ys.map((y) => ({ x, y, d: (x - near.x) ** 2 + (y - near.y) ** 2 }))).sort((a, b) => a.d - b.d);
   for (const c of cands) if (free(c.x, c.y)) return { x: c.x, y: c.y };
   return { x: Math.max(...obs.map((b) => b.left + b.width)) + gap + w / 2, y: near.y };

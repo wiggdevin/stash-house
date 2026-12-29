@@ -103,16 +103,24 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const width = r(input.width ?? preset?.width ?? fallback.width), height = r(input.height ?? preset?.height ?? fallback.height);
     const presetId = input.width !== undefined || input.height !== undefined ? (preset && preset.width === width && preset.height === height ? preset.id : "custom") : (preset ?? fallback).id;
     return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
-      let at: { x: number; y: number };
-      if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
-      else {
+      let at: { x: number; y: number }, moved = false;
+      if (input.x !== undefined && input.y !== undefined) {
+        // kept exactly unless the frame would cover a node or a frame's title, or have its own covered; sections may hold it
+        const near = { x: r(input.x), y: r(input.y) };
+        const holds = obstacles(doc).filter((b) => doc.getMap("sections").has(b.id)
+          && near.x - width / 2 >= b.left && near.x + width / 2 <= b.left + b.width && near.y - height / 2 >= b.top && near.y + height / 2 <= b.top + b.height);
+        const spot = { near, width, height, exclude: holds.map((b) => b.id), labels: "frame" as const };
+        at = findFreeCentre(doc, { ...spot, gap: 0 });
+        moved = at.x !== near.x || at.y !== near.y;
+        if (moved) at = findFreeCentre(doc, { ...spot, gap: PLACEMENT_GAP * 4 });
+      } else {
         const band = bandOf(ctx.config.context.visible), obs = obstacles(doc);
         const near = band ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
           : obs.length ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 } : { x: 0, y: 0 };
-        at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
+        at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4, labels: "frame" });
       }
       const { value: id, note: undo } = await recordedEdit(ctx, doc, () => "Added a frame", () => op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx)))));
-      return { ...undo, frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
+      return { ...undo, frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: `${moved ? `Moved from the x/y asked for (${input.x}, ${input.y}): it would have covered something or a frame title. ` : ""}x/y is the frame centre in world units; layer x/y are frame-local px from its top-left.` };
     }), doc);
   },
   // A call that waits (on the web API, say) before it writes takes the copy current then and checks its targets there:
@@ -286,7 +294,7 @@ const shapeKeys = "Shape style keys: fill (hex or null), stroke, strokeWidth, ra
 const textStroke = "For text, set stroke (hex or null to clear) and strokeWidth (0–200 px), with noFill: true for a hollow outline (minimum 1 px) that retains the original color. A color alone starts at 1 px. Clearing the stroke restores fill.";
 
 export const descriptions: Record<Names, string> = {
-  create_frame: "Create a frame (ad, brand-kit page, site, clip or board) from a preset (default: the make type's first preset) or a custom width and height. Without x/y it goes to a free spot near the content. Returns frameId and size.",
+  create_frame: "Create a frame (ad, brand-kit page, site, clip or board) from a preset (default: the make type's first preset) or a custom width and height. Without x/y it goes to a free spot near the content. An x/y that would cover another node or a frame title is moved to the nearest clear spot. Returns frameId, size and the x/y used.",
   add_text: "Add one text node to a frame you made or the user selected (frame-local px from its top-left); for many shapes and texts, use add_elements. Without x/y it goes below the existing layers inside the padding; height fits the text. Style keys: fontFamily, fontItemId (a library font-family item), fontSize, fontWeight, fontStyle, lineHeight, letterSpacing, color, align, textTransform, opacity. " + textStroke,
   add_layer: "Draw a library item inside a frame: an image or gif draws its file, a video its video, other kinds their cover; part 'assets[n]' or 'cover' picks a part. role 'background' without a size covers the frame. Local media only. Returns nodeId and box.",
   add_shape: "Add one rectangle, ellipse or line to a frame (frame-local px). " + shapeKeys + " For a screen, card, layout or mockup, use add_elements.",
