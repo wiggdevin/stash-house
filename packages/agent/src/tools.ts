@@ -589,7 +589,7 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
  * their own budget on the server, never the item view budget, and carry no item id (an attachment is not a library item).
  */
 async function viewAttachments(ctx: ToolContext, positions: number[], withItems: boolean): Promise<ImageResult> {
-  if (withItems) throw new ToolError(`pass attachments or items, not both${ifLookLeft(makerSite.viewBalance(ctx).viewsLeft, "; view the attached images first, then items in another call")}`);
+  if (withItems) throw new ToolError("pass attachments or items, not both");
   ctx.viewSignal?.throwIfAborted();
   const out = await call<{ images: Json[]; skipped: Json[]; delivery?: unknown; looksLeft?: unknown }>(ctx, "/agent/view", { ...post({ attachments: positions }), signal: ctx.viewSignal });
   ctx.viewSignal?.throwIfAborted();

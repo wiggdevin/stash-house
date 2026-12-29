@@ -172,6 +172,18 @@ describe("Connect natural ergonomics, caps, views & ownership", () => {
     expect(await message(token, "view_items", { items: [{ itemId: "page" }] })).toMatch(/lifetime views.*0 views.*8 siteBuilds/i);
   });
 
+  it("suggests previews after a search only while the pairing has a view left, and otherwise says why not", async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ items: [{ id: "paper", kind: "image", cover: null }] }));
+    const { token } = pair("mcp", false, true), { c } = accessFor(token);
+    const hint = async () => (await (await call(token, "search_library", { q: "paper" })).json()).result.content[1].text as string;
+    c.usage.views.push(...Array(7).fill(Date.now())); c.spent.views = 31;
+    expect(await hint()).toMatch(/^For previews call view_items/);
+    c.usage.views.push(Date.now());
+    expect(await hint()).toBe("View limit reached. Retry after the rolling minute.");
+    c.usage.views.length = 0; c.spent.views = 32;
+    expect(await hint()).toMatch(/^Lifetime views cap reached\..* 0 views/);
+  });
+
   it("enforces site/make ownership, read-only selection errors, view refunds, scroll forwarding, and search hints", async () => {
     const foreignFrame = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, "agent:other");
     expect(await message(pair().token, "read_site", { frameId: foreignFrame })).toMatch(/only.*this pairing made.*selection/i);

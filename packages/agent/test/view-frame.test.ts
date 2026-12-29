@@ -264,7 +264,6 @@ describe("hints to look again", () => {
     ["selected items that could not be shown", items({ skipped: [{ itemId: "a", part: null, reason: "item not found" }] }, undefined, ["a"]), /could not show the rest \(see its skipped reasons\)/, /You have not looked at 1 selected item/],
     ["motion seen only in part", items({ images: [image({ motion: { kind: "sampled", coverage: "partial" } })] }), /Only a whole-clip scan clears an entry/, /Report incomplete motion separately/],
     ["an answer too large to send", items({ images: [image({ motion: { kind: "sampled", coverage: "clip", frameTimesMs: Array(200_000).fill(1) } })] }), /Request fewer images/, /image metadata is too large\./],
-    ["attachments and items at once", (left) => items({}, { attachments: [1], items: [{ itemId: "a" }] })(left ? 0 : (-1 as 0)), /then items in another call/, /^pass attachments or items, not both/],
     ["more frames in view than fit", frames(5), /pass their frameIds to see them/, /2 more frame\(s\) are in view but were not rendered/],
     ["no frame in view", frames(0), /pass frameIds \(get_canvas lists the frames\)/, /you have seen nothing; .*say you cannot see one/],
     ["a skipped site this run built", site((own) => [own], lastSite), /"own\. View it in another call"/, /"own/],
@@ -276,6 +275,11 @@ describe("hints to look again", () => {
     expect(none).not.toMatch(hint);
     for (const text of [more, none]) { expect(text).toMatch(always); expect(text).not.toContain('"again"'); }
     expect(none).not.toMatch(/another call|again|Request fewer|site views/);
+  });
+
+  it("refuses attachments with items without suggesting another look, whether or not one is left", async () => {
+    const both = items({}, { attachments: [1], items: [{ itemId: "a" }] });
+    expect([await both(1), await both(-1 as 0)]).toEqual(Array(2).fill("pass attachments or items, not both"));
   });
 
   it("offers another look at the site it built, not at the frame beside it, once only site views remain", async () => {
