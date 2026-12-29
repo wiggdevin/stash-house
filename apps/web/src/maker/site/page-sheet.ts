@@ -1,6 +1,7 @@
 import sharp, { type OverlayOptions } from "sharp";
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
+import { motionOffProblems } from "./motion-off";
 import type { SiteFacts } from "./position";
 
 /** Longest side of the sheet. An agent judges small type and spacing from it, so it is larger than other views. */
@@ -91,13 +92,14 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
   }
   const grid = sheetGrid(shots.length, view, sheetScale(view.width, close));
   const bytes = await sheetJpeg(await laySheet(await Promise.all(shots.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
-  const note = unseen(travel, stops, view.height);
+  const note = unseen(travel, stops, view.height), motionOff = close ? [] : await motionOffProblems(page);
   const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: wanted[i]!, percent: Math.round(share * 100) }] : []));
   return {
     bytes,
     facts: {
       viewport: size.viewport, scrollWidth: size.scrollWidth, ...(size.scrollWidth > size.viewport ? { overflow: `index overflows ${size.viewport} by ${size.scrollWidth - size.viewport} px` } : {}),
       progress: null, travel, ...(note ? { note } : {}), counts: [], stops, ...(close ? { shownStops: wanted } : {}), screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
+      ...(motionOff.length ? { motionOff } : {}),
     },
   };
 }
