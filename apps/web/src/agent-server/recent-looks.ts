@@ -1,4 +1,4 @@
-import { getStore } from "@stash/data";
+import { getStore, MakeStore } from "@stash/data";
 import type { StoreScope } from "@stash/schema";
 import { findSummary } from "@/library/server/catalog";
 
@@ -24,11 +24,9 @@ export function colorFamily(hex: string): string | null {
 /** Colours and typefaces of the sites this user made last, so that the next one is not the same page again. */
 export function recentLooks(scope: StoreScope): RecentLooks | null {
   const store = getStore(scope);
-  const rows = store.prepare(`SELECT title, json_extract(json,'$.spec.palette') AS palette, json_extract(json,'$.spec.fontItemIds') AS fonts FROM (SELECT title, json FROM makes
-    WHERE workspace_id=:workspace AND created_by=:actor AND make_type='site' AND rev>0 ORDER BY created_at DESC LIMIT ?)`).all(SITES_MAX) as { title: string; palette: string | null; fonts: string | null }[];
   // An item that is no font family sets no type: the build leaves it out.
   const font = (id: string) => { const item = findSummary(id, store); return item?.kind === "font-family" ? item.title : []; };
-  const sites = rows.flatMap((r) => (r.palette ? { name: r.title.replace(/\s+/g, " ").trim().slice(0, NAME_MAX), colors: JSON.parse(r.palette) as string[], fonts: (JSON.parse(r.fonts ?? "[]") as string[]).flatMap(font) } : []));
+  const sites = new MakeStore(store).recentSites(SITES_MAX).flatMap((s) => (s.palette.length ? { name: s.title.replace(/\s+/g, " ").trim().slice(0, NAME_MAX), colors: s.palette, fonts: s.fontItemIds.flatMap(font) } : []));
   if (sites.length < HABIT_MIN) return null;
   const habits = (values: (s: (typeof sites)[number]) => string[], max: number) => {
     const count = new Map<string, number>();
