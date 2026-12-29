@@ -157,12 +157,42 @@ it.skipIf(!resolveChromium())("clips absolute and fixed words by the boxes that 
   expect(await motionOff(f)).toEqual(collide);
   await f.write(box("relative overflow-hidden", "absolute"));
   expect(await motionOff(f)).toEqual(cut);
-  // fixed words are placed against the window, unless a box around them is moved
+  // fixed words are placed against the window, unless a box around them is moved, so this box does not cut them away
   await f.write(box("relative overflow-hidden", "fixed"));
-  expect(await motionOff(f)).toEqual(collide);
+  expect(await motionOff(f)).toBeUndefined();
   f.restart(); // one run builds four times at most
   await f.write(box("translate-x-0 overflow-hidden", "fixed"));
   expect(await motionOff(f)).toEqual(cut);
+}, 60000);
+
+/** Something at the top of a long page whose lines are so close that no gap is left for its words to fall into. */
+const over = (top: string) => `<div class="text-2xl leading-none">${top}${Array.from({ length: 80 }, (_, i) => `<p>Line ${i} of a long page</p>`).join("")}</div>`;
+
+it.skipIf(!resolveChromium())("lets a bar that stays on screen pass over the page, and still compares the words inside it", async () => {
+  const f = setup();
+  await f.write(over('<div class="fixed left-0 top-0 w-full bg-white">Menu and more</div>'));
+  expect(await motionOff(f)).toBeUndefined();
+  await f.write(over('<header class="sticky top-0 bg-white">Menu and more</header>'));
+  expect(await motionOff(f)).toBeUndefined();
+  await f.write(over('<div class="sticky top-0 bg-white"><nav>Menu and more</nav></div>'));
+  expect(await motionOff(f)).toBeUndefined();
+  await f.write(over('<div class="fixed left-0 top-0 w-full bg-white"><p class="absolute left-0 top-0">Shop</p><p class="absolute left-0 top-0">Bag</p></div>'));
+  expect(await motionOff(f)).toEqual(['With motion off, "Shop" lies on "Bag".']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("still names words that pile up in cards that stick, and fixed words that a moved box carries along", async () => {
+  const f = setup();
+  const cards = (wrap: string) => `<div class="text-2xl">${["First card", "Second card"].map((t) => `<article class="sticky top-0 h-96"><${wrap}>${t}</${wrap}></article>`).join("")}<div class="h-[2000px]"></div></div>`;
+  const piled = ['With motion off, "First card" lies on "Second card".'];
+  await f.write(cards("p"));
+  expect(await motionOff(f)).toEqual(piled);
+  await f.write(cards("header"));
+  expect(await motionOff(f)).toEqual(piled);
+  // sticking alone does not make a bar
+  await f.write(over('<article class="sticky top-0">Lone card</article>'));
+  expect((await motionOff(f))?.[0]).toMatch(/^With motion off, "Lone card" lies on "Line \d+ of a long page"\.$/);
+  await f.write('<div class="relative h-96 text-2xl"><div class="translate-x-0"><p class="fixed left-0 top-20">Carried</p></div><p class="absolute left-0 top-20">Under it</p></div>');
+  expect(await motionOff(f)).toEqual(['With motion off, "Carried" lies on "Under it".']);
 }, 60000);
 
 it.skipIf(!resolveChromium())("lets a second label that waits for a hover be, and still names words a closed box hides", async () => {

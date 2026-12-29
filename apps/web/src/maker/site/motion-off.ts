@@ -18,10 +18,22 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
     await settlePage(page, 0);
     const { lines, more } = (await page.evaluate(({ most, pairsMax }: { most: number; pairsMax: number }) => {
       const short = (t: string) => (t.length > 40 ? `${t.slice(0, 40)}…` : t);
-      type Word = { n: number; text: string; left: number; top: number; right: number; bottom: number };
+      type Word = { n: number; text: string; bar: boolean; left: number; top: number; right: number; bottom: number };
       const words = new Map<string, Word>(), over = new Set<string>(), shown: { el: Element; text: string }[] = [], lost = new Map<Element, Set<string>>();
       // Absolute and fixed words are clipped by what they are placed against, whatever other boxes stand around them.
       const outer = (p: Element) => (/absolute|fixed/.test(getComputedStyle(p).position) ? (p as HTMLElement).offsetParent ?? null : p.parentElement);
+      // Whether something sits in a bar that stays on screen: fixed there, or a sticky header or menu. Scene stages and stacked cards stick too, and are not bars.
+      const bars = new Map<Element, boolean>();
+      const inBar = (p: Element | null): boolean => {
+        if (!p) return false;
+        const known = bars.get(p);
+        if (known !== undefined) return known;
+        const { position } = getComputedStyle(p);
+        const bar = position === "fixed" ? !(p as HTMLElement).offsetParent // in a moved box it goes with the page
+          : position === "sticky" && !p.matches(".sc-stage") && Boolean(p.closest("header,nav") ?? p.querySelector("header,nav"));
+        bars.set(p, bar || inBar(p.parentElement));
+        return bars.get(p)!;
+      };
       const pen = document.createElement("canvas").getContext("2d");
       // A line's box is taller than its letters, so the lines of a tight heading have boxes that overlap while no letter touches.
       const ink = (r: DOMRect, text: string, style: CSSStyleDeclaration) => {
@@ -53,7 +65,7 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
         }
         if (rects.length) shown.push({ el, text });
         for (const r of rects) {
-          const word = { n, text, left: Math.max(r.left, view.left), top: Math.max(r.top, view.top), right: Math.min(r.right, view.right), bottom: Math.min(r.bottom, view.bottom) };
+          const word = { n, text, bar: inBar(el), left: Math.max(r.left, view.left), top: Math.max(r.top, view.top), right: Math.min(r.right, view.right), bottom: Math.min(r.bottom, view.bottom) };
           const key = [text, word.left, word.top, word.right, word.bottom].join("|");
           if (!words.has(key)) words.set(key, word);
         }
@@ -69,6 +81,8 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
         for (let k = i + 1; k < down.length && down[k]!.top < a.bottom && over.size <= most && pairs < pairsMax; k++, pairs++) {
           const b = down[k]!, low = Math.min(a.bottom - a.top, b.bottom - b.top);
           if (a.n === b.n || Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 4 || Math.min(a.bottom, b.bottom) - b.top <= low * 0.3) continue;
+          // a bar passes over the page with motion on as well
+          if (a.bar !== b.bar) continue;
           // the same words almost in the same place are a glow or a shadow
           if (a.text === b.text && (["left", "top", "right", "bottom"] as const).every((side) => Math.abs(a[side] - b[side]) < low * 0.2)) continue;
           const [first, second] = a.n < b.n ? [a, b] : [b, a];
