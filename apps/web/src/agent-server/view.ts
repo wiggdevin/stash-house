@@ -332,7 +332,7 @@ function appScreenOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, review
   if (!make || make.canvasId !== canvasId || make.makeType !== "site" || !make.frameId || make.rev < 1) return undefined;
   const grant = reviews.get(make.frameId) ?? run.siteReads?.get(make.frameId);
   if (grant ? grant.makeId !== make.id || grant.rev !== make.rev : !run.canvasSiteReads) return undefined;
-  return { makeId: make.id, rev: make.rev, file: `${f.sitePage}.html` };
+  return { ownerId: make.frameId, makeId: make.id, rev: make.rev, file: `${f.sitePage}.html` };
 }
 
 export async function viewFrames(
@@ -367,7 +367,10 @@ export async function viewFrames(
     }
     if (!preview && !timesMs && snap.frame.id === frameId) {
       const screen = appScreenOf(run, snap, canvasId, reviews.frames);
-      if (screen) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
+      // The app's own frame must still be on the canvas and hold this app, as it must for a person to see the screen.
+      const owner = screen && await (deps.read ?? readFrame)(canvasId, screen.ownerId).catch(() => null);
+      assertActive(run, signal);
+      if (screen && owner && siteMakeOf(run, owner, canvasId, screen)) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
     }
     if (!preview && snap.frame.makeType === "site") {
       if (isSitePageView(snap.frame)) { skip(`a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }

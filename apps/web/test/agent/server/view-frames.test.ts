@@ -217,6 +217,14 @@ describe("POST /api/agent/view { frames }, site read grants & peer sites", () =>
 
     urls.length = 0;
     const no = async (r: LiveRun, f: string) => (await viewFrames(r, [f], ORIGIN, deps)).images.length;
+    // The app's own frame is gone, or holds another site: its screens no longer show.
+    const home = all.home!;
+    for (const changed of [undefined, frame("home", { makeType: "site", makeId: `m_${"9".repeat(32)}`, device: "iphone" } as Partial<FrameNode>)]) {
+      all.home = changed!;
+      expect(await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera")).toBe(0);
+    }
+    all.home = home;
+    expect(urls).toEqual([]);
     expect([await no(mkRun(), "camera"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "site"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "odd")]).toEqual([0, 0, 0]);
     makes.update(id, {}, { bumpRev: true });
     expect([await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera"), urls]).toEqual([0, []]);
