@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { CANVAS_SPEC, CanvasItemNodeSchema, ITEM_KINDS, WORLD_LIMIT } from "@stash/schema";
 import {
   addText, agentCreateSection, agentOrigin, agentPlaceItem, canvasDocName, createCanvasDoc,
-  createFrame, createSection, createUndoManager, duplicate, findFreeCentre, FRAME_LABEL_CLEARANCE, frameChildIds, get,
+  createFrame, createSection, createUndoManager, duplicate, findFreeCentre, FRAME_LABEL_CLEARANCE, placeGenerationPlaceholder, frameChildIds, get,
   getFrame, groupNodes, hasNode, listFrames, listItemNodes, LOCAL, ops, parseDocumentName,
   partsOf, PLACEMENT_GAP, placedSize, placeItemFree, placeItemOnce, removeOwnNodes, reorder,
   root, SERVER, setBounds, setItemParts, setLocked, setParent, showSitePages, slotNodeId,
@@ -409,6 +409,21 @@ describe("findFreeCentre around frame titles", () => {
     expect(moved).not.toEqual(near);
     const overlapsX = Math.abs(moved.x) < 540 + 150;
     expect(!overlapsX || moved.y + 100 <= -540 - FRAME_LABEL_CLEARANCE || moved.y - 100 >= 540).toBe(true);
+  });
+
+  it("moves an agent's placeholder off a title and leaves the user's where asked", () => {
+    const x = 0, y = -720, input = { itemId: "u_x", jobId: "g_x", name: "n", width: 320, height: 320, x, y };
+    const user = scene(), agent = scene();
+    const u = placeGenerationPlaceholder(user, input, SERVER), a = placeGenerationPlaceholder(agent, input, agentOrigin("chat"));
+    expect(art(user, u)).toMatchObject({ left: x, top: y });
+    expect(art(agent, a)!.top).not.toBe(y);
+  });
+
+  it("ignores layers inside a frame, whose x and y are not canvas positions", () => {
+    const doc = createCanvasDoc(), far = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 9000, y: 9000 }, U);
+    addText(doc, { frameId: far, x: 0, y: 0, width: 400, height: 200, text: "layer" }, U);
+    const near = { x: 100, y: 100 };
+    expect(findFreeCentre(doc, { near, width: 300, height: 200, labels: "frame" })).toEqual(near);
   });
 
   it("gives a new frame room for its own title below what is there", () => {

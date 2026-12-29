@@ -423,8 +423,9 @@ async function siteKnown(base: string, makeId: string, waitMs: number, stop?: Ab
   const onStop = () => abort.abort();
   stop?.addEventListener("abort", onStop, { once: true });
   try {
-    const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}/site`, scopeOfBase(base)), { signal: abort.signal });
-    return res.ok ? true : res.status === 404 ? false : null;
+    const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}/site`, scopeOfBase(base)), { signal: abort.signal, cache: "no-store" });
+    // 400 is the answer for a make that is not a site.
+    return res.ok ? true : res.status === 404 || res.status === 400 ? false : null;
   } catch {
     return null;
   } finally {
@@ -1712,6 +1713,9 @@ function normalizePathname(pathname: string): string {
   return out.length > 1 ? out.replace(/\/+$/, "") || "/" : out;
 }
 
+/** normalizePathname with runs of slashes made one, as the server routes them: for deciding what a path is. */
+const collapsedPath = (pathname: string) => normalizePathname(pathname).replace(/\/{2,}/g, "/");
+
 const workspaceOf = (pathname: string) => /^\/w\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1] ?? null;
 
 /** Same serialized path in the same workspace: encoded separators (%2F) and trailing slashes are distinct. */
@@ -2192,7 +2196,7 @@ function navigationTarget(href: string, meta: ClientCommandMeta): { target: stri
   if (!url) return { refused: failure("invalid_href", "Only in-app paths are allowed") };
   // A route handler is not a page: Next would leave the app to load it (a file, an export, a sign-in), and the tab
   // would unload before it could acknowledge anything.
-  const path = normalizePathname(unscopedPath(url.pathname));
+  const path = collapsedPath(unscopedPath(url.pathname));
   if (isRouteHandlerPath(path)) {
     // The agent sees only the error text, so a site's preview file is answered with the page that opens the site.
     const site = MakeIdSchema.safeParse(SITE_FILE_RE.exec(path)?.[1]);
@@ -2679,18 +2683,6 @@ export async function executeClientCommand(
         if (!getFollowAgent()) return skipped();
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const what = `navigation to ${target}`;
-        const siteId = SITE_PAGE_RE.exec(normalizePathname(unscopedPath(expected.pathname)))?.[1];
-        if (siteId !== undefined) {
-          const known = MakeIdSchema.safeParse(siteId).success
-            ? await siteKnown(meta.base, siteId, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()), meta.signal)
-            : false;
-          // Stopped during the lookup: the run's command does nothing more, and nothing is acknowledged.
-          if (cancelled()) return dropped("the site was not opened");
-          if (newestActed > turn) return finish(supersededFailure(what, target));
-          if (pastDeadline(meta.expiresAt)) return finish(expiredFailure(what, target));
-          if (known === null) return finish(failure("unavailable", "The site could not be read to check it; nothing was opened.", { requested: command.href }));
-          if (!known) return finish(failure("invalid_href", `This workspace has no site ${siteId.slice(0, 80)}; nothing was opened.`, { requested: command.href }));
-        }
         const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
         if (earlier.waited !== "over") return earlierFailure(earlier, what, target);
         const stop = notToAct(what, target);
@@ -2698,6 +2690,24 @@ export async function executeClientCommand(
         // Follow may have been turned off while the command waited.
         if (!getFollowAgent()) return skipped();
         if (personNavigationPending()) return personPendingFailure(what, target);
+        // Checked last, after any wait, so the answer is as fresh as it can be when the push goes out.
+        const siteId = SITE_PAGE_RE.exec(collapsedPath(unscopedPath(expected.pathname)))?.[1];
+        if (siteId !== undefined) {
+          const asked = workspaceOf(window.location.pathname);
+          const known = MakeIdSchema.safeParse(siteId).success
+            ? await siteKnown(meta.base, siteId, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()), meta.signal)
+            : false;
+          // The lookup took time: everything that stops a command is asked again.
+          const late = notToAct(what, target);
+          if (late) return late;
+          if (!getFollowAgent()) return skipped();
+          if (personNavigationPending()) return personPendingFailure(what, target);
+          // The person switched workspace during the lookup: a push would take them back out of it.
+          if (workspaceOf(window.location.pathname) !== asked)
+            return finish(failure("superseded", `The workspace changed while the site was being checked, so ${what} did not run; nothing was changed.`, { requested: command.href }));
+          if (known === null) return finish(failure("unavailable", "The site could not be read to check it; nothing was opened.", { requested: command.href }));
+          if (!known) return finish(failure("invalid_href", `This workspace has no site ${siteId.slice(0, 80)}; nothing was opened.`, { requested: command.href }));
+        }
         const beforeRev = readRevision();
         // On an item's own full page (shown, not a not-found page) the address already matches. In-app navigation to it
         // shows the item in the modal, so arrival is the modal, not the address.

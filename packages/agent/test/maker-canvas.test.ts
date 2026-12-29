@@ -314,3 +314,16 @@ describe("create_frame keeps frame titles readable", () => {
     }
   });
 });
+
+describe("agent cards keep frame titles readable", () => {
+  it("moves a card asked for over a frame's title, and keeps a clear x/y", async () => {
+    const { ctx } = makeCtx();
+    await H.create_frame(ctx, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 });
+    const over = (await H.add_card(ctx, { cardKind: "note", title: "n", x: 0, y: -650 })) as { card: { x: number; y: number }; note?: string };
+    expect(over.note).toMatch(/Moved from the x\/y asked for/);
+    expect(Math.abs(over.card.x) >= 540 + 140 || over.card.y + 100 <= -540 - 144 || over.card.y - 100 >= 540).toBe(true);
+    const clear = (await H.add_card(ctx, { cardKind: "note", title: "n", x: 2000, y: 0 })) as { card: { x: number; y: number }; note?: string };
+    expect(clear.card).toMatchObject({ x: 2000, y: 0 });
+    expect(clear.note).toBeUndefined();
+  });
+});

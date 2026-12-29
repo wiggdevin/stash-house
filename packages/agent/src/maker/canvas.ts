@@ -104,9 +104,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
       let at: { x: number; y: number }, moved = false;
       if (input.x !== undefined && input.y !== undefined) {
         // kept exactly unless the frame would cover a node or a frame's title, or have its own covered; sections may hold it
-        const spot = { near: { x: input.x, y: input.y }, width, height, exclude: [...doc.getMap("sections").keys()], labels: "frame" as const };
+        const near = { x: r(input.x), y: r(input.y) };
+        const holds = obstacles(doc).filter((b) => doc.getMap("sections").has(b.id)
+          && near.x - width / 2 >= b.left && near.x + width / 2 <= b.left + b.width && near.y - height / 2 >= b.top && near.y + height / 2 <= b.top + b.height);
+        const spot = { near, width, height, exclude: holds.map((b) => b.id), labels: "frame" as const };
         at = findFreeCentre(doc, { ...spot, gap: 0 });
-        moved = at.x !== input.x || at.y !== input.y;
+        moved = at.x !== near.x || at.y !== near.y;
         if (moved) at = findFreeCentre(doc, { ...spot, gap: PLACEMENT_GAP * 4 });
       } else {
         const band = bandOf(ctx.config.context.visible), obs = obstacles(doc);

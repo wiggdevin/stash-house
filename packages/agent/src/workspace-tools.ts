@@ -1,5 +1,5 @@
 import {
-  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
+  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre, GROUP_PAD,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
@@ -178,6 +178,7 @@ function layoutPositions(
   sizes: { width: number; height: number; x?: number; y?: number }[],
   layout: "grid" | "row" | "column" | "free",
   gap: number,
+  pad = 0,
 ): { x: number; y: number }[] {
   if (layout === "free") {
     return sizes.map((s) => ({
@@ -197,7 +198,7 @@ function layoutPositions(
   if (layout === "row") {
     const totalW = sizes.reduce((a, s) => a + s.width, 0) + Math.max(0, sizes.length - 1) * gap;
     const maxH = Math.max(...sizes.map((s) => s.height));
-    const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + maxH / 2 }, width: totalW, height: maxH, gap , labels: "card" });
+    const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + maxH / 2 }, width: totalW + pad * 2, height: maxH + pad * 2, gap, labels: "card" });
     let cursorX = center.x - totalW / 2;
     return sizes.map((s) => {
       const cx = cursorX + s.width / 2;
@@ -209,7 +210,7 @@ function layoutPositions(
   if (layout === "column") {
     const maxW = Math.max(...sizes.map((s) => s.width));
     const totalH = sizes.reduce((a, s) => a + s.height, 0) + Math.max(0, sizes.length - 1) * gap;
-    const center = findFreeCentre(doc, { near: { x: near.x + maxW / 2, y: near.y + totalH / 2 }, width: maxW, height: totalH, gap , labels: "card" });
+    const center = findFreeCentre(doc, { near: { x: near.x + maxW / 2, y: near.y + totalH / 2 }, width: maxW + pad * 2, height: totalH + pad * 2, gap, labels: "card" });
     let cursorY = center.y - totalH / 2;
     return sizes.map((s) => {
       const cy = cursorY + s.height / 2;
@@ -230,7 +231,7 @@ function layoutPositions(
   });
   const totalW = colWidths.reduce((a, w) => a + w, 0) + Math.max(0, cols - 1) * gap;
   const totalH = rowHeights.reduce((a, h) => a + h, 0) + Math.max(0, rows - 1) * gap;
-  const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + totalH / 2 }, width: totalW, height: totalH, gap , labels: "card" });
+  const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + totalH / 2 }, width: totalW + pad * 2, height: totalH + pad * 2, gap, labels: "card" });
   const x0 = center.x - totalW / 2, y0 = center.y - totalH / 2;
   const colOffsets: number[] = [];
   let accX = x0;
@@ -690,6 +691,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
             toPlace.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
             layout,
             gap,
+            sectionSlot ? GROUP_PAD : 0,
           )
         : [];
 

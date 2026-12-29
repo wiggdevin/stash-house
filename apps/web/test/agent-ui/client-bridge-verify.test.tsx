@@ -458,13 +458,31 @@ describe("navigate is acknowledged only once the browser is there", () => {
   it("does not report a site opened that this workspace does not have, or that it could not check", async () => {
     const MAKE = `m_${"a".repeat(32)}`;
     const router = routerTo();
-    const answers: [string, () => Response][] = [["invalid_href", () => json({ error: "not found" }, 404)], ["unavailable", () => json({ error: "down" }, 500)]];
+    const answers: [string, () => Response][] = [["invalid_href", () => json({ error: "not found" }, 404)], ["invalid_href", () => json({ error: "not a site" }, 400)], ["unavailable", () => json({ error: "down" }, 500)]];
     for (const [reason, answer] of answers) {
       mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), [`GET /api/makes/${MAKE}/site`]: answer });
       expect(await run({ type: "navigate", href: `/makes/site/${MAKE}` }, { router })).toMatchObject({ ok: false, result: { reason } });
     }
+    // Doubled slashes do not slip past the page check or the file guard.
+    for (const href of [`/makes/site//${MAKE}`, `/makes/site/${MAKE}//1/index.html`])
+      expect(await run({ type: "navigate", href }, { router }), href).toMatchObject({ ok: false });
     expect(router.push).not.toHaveBeenCalled();
     expect(here()).toBe("/");
+  });
+
+  it("does not push back into a workspace the person left while the site was checked", async () => {
+    const MAKE = `m_${"a".repeat(32)}`;
+    nextAt("/w/ws1/");
+    const router = routerTo(), answer = deferred<Response>();
+    const f = mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), [`GET /api/w/ws1/makes/${MAKE}/site`]: () => answer.promise });
+    const ack = run({ type: "navigate", href: `/makes/site/${MAKE}` }, { router });
+    await vi.waitFor(() => expect(f.find("GET", `/api/w/ws1/makes/${MAKE}/site`)).toHaveLength(1));
+    // The person switches workspace while the answer is on its way.
+    nextGo("/w/ws2/");
+    await vi.waitFor(() => expect(window.location.pathname).toBe("/w/ws2/"));
+    answer.resolve(json({}));
+    expect(await ack).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("refuses a command past its deadline before navigating", async () => {
