@@ -12,7 +12,7 @@ export const brand = `Brand and identity
 9. Voice: a few lines the brand would say, each beside one it would not.
 10. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives, with its clear space, smallest size and how it sits on light, dark and pictures. Without one, set the name in a chosen font and call it a wordmark draft.
 11. Show the brand in use on two or three real things, and make one of them the hardest: something tiny, something crowded with facts, or a format nobody planned for.
-12. Build a guide around the decisions someone has to make. For each: the rule, its exact values, a worked example, where it breaks and what to do instead. The guide is itself an example of the identity. Test it by making two unlike real things from it, one of them the hardest: every choice the rules left open is a missing instruction, so add it.
+12. Build a guide around the decisions someone has to make. For each: the rule, its exact values, a worked example, where it breaks and what to do instead. The guide is itself an example of the identity. Test it by making two unlike real things from it, one of them the hardest: every choice the rules left open is a missing instruction, so add it. Then check each example against the rule beside it, and each value against every other place it appears.
 - For the kit itself, build the pages with make_brand_kit.
 - For a guide to read online, build a site with build_site.
 - Look at the result with view_frame and fix weak contrast, crowding, missing rules and any page that looks like a template.`;
@@ -22,13 +22,13 @@ export const ad = `Ads and social posts
 2. Find the angle before the layout: the problem, the result, the proof, a comparison, a demonstration, the moment of use, an unexpected truth. Choose the one that would make this person stop, and that only this product can claim.
 3. Choose what carries it: a picture, a line, the product doing something, or a contrast between two things. Words and picture do different jobs. If the headline only describes the picture, change one of them.
 - When a picture carries it, find it with search_library and look at it with view_items before you place it. Do not use a flat box or a gradient in its place.
-4. Use the fewest parts that do the job, and give each a clear rank. Someone who sees it for one second should still know who it is from: by its look, not only by a logo in the corner.
+4. Use the fewest parts that do the job, and give each a clear rank. Someone who sees it for one second should still know what is offered and who it is from: plain words close to the main line and a look of its own, not only a logo or a strip at the foot.
 5. A set has one thing that never changes (a crop, an arrangement, a voice, a colour with a job) and a different argument in each piece. Put them in a row: one family, and no two the same ad. Prove only with facts the user gave: no invented offers, prices, reviews, counts or deadlines.
 - Build it with compose_ad, or in a create_frame ad frame when the layout needs to be your own.
 6. Design each size again instead of cropping one. On 9:16 keep words and logos out of the top 14% and the bottom 20%, where the app puts its own buttons. Check that it reads at the size of a thumb.
 7. Words over a picture sit on a calm part of it, or on something that belongs to the design and keeps them readable.
 8. A moving ad: something happens in the first second, it makes sense without sound, and it ends on a still frame with the name and what to do.
-- Look at each finished frame with view_frame, small and large. Fix cut words, a covered face or product, weak contrast and anything that competes with the main point.
+- Look at each finished frame with view_frame, at the width of a phone and large. Name the worst fault in each (a point that comes late, small facts, cut words, a covered face or product, weak contrast, two things shouting), fix it and look again. Then look at the set together.
 9. When asked for copy only, give the lines in chat, grouped by angle, and offer to build them.`;
 
 export const storyboard = `Storyboard, shot list or video prompt
@@ -47,9 +47,9 @@ export const storyboard = `Storyboard, shot list or video prompt
 export const motion = `Motion and animation
 1. Know which kind it is: an answer to a touch, movement on a page as people scroll, a piece that stands alone (a title, a logo, a social clip, an MP4), or a match to a reference.
 - For a match to a video, look at its frames in time order with view_items and a motion window, and note start, end, length and easing for each part. Measure, do not assume.
-2. For a piece that stands alone, settle where it plays, its shape, length, frame rate, and whether anyone will hear it. Then write the beats before you move a layer: the second it starts, what is on screen, what changes and why. The first frame already gives a reason to stay. Mark each hold, and shorten it when the viewer has finished reading or seeing the change. A piece that tells something has one turn; a loop, a sign or a demonstration may need none. It ends on a frame that holds, with the name or the point.
+2. For a piece that stands alone, settle where it plays, its shape, length, frame rate, and whether anyone will hear it. Then write the beats before you move a layer: the second it starts, what is on screen, what changes and why. The first frame already gives a reason to stay, and within the first quarter someone who knows nothing can say what the thing is. Mark each hold, and shorten it when the viewer has finished reading or seeing the change. A piece that tells something has one turn; a loop, a sign or a demonstration may need none. It ends on a frame that holds, with the name or the point.
 3. Give the movement a character that comes from the subject (heavy, quick, precise, drifting, playful) and take speed, distance, easing and overshoot from it. Keep that character from start to end.
-4. One thing leads the eye at a time, and the rest supports it. Plan entrances, overlaps, holds and exits together: each new thing starts from where the eye already is. Join two scenes on a shared shape, place, direction or colour, or cut hard on purpose. To show a change, keep the thing in the same position across the cut.
+4. One thing leads the eye at a time, and the rest supports it: when many parts could move, one moves and the others answer or wait. Plan entrances, overlaps, holds and exits together: each new thing starts from where the eye already is. Join two scenes on a shared shape, place, direction or colour, or cut hard on purpose. To show a change, keep the thing in the same position across the cut.
 5. Hold. Words stay still long enough to read once they have arrived, about one second for every three words. Contrast of fast and still is what gives rhythm.
 6. In an interface: small answers 120 to 200 ms, things that open 200 to 350 ms, large changes 500 to 900 ms, ease out coming in and ease in leaving. A film sets its own times from its beats.
 7. In a loop the last frame meets the first in place, speed and light.
