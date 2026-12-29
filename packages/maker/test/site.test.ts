@@ -10,6 +10,7 @@ import {
   sanitizeFragment, sectionRange, SELECTION_SCRIPT, SELECTION_SCRIPT_HASH, SITE_PREVIEW_CSP, SiteExportError, specMediaRefs,
 } from "../src/site";
 import { buildRev, tmpDir } from "./site-browser";
+import { SCENE_START_CSS } from "../src/site/scroll";
 
 const pages = new Set(["index", "about"]);
 let seq = 0;
@@ -248,6 +249,8 @@ describe("buildSite, edit, preview, export & keyed sections", () => {
     const next: SiteSpec = { ...legacy, pages: legacy.pages.map((p) => ({ ...p, sections: p.sections.map((s) => (s.key === "team" ? { ...s, html: `<section class="py-12"><h2 class="text-4xl">New team</h2><a href="index#work">Work</a></section>` } : s)) })) };
     await rebuildSiteSection({ spec: next, key: "team", current: b.current, outDir: join(root, "rebuilt"), mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
     for (const f of readdirSync(join(root, "rebuilt")).sort()) if (f.endsWith(".html") || f === "styles.css") files[`rebuild-${f}`] = readFileSync(join(root, "rebuilt", f), "utf8");
-    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v)]))).toEqual(GOLDEN[mode]);
+    // The scene start rule came later; without it the bytes are the ones that older sites hold (cssMatchesBase).
+    for (const f of ["styles.css", "rebuild-styles.css"]) expect(files[f]!.includes(SCENE_START_CSS)).toBe(mode === "scroll");
+    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v.replace(SCENE_START_CSS, ""))]))).toEqual(GOLDEN[mode]);
   });
 });
