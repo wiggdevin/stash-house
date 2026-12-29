@@ -1,6 +1,6 @@
 import { AGENT_TOOL_NAMES, DESIGN_SKILL_NAMES, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, type DesignSkill } from "@stash/schema";
 import { describe, expect, it } from "vitest";
-import { routeSkills, skillBlock, SKILLS_PER_MESSAGE, skillText, type SkillRequest } from "../src/skills";
+import { routeSkills, skillBlock, skillExtra, SKILLS_PER_MESSAGE, skillText, type SkillRequest } from "../src/skills";
 import { callMcpTool, makeTestCtx } from "./helpers";
 
 const site = { makeType: "site" }, phone = { makeType: "site", device: "iphone" };
@@ -409,6 +409,43 @@ describe("skill text", () => {
     expect(block).toContain("Motion for a website or landing page");
     expect(block.match(/<design_skill name="motion">/g)).toHaveLength(1);
     expect(skillBlock(["motion"], new Set<string>(AGENT_TOOL_NAMES))).not.toContain("Motion for a website or landing page");
+  });
+});
+
+describe("pictures made for a page", () => {
+  const all = new Set<string>(AGENT_TOOL_NAMES), HEAD = "Pictures made for a page";
+
+  it("goes with the website skill only, and only when the run can prepare a picture and put it in", () => {
+    for (const name of DESIGN_SKILL_NAMES) expect(skillBlock([name], all).includes(HEAD), name).toBe(name === "website");
+    expect(skillBlock(["website", "motion"], all).split(HEAD)).toHaveLength(2);
+    for (const missing of ["estimate_generation", "build_site", "read_site", "change_site"])
+      expect(skillBlock(["website"], new Set([...all].filter((t) => t !== missing))), missing).not.toContain(HEAD);
+    for (const list of [SEAT_RUN_TOOLS, FENCED_RUN_TOOLS]) expect(skillBlock(["website"], new Set<string>(list))).not.toContain(HEAD);
+    // An outside agent has no chat card to press Run on.
+    expect(skillExtra("website", null)).toBe("");
+  });
+
+  it("offers after the page stands, at most four, and leaves Run to the user", () => {
+    const text = skillExtra("website", all);
+    expect(text).toMatch(/stands without any\. Then offer made ones in the same turn: one to four, never more/);
+    expect(text).toMatch(/estimate_generation, loose: true and the aspect of its place/);
+    expect(text).toMatch(/the user presses Run to make them/);
+    expect(text).toMatch(/they do not show the user's real product, place, work or people/);
+    expect(text).toMatch(/No offer when the user wants no pictures/);
+    expect(text).toMatch(/by their numbers in refs, .* in one change_site call, keeping its words and links/);
+    expect(text).not.toMatch(/generate_image|remix_image/);
+    expect(Buffer.byteLength(text)).toBeLessThan(1_700);
+  });
+
+  it("comes along when the user asks for made pictures in the page this chat built", () => {
+    for (const message of ["Put these pictures in the page.", "Put picture 1 in the page.", "Put these 3 pictures in the page."])
+      expect(routeSkills({ message, lastBuilt: { makeType: "site" } }), message).toContain("website");
+  });
+
+  it("is in what get_design_skill gives for a website", async () => {
+    const run = await callMcpTool(makeTestCtx({ tools: AGENT_TOOL_NAMES }).ctx, "get_design_skill", { skill: "website" });
+    expect(run.text).toContain(HEAD);
+    expect((await callMcpTool(makeTestCtx({ tools: AGENT_TOOL_NAMES }).ctx, "get_design_skill", { skill: "picture" })).text).not.toContain(HEAD);
   });
 });
 
