@@ -63,7 +63,8 @@ export function scrollAttrOk(name: string, value: string): boolean {
   if (!Object.hasOwn(SCROLL_ALLOWED_ATTRS, name)) return false;
   const rule: ScrollAttrRule = SCROLL_ALLOWED_ATTRS[name as ScrollAttrName];
   const v = value.trim();
-  const num = (t: string, min: number, max: number) => /^-?\d+(\.\d+)?$/.test(t) && Number(t) >= min && Number(t) <= max;
+  // The runtime writes a count with as many decimals as it was given, and a number has 100 at most.
+  const num = (t: string, min: number, max: number) => /^-?\d+(\.\d{1,100})?$/.test(t) && Number(t) >= min && Number(t) <= max;
   if (rule.kind === "flag") return v === "";
   if (rule.kind === "enum") return rule.values.includes(v);
   if (rule.kind === "number") return num(v, rule.min, rule.max);
