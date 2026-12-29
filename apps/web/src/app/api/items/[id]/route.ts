@@ -35,8 +35,8 @@ function takesMedia(store: Store, id: string, before: unknown, after: unknown): 
     const ref = root === "store" ? path : root === "remote" ? url : undefined;
     return typeof ref === "string" ? [ref] : Object.values(v).flatMap(refs);
   };
-  const had = new Set(refs(before)), holders = store.prepare("SELECT id FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
-  return refs(after).some((ref) => !had.has(ref) && holders.all(JSON.stringify(ref)).some((row) => row.id !== id));
+  const had = new Set(refs(before)), holders = store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
+  return refs(after).some((ref) => !had.has(ref) && holders.all(JSON.stringify(ref)).some((row) => row.id !== id && refs(JSON.parse(String(row.json))).includes(ref)));
 }
 /**
  * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never

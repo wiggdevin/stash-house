@@ -10,7 +10,7 @@ export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS =
 const DIGEST_MAX_ROWS = 40, DIGEST_MAX_FRAMES = 8, BOARD_ALLOWED_MAX = 1000, CANVAS_READ_DEFAULT = 200, CANVAS_READ_MAX = 500;
 const FRAME_CHILDREN_READ_MAX = 40, CANVAS_FRAMES_READ_MAX = 50, SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-interface CanvasEntry { nodeId: string; itemId: string; createdBy: string | null; role?: string; note?: string; groupId?: string; groupName?: string; unlisted?: true; }
+interface CanvasEntry { nodeId: string; itemId: string; createdBy: string | null; role?: string; note?: string; groupId?: string; groupName?: string; frameId?: string; unlisted?: true; }
 interface DigestReference { role?: string; note?: string; group?: string; }
 interface DigestLayer { id: string; type: string; locked?: true; text?: string; itemId?: string; shape?: string; hex?: string; }
 interface DigestFrame {
@@ -88,7 +88,7 @@ export function canvasEntries(doc: Y.Doc): CanvasEntry[] {
   return [
     ...listItemNodes(doc).filter((n) => !n.genStatus || n.genStatus === "success").map((n) => ({ nodeId: n.id, itemId: n.itemId, createdBy: chosenBy(n), ...refOf(n), ...groupOf(n.parentId) })),
     ...listFrames(doc).flatMap((f, fi, frames) => frameChildren(doc, f.id).flatMap((n, i) =>
-      n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: chosenBy(n), ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
+      n.type === "layer" ? [{ nodeId: n.id, frameId: f.id, itemId: n.itemId, createdBy: chosenBy(n), ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
   ];
 }
 
@@ -221,7 +221,8 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     }
     const inFocus = new Set([...selectedNodes, ...(focus?.layerIds ?? [])]);
     const isFocused = (e: CanvasEntry) => inFocus.has(e.nodeId) || (e.groupId !== undefined && selectedNodes.has(e.groupId));
-    admit(entries, allowed, onCanvas, isFocused);
+    // Not focus.layerIds: selecting one layer brings its whole frame into focus, and its other layers were not selected.
+    admit(entries, allowed, onCanvas, (e) => [e.nodeId, e.groupId, e.frameId].some((id) => id !== undefined && selectedNodes.has(id)));
     const focused = entries.filter(isFocused);
     const picked = unique(focused.map((e) => e.itemId)), noted = focused.some((e) => e.role || e.note);
     const withRule = <T extends { digest: { note: string } | null }>(x: T): T => { if (noted && x.digest) x.digest.note = `${x.digest.note} ${REFERENCE_DIGEST_LINE}`; return x; };

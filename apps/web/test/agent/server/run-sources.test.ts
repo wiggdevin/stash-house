@@ -37,7 +37,7 @@ const generated = (sources: string[], canvasId: string, provider = "kie") => ite
 const saved = (canvasId: string, from: string[]) => item({ madeFrom: from.map((itemId) => ({ itemId, part: null, role: "media" })), sourceMeta: { makeId: "m_1", canvasId } });
 
 /** A run as the runner sets it up: the message's context, then the canvas as read when a check first misses. */
-async function run(entries: { itemId: string; createdBy: string | null }[], itemIds: string[] = [], selectedNodeIds: string[] = []) {
+async function run(entries: { itemId: string; createdBy: string | null; frameId?: string }[], itemIds: string[] = [], selectedNodeIds: string[] = []) {
   const req = { scope: { type: "canvas", canvasId: "c" }, message: "m", context: { surface: "canvas", selectedNodeIds, itemIds } } as ChatRequest;
   const nodes = () => entries.map((e, i) => ({ nodeId: `n${i}`, ...e }));
   const ins = await buildInspiration(scope, req, { agentOrigin: "agent:chat.now", readCanvas: async () => nodes() });
@@ -89,6 +89,12 @@ describe("what a run may use", () => {
     expect([await addLayer(live, swapped), await generate(live, swapped)]).toEqual([200, false]);
   });
 
+  it("selecting one layer of a frame does not select the others; selecting the frame does", async () => {
+    const image = item(), entries = [{ itemId: image, createdBy: "agent:chat.now", frameId: "f1" }];
+    expect(await generate(await run(entries, [], ["text-layer"]), image)).toBe(false);
+    expect(await generate(await run(entries, [], ["f1"]), image)).toBe(true);
+  });
+
   it("refuses a placeholder however many crops away", async () => {
     let id = generated([], "c", "mock");
     for (let i = 0; i < 25; i++) id = crop(id);
@@ -112,6 +118,8 @@ describe("what a run may use", () => {
     const patch = async (body: unknown) => (await PATCH(new Request(`http://127.0.0.1:5351/api/items/${mine}`, {
       method: "PATCH", headers: { host: "127.0.0.1:5351", "content-type": "application/json", "x-stash-agent-run": live.runId }, body: JSON.stringify(body),
     }), { params: Promise.resolve({ id: mine }) })).status;
+    const linked = item();
+    store.putItem({ ...store.getItem(linked)!, summary: fresh });
     const to = (path: string) => patch({ payload: { media: { root: "store", path }, width: 10, height: 10 } });
     expect([await to(other), await to(fresh)]).toEqual([403, 200]);
   });
