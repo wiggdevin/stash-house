@@ -24,7 +24,7 @@ Layout
 - Lines of reading text are 45 to 75 characters.
 - A menu that stays in view never lies over a heading or a picture's subject. On a long page let it scroll away, or keep its strip clear.
 - Pages cannot take typing. Offer ready choices to press, never "write your message".
-- Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
+- Phone width is designed, not shrunk: compose its strongest moments again instead of stacking every column into one long read. Base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
 A scroll scene is one tool among many, and most pages need none. Use one only when moving through it at their own speed shows the visitor something a still, a list or a short film cannot.
 - A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="2.5"><div data-sc-stage class="sc-stage bg-p1"><img class="sc-stage__poster" src="stash:ID" alt="What it shows"><video data-sc-scrub src="stash:ID" playsinline></video><div class="sc-copy sc-copy--lead" data-sc-cue="0 0.45"><h2>A short line</h2></div></div></section>. ID is the video's item id, the same on both, with no part after it.
