@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SCROLL_ALLOWED_ATTRS, SiteSpecSchema, type SiteSpec } from "@stash/schema";
 import { testChromium, testFfmpeg } from "./render-tools";
 import {
-  addRuntimeIntegrity, buildSite, cssProblems, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
+  addRuntimeIntegrity, buildSite, cssProblems, PLAY_FALLBACK_WARNING, ScrubEncodeError, encodePlayVideo, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
   readStoredScrollRuntime, rebuildSiteSection, runtimeIntegrity, sanitizeFragment, SCROLL_BODY_TAGS, SCROLL_FALLBACK_CSS,
   SCROLL_HEAD_TAGS, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_SITE_FILES,
   scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs,
@@ -217,4 +217,32 @@ describe("scrub encode", () => {
     const encOdd = await encodeScrubVideo(odd, cache);
     expect(execFileSync(bins!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", encOdd.video], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim()).toBe("852,480");
   }, 60_000);
+
+  it.skipIf(!ffmpeg)("makes a film that some browsers cannot play into one they can, with its sound, and leaves a good one alone", async () => {
+    const root = tmpDir(), deep = join(root, "deep.mp4"), good = join(root, "good.mp4"), cache = join(root, "cache");
+    const make = (...a: string[]) => execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1", "-f", "lavfi", "-i", "sine=duration=1", "-shortest", "-c:v", "libx264", ...a], { timeout: 60_000, killSignal: "SIGKILL" });
+    make("-pix_fmt", "yuv420p10le", "-c:a", "aac", deep); make("-pix_fmt", "yuv420p", "-c:a", "aac", good);
+    const film = (await encodePlayVideo(deep, cache))!, streams = execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", film], { encoding: "utf8" });
+    expect(streams.trim().split("\n")).toEqual(["h264,yuv420p", "aac"]);
+    expect([await encodePlayVideo(good, cache), await encodePlayVideo(join(root, "none.mp4"), cache)]).toEqual([null, null]);
+  }, 60_000);
+});
+
+describe("films the visitor plays", () => {
+  const spec = (html: string, mode: "static" | "scroll" = "static") => scrollSpec({ mode, pages: [{ path: "index", title: "Home", sections: [{ name: "Film", key: "film", html }] }] as SiteSpec["pages"] });
+  const PLAYER = `<section><video src="stash:vid_1" controls playsinline></video></section>`;
+  const run = async (html: string, encodePlay: (f: string) => Promise<string | null>, mode?: "scroll") => {
+    const root = tmpDir("stash-play-"), vid = join(root, "src.mp4"), play = join(root, "play.mp4"); writeFileSync(vid, "raw-video"); writeFileSync(play, "playable");
+    const b = await buildSite({ spec: spec(html, mode), outDir: join(root, "r1"), mediaDir: join(root, "media"), fonts: [], defaultFont: null, resolveMedia: (ref) => (ref.itemId === "vid_1" ? { file: vid, bytes: 9 } : null), encodePlay: (f) => encodePlay(f === vid ? play : f) });
+    const name = /src="media\/([^"]+\.mp4)"/.exec(readFileSync(join(root, "r1/index.html"), "utf8"))![1]!;
+    return { warnings: b.warnings, film: readFileSync(join(root, "media", name), "utf8") };
+  };
+  it("serves the copy every browser can play, on a still page and on a scrolling one", async () => {
+    expect((await run(PLAYER, async (f) => f)).film).toBe("playable");
+    expect((await run(PLAYER, async (f) => f, "scroll")).film).toBe("playable");
+  });
+  it("keeps the original and says so when the film cannot be converted", async () => {
+    const r = await run(PLAYER, async () => { throw new ScrubEncodeError("no"); });
+    expect([r.film, r.warnings.includes(PLAY_FALLBACK_WARNING)]).toEqual(["raw-video", true]);
+  });
 });

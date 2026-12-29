@@ -4,7 +4,7 @@ import { uuidv7 } from "@stash/doc";
 import { commitMakeVersion, getMakeVersion, getStore, listMakeVersions, MakeRevConflict, makePath, MakeStore, type Store } from "@stash/data";
 import {
   boundFontsOnDisk, BoundMediaMissing, buildSite, canonicalSiteSpec, copyScrollRuntime, cssMatchesBase, cssMediaNames,
-  encodeScrubVideo, exportSite, IOS_ICON_MEDIA, isScrollSiteDir, mediaBindingKey, newPlaceholderHits, pageFile, pageMediaNames, plainFile,
+  encodePlayVideo, encodeScrubVideo, exportSite, IOS_ICON_MEDIA, isScrollSiteDir, mediaBindingKey, newPlaceholderHits, pageFile, pageMediaNames, plainFile,
   readSiteBase, readStoredScrollRuntime, ScrollRuntimeError, ScrubEncodeError, scrubVideoRefs, SITE_NEEDS_REBUILD,
   SiteBuildError, SiteCssError, SiteExportError, SiteWriteError, verifySiteBase, writeSiteChange,
   type SiteBindings, type SiteBuildInput, type SiteBuildOutput, type SiteMediaUse, type SiteWriteOp,
@@ -232,7 +232,7 @@ function rethrowSiteError(e: unknown, batch = false): never {
 
 const commonBuild = (makeId: string, stage: string, newMedia: string, d: SiteDeps, store: Store, files: Map<string, Set<string>>, failed: string[]) => ({
   outDir: stage, mediaDir: siteMediaDir(makeId), resolveMedia: writeResolver(d, store, files),
-  defaultFont: defaultFontOf(d), tailwindDir: d.tailwindDir ?? siteTailwindDir(), encodeScrub: scrubEncoder(makeId, d, failed), newMediaDir: newMedia,
+  defaultFont: defaultFontOf(d), tailwindDir: d.tailwindDir ?? siteTailwindDir(), encodeScrub: scrubEncoder(makeId, d, failed), encodePlay: (file: string) => encodePlayVideo(file, siteScrubCacheDir(makeId)), newMediaDir: newMedia,
 });
 
 export async function buildSiteRev(storeScope: StoreScope, makeId: string, specIn: SiteSpec, opts: { expectRev?: number; source?: "spec" | "canvas"; deps?: SiteDeps; agent?: boolean } = {}): Promise<SiteWriteResponse> {

@@ -7,6 +7,7 @@ import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, page
 import { duplicateIdWarning, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
 import { IOS_ICON_MEDIA, IOS_ICON_NAMES, nearIconNames, verifiedIosIconFile } from "./icons";
+import { ScrubEncodeError } from "../clip/scrub-encode";
 import { compileSiteCss, isIosIconClass, type SiteFontFace } from "./tailwind";
 
 export class SiteBuildError extends Error {}
@@ -27,6 +28,8 @@ export interface SiteBuildInput {
   spec: SiteSpec; outDir: string; mediaDir: string; resolveMedia: (ref: MediaRef, slot?: MediaSlot) => ResolvedMedia | null;
   fonts: readonly SiteFontSource[]; defaultFont: { family: string; file: string } | null;
   tailwindDir?: string; maxBytes?: number; encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
+  /** A copy of a film every browser can play, or null when the film is fine as it is. */
+  encodePlay?: (file: string) => Promise<string | null>;
   source?: "spec" | "canvas"; popoverFallback?: boolean; storedBuild?: boolean; bindings?: SiteBindings; newMediaDir?: string; rebind?: ReadonlySet<string>;
 }
 export interface SiteBuildOutput { pages: SitePageInfo[]; bytes: number; warnings: string[]; sources: MadeFrom[]; bindings: SiteBindings; anchors: (string | null)[][]; }
@@ -96,6 +99,20 @@ async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMe
 }
 const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
   !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
+
+export const PLAY_FALLBACK_WARNING = "A film could not be converted, so the site uses the original file. Some browsers cannot play it.";
+/** Films the visitor plays, in a form every browser can play. A scrubbed film already is. */
+export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
+  if (!encodePlay) return resolve;
+  const plays = new Map<string, string>();
+  for (const { ref, slot } of uses) {
+    const found = slot === "image" ? null : resolve(ref, slot);
+    if (!found || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
+    try { const file = await encodePlay(found.file); if (file) plays.set(found.file, file); }
+    catch (e) { if (!(e instanceof ScrubEncodeError)) throw e; addWarnings(warnings, [PLAY_FALLBACK_WARNING]); }
+  }
+  return !plays.size ? resolve : (ref, slot) => { const found = resolve(ref, slot), file = found && slot !== "image" ? plays.get(found.file) : undefined; return file ? { file, bytes: statSync(file).size } : found; };
+}
 
 export function allocateSectionWrapperAnchor(section: SiteSpec["pages"][number]["sections"][number], si: number, canvas: boolean, used: Set<string>): string | null {
   const top = topNodes(section.html);
@@ -393,7 +410,9 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   if (new Set(input.spec.pages.map((p) => p.path)).size !== input.spec.pages.length) throw new SiteBuildError("two pages share one path");
   const spec = canonicalSiteSpec(input.spec), scroll = spec.mode === "scroll", max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   const authorized = authorizedResolver(spec, input.resolveMedia);
-  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: (ref, slot) => (boundElsewhere(input, ref, slot ?? "any") ? null : authorized(ref, slot)) }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
+  const filmWarnings: string[] = [];
+  const scrubbed = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: (ref, slot) => (boundElsewhere(input, ref, slot ?? "any") ? null : authorized(ref, slot)) }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
+  const resolveMedia = await withPlayable(scrubbed, specMediaUses(spec).filter(({ ref, slot }) => !boundElsewhere(input, ref, slot)), input.encodePlay, filmWarnings);
   mkdirSync(input.outDir, { recursive: true }); mkdirSync(input.mediaDir, { recursive: true });
   const sink = siteMediaSink({ resolveMedia, mediaDir: input.mediaDir, maxBytes: max, bindings: input.bindings, newMediaDir: input.newMediaDir, rebind: input.rebind });
   const envBase = { pages: new Set(spec.pages.map((p) => p.path)), scroll, canvas: input.source === "canvas" }, popover = popoverProbe(spec, envBase);
@@ -402,6 +421,7 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   const site = renderSitePages(spec, { ...envBase, media: sink.media, ...(popover.length ? { popover: false } : {}) }, (pi) => counters[pi]!);
   if (site.popover.length) throw new SiteBuildError(site.popover.join("; "));
   if (popover.length) site.warnings.push(`${POPOVER_OFF}: ${popover.join("; ")}`);
+  addWarnings(site.warnings, filmWarnings);
   const done = await finishSite({ ...input, spec }, site.classes, site.docs, sink.bytes(), site.warnings, sink.sources);
   return {
     pages: site.docs.map(({ path, title, file }) => ({ path, title, file })), bytes: done.bytes, warnings: site.warnings, sources: [...sink.sources.values()],
@@ -434,8 +454,9 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
   if (!range) throw new SiteBuildError(`section ${key} is not on this version; rebuild the whole site`);
   mkdirSync(input.outDir, { recursive: true }); mkdirSync(input.mediaDir, { recursive: true });
   const scroll = spec.mode === "scroll", authorized = authorizedResolver(spec, input.resolveMedia);
-  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, [section.html])) : authorized;
-  const warnings: string[] = [], sources = new Map<string, MadeFrom>(), used = pageIds(page.html, range), classes = new Set<string>();
+  const warnings: string[] = [], scrubbed = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, [section.html])) : authorized;
+  const resolveMedia = await withPlayable(scrubbed, sectionMediaRefs(section.html).uses, input.encodePlay, warnings);
+  const sources = new Map<string, MadeFrom>(), used = pageIds(page.html, range), classes = new Set<string>();
   let bytes = 0;
   const media = (ref: MediaRef, slot: MediaSlot): string | null => {
     const found = resolveMedia(ref, slot);
