@@ -155,11 +155,11 @@ describe("pages with movement that follows the pointer", () => {
   it("lose it only in a section that is built again", async () => {
     const b = await stored(() => true), outDir = join(b.root, "section");
     const r = await rebuildSiteSection({ spec, key: "words", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
-    const html = readFileSync(join(outDir, "index.html"), "utf8");
-    expect([names(html), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([ALL, true]);
-    const next = { spec, bindings: b.out.bindings, current: b.current.map((p, i) => (i ? p : { ...p, html })) };
+    const html = ["index", "about"].map((n) => readFileSync(join(outDir, `${n}.html`), "utf8")), kept = [ALL, ['data-sc-tilt="6"']];
+    expect([html.map(names), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([kept, true]);
+    const next = { spec, bindings: b.out.bindings, current: b.current.map((p, i) => ({ ...p, html: html[i]! })) };
     verifySiteBase(next);
-    expect((await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }], next)).kept).toEqual([ALL, ['data-sc-tilt="6"']]);
+    expect((await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }], next)).kept).toEqual(kept);
   });
   it("keep only values the engine can use, and none in a still page", () => {
     const html = `<p data-sc-tilt="90">a</p><p data-sc-tilt="">b</p><p data-sc-magnet="4">c</p><p data-sc-spotlight="x">d</p><p data-sc-tilt="-12">e</p>`;
