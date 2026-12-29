@@ -24,8 +24,10 @@ const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[
 /** A film named only as what a still thing is for, about or taken from: "a poster for a film", "a still image from this video". */
 const FILM_NAMED = String.raw` (?:(?:an?|the|this|that|these|those|my|our|your|their|its|his|her)\b )?(?:[\w'-]+ ){0,3}?(?:videos?|films?|movies?|trailers?|clips?|reels?|gifs?|mp4s?)\b`;
 const FOR_FILM = new RegExp(String.raw`\b(?:for|about|of)${FILM_NAMED}`, "g"), FROM_FILM = new RegExp(String.raw`\b(?:for|about|of|from)${FILM_NAMED}`, "g");
-/** The film is a second thing to make, beside its plan: "a storyboard and a title sequence". */
-const FILM_TOO = new RegExp(String.raw`\b(?:and|plus|then|also)\b[^.!?]{0,40}?${FILM.source}`);
+/** The film is a second thing to make, beside its plan, in either order: "a storyboard and a title sequence". */
+const FILM_TOO = new RegExp(String.raw`\bstory ?boards?,? (?:and|plus|then|also)\b[^.!?]{0,40}?${FILM.source}|${FILM.source},? (?:and|plus|then|also)\b[^.!?]{0,40}?\bstory ?boards?\b`);
+/** What an ad is made of, when that is a film: "a campaign of three 15 second videos". */
+const OF_FILMS = new RegExp(String.raw`\b(?:ads?|adverts?|campaigns?|posts?|carousels?|banners?) of (?:[\w'-]+ ){0,3}?${FILM.source}`);
 /** A brand guide that is one page to read online. */
 const GUIDE_PAGE = /\bbrand[- ](?:guidelines?|guides?|books?|manuals?) (?:web ?)?(?:page|site)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
@@ -104,7 +106,7 @@ const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b
 /** Asks for a new one, not for a change to one that is there. */
 const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
 /** A page asked for as the thing to make: "make a page about…", "I need a booking page for…". Not "a one page flyer", nor "an ad for our page". */
-const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|explaining|showing|introducing|selling)\b)`);
+const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|using|explaining|showing|introducing|selling)\b)`);
 /** Asking how to do it, or saying not to, is not asking for it. */
 const NOT_ASKED = /\b(?:how (?:to|(?:do|can|would|should) (?:i|we|you)|(?:i|we|you) (?:do|can|would|should))|don'?t|do not|never|without)\b[^.!?\n]*/g;
 /** Things that have pages of their own. In one of these, or beside a request for one, "a page" is a part of it. */
@@ -132,7 +134,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
   const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), out: Scores = {};
   const scores = (name: DesignSkill, n: number) => WORDS[name].some(([m, re]) => m >= n && re.test(start));
   // A still thing is not a film because a film is what it is for. Same length, so the opening stays where it was.
-  const beside = scores("picture", 5) ? FROM_FILM : scores("ad", 6) ? FOR_FILM : null, filmed = beside ? said.replace(beside, (m) => (/^of /.test(m) && FILM.test(m) ? m : " ".repeat(m.length))) : said;
+  const beside = scores("picture", 5) ? FROM_FILM : scores("ad", 6) ? FOR_FILM : null, filmed = beside ? said.replace(beside, (m) => " ".repeat(m.length)) : said;
   const asked = unquoted(filmed);
   for (const name of DESIGN_SKILL_NAMES) {
     // Copy to put on the page, such as "Scroll down", asks for no movement.
@@ -150,8 +152,8 @@ function scoreWords(text: string, opening = OPENING): Scores {
   // "Make a video" asks for the film. A plan helps, so it comes second.
   else if ((out.storyboard ?? 0) <= 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
   if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
-  // The plan for a film is asked for, not the film, unless the film is asked for beside it.
-  if (out.storyboard === 6 && out.motion === 6 && !FILM_TOO.test(asked)) out.motion = FIRST;
+  // The plan for a film is asked for, not the film.
+  if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
   return out;
 }
 
@@ -164,13 +166,11 @@ const notDesign = (text: string, own: Scores) =>
 function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
   const own = scoreWords(message);
   const clauses = [...plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]!);
-  const asked = scoreWords(clauses.join(". "), Infinity), news = clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), fresh = scoreWords(news, Infinity);
+  const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
   const wants = new Set<DesignSkill>();
   // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
   for (const k of KINDS) {
-    // "Create a scroll animation" is about the page or app that is open. A film stands on its own.
-    const alone = k !== "motion" || FILM.test(news) || MAKE_FILM.test(news);
-    const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, alone && (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
+    const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
     if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
   }
   return { own, wants };
@@ -191,9 +191,13 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { own, wants } = readMessage(req.message);
   const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
+  const about = new Set<DesignSkill>();
+  for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
+  if (req.siteStart) about.add("website");
+  if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
   let carried: DesignSkill[] = [];
-  // A short message that names nothing goes on with what was asked before.
-  if (subject(own) < SECOND && text.split(" ").length <= 12)
+  // A short message that names nothing goes on with what was asked before. New movement for what is open is about that.
+  if (subject(own) < SECOND && text.split(" ").length <= 12 && !(wants.size && about.size))
     for (const before of (req.earlier ?? []).slice(0, 3)) {
       const then = readMessage(before).own;
       if (notDesign(plain(before), then)) continue;
@@ -204,10 +208,6 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
       for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1, SECOND);
       break;
     }
-  const about = new Set<DesignSkill>();
-  for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
-  if (req.siteStart) about.add("website");
-  if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
   if (!wants.size) for (const s of about) {
     if (s !== "app" && scores.app === SCREEN) delete scores.app;
     for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
@@ -216,7 +216,12 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { craft = 0, ...rest } = scores;
   const ranked = entries(rest).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
   const picked = ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
-  // A plain page takes a place that is free, never the place of something else.
-  if (picked.length < SKILLS_PER_MESSAGE && !picked.includes("website") && !(about.size ? [...about] : carried).some((k) => HAS_PAGES.includes(k)) && asksForPage(req.message, own)) picked.push("website");
+  // These take a place that is free, never the place of something else.
+  const add = (k: DesignSkill) => { if (picked.length < SKILLS_PER_MESSAGE && !picked.includes(k)) picked.push(k); };
+  const said = unquoted(text.replace(DENIED, " "));
+  if (FILM_TOO.test(said) || (picked.includes("ad") && OF_FILMS.test(said))) add("motion");
+  // Movement is usually for what is open: "create a scroll animation", or a title sequence for this brand.
+  if (picked[0] === "motion") for (const k of about) add(k);
+  if (!(about.size ? [...about] : carried).some((k) => HAS_PAGES.includes(k)) && asksForPage(req.message, own)) add("website");
   return picked.length || craft < FIRST ? picked : ["craft"];
 }
