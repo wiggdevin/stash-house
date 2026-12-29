@@ -18,6 +18,13 @@ Layout
 - Type has range: a display size of 56 to 120px on desktop against 16 to 18px body, tracking-tight on large type, body lines of 45 to 75 characters.
 - Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
+The scroll moment. When a video of the subject is saved, or a set of frames, give the page ONE place where scrolling makes the thing happen. This is what people remember.
+- A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage relative overflow-hidden bg-p1"><img class="sc-stage__poster" src="stash:ID#cover" alt="..."><video data-sc-scrub src="stash:ID" playsinline></video><h2 data-sc-cue="0 0.3" class="absolute ...">A short line</h2></div></section>. ID is the video's item id, with no part after it in the video src.
+- It works best full bleed, with one or two short lines that come and go (data-sc-cue) and never cover the subject. A tall film on a wide screen: put it in a tall stage at the side or the middle with its own dark ground filling the rest, never a crop that loses the subject.
+- The section before it is the calmest on the page, and the ground colour changes with it, so the change is felt. After it comes the action again.
+- With no film, a pinned picture that changes by scroll (data-sc-act="pin") can do the same job. The rest of the page scrolls normally, with at most a soft rise (data-sc-in) as things arrive.
+- The first screen and its action must read before any scrolling.
+
 Do not make
 - Purple or blue gradients on white, glowing blobs, glass cards everywhere, a pill label over each heading, everything centred, emoji as icons, or cards inside cards.
 - Boxes, gradients or grey tiles where a picture belongs. Without a fitting picture, lead with type and say so.
