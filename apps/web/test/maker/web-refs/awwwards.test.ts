@@ -76,6 +76,16 @@ describe("AwwwardsClient & fetchScreenshot", () => {
     await expect(client(async () => html("no", 403)).page("/websites/")).rejects.toMatchObject({ status: 403 });
   });
 
+  it("asks once more after a dropped connection, and never after a refusal", async () => {
+    const drop = () => { throw new TypeError("fetch failed"); };
+    const once = vi.fn<typeof fetch>().mockImplementationOnce(drop).mockResolvedValue(html("hello"));
+    expect([await client(once).page("/websites/"), once.mock.calls.length]).toEqual(["hello", 2]);
+    const down = vi.fn<typeof fetch>(drop), refused = vi.fn<typeof fetch>(async () => html("no", 429));
+    await expect(client(down).page("/websites/")).rejects.toThrow("fetch failed");
+    await expect(client(refused).page("/websites/")).rejects.toBeInstanceOf(BlockedError);
+    expect([down.mock.calls.length, refused.mock.calls.length]).toEqual([2, 1]);
+  });
+
   it("downloads valid screenshots and refuses bad paths, redirects, hosts, types, sizes, or corrupt bytes", async () => {
     const f = vi.fn<typeof fetch>(async () => image(jpeg(880, 660)));
     expect(await fetchScreenshot(PATH, 880, f)).toMatchObject({ mime: "image/jpeg", ext: "jpg", width: 880, height: 660 });

@@ -170,8 +170,12 @@ export class AwwwardsClient implements PageClient {
       if (url.protocol !== "https:" || url.hostname !== AWWWARDS_HOST || url.port || url.username || url.password) throw new Error("refusing a page outside https://www.awwwards.com");
       if (url.search || url.hash) throw new Error("refusing an Awwwards URL with a query (robots.txt)");
       if (!LISTING_PATH.test(url.pathname) && !SITE_PATH.test(url.pathname)) throw new Error("refusing an Awwwards path outside listings and site pages");
-      await this.limiter.acquire();
-      const res = await this.fetchFn(url.toString(), { headers: { "user-agent": USER_AGENT, accept: "text/html" }, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
+      const get = async () => {
+        await this.limiter.acquire();
+        return this.fetchFn(url.toString(), { headers: { "user-agent": USER_AGENT, accept: "text/html" }, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
+      };
+      // A dropped connection (fetch rejects with a TypeError) is asked once more. An answer, a refusal or a timeout is not.
+      const res = await get().catch((e) => { if (e instanceof TypeError) return get(); throw e; });
       const drop = () => res.body?.cancel().catch(() => {});
       if (REDIRECTS.has(res.status)) { const loc = res.headers.get("location"); await drop(); if (!loc) throw new Error(`HTTP ${res.status} without a Location`); url = new URL(loc, url); continue; }
       if (res.status === 403 || res.status === 429) { await drop(); throw new BlockedError(res.status); }
