@@ -608,13 +608,13 @@ async function viewAttachments(ctx: ToolContext, positions: number[], withItems:
 function docHeadings(md: string): { at: number; text: string }[] {
   const out: { at: number; text: string }[] = [], open: { mark: string; code: boolean }[] = [];
   let at = 0;
-  for (const line of md.split("\n")) {
-    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line), top = open.at(-1);
-    if (mark && top && mark[1]!.startsWith(top.mark) && !mark[2]!.trim()) open.pop();
-    else if (mark && !top?.code) open.push({ mark: mark[1]!, code: !/^\s*(text|txt|markdown|md)\s*$/i.test(mark[2]!) });
-    else if (!mark && !top?.code && /^#{1,3} \S/.test(line)) out.push({ at, text: clip(line, 120) as string });
+  for (const raw of md.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw, mark = /^ {0,3}(`{3,}|~{3,})/.exec(line), after = mark ? line.slice(mark[0].length).trim() : "", top = open.at(-1);
+    if (mark && top && mark[1]!.startsWith(top.mark) && !after) open.pop();
+    else if (mark && !top?.code) open.push({ mark: mark[1]!, code: !/^(?:text|txt|markdown|md)$/i.test(after) });
+    else if (!mark && !top?.code && /^#{1,3} +\S/.test(line)) out.push({ at, text: clip(line, 120) as string });
     if (out.length === DOC_HEADINGS_MAX) break;
-    at += line.length + 1;
+    at += raw.length + 1;
   }
   return out;
 }
@@ -645,11 +645,14 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   async get_item(ctx, input) {
     const id = encodeURIComponent(input.itemId), { item } = await call<{ item: Json }>(ctx, `/items/${id}`), out: Json = { item: clipDeep(mediaOut(item)) };
     if (input.includeDoc || input.docFrom !== undefined) {
-      const md = (await call<{ markdown: string | null }>(ctx, `/items/${id}/doc`).catch(() => ({ markdown: null }))).markdown ?? null;
-      const from = input.docFrom ?? 0, end = from + DOC_MAX_CHARS;
-      if (md !== null && from > 0 && from >= md.length) throw new Error(`docFrom is past the end: this doc has ${md.length} characters`);
-      out.doc = md && md.length > end ? `${md.slice(from, end)}…` : md && md.slice(from);
-      if (md && md.length > DOC_MAX_CHARS) Object.assign(out, { docLength: md.length, docNext: md.length > end ? end : null, ...(from === 0 && { docHeadings: docHeadings(md) }) });
+      const from = input.docFrom ?? 0, read = call<{ markdown: string | null; truncated?: boolean }>(ctx, `/items/${id}/doc`);
+      // Without its doc the item is still worth having; a later part that cannot be read is an error, not "no doc".
+      const { markdown: md, truncated } = await (from ? read : read.catch(() => ({ markdown: null, truncated: false })));
+      if (md && from >= md.length) throw new ToolError(`docFrom is past the end: this doc has ${md.length} characters`);
+      let end = from + DOC_MAX_CHARS;
+      if (md && /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(md.slice(end - 1, end + 1))) end--;
+      out.doc = md && md.slice(from, end);
+      if (md && md.length > DOC_MAX_CHARS) Object.assign(out, { docLength: md.length, docNext: md.length > end ? end : null, ...(truncated && { docNote: "The original is longer. Stash House keeps only this much of it." }), ...(from === 0 && { docHeadings: docHeadings(md) }) });
     }
     return untrusted(out);
   },
