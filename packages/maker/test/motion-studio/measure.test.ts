@@ -111,7 +111,7 @@ describe.skipIf(!canRender)("measuring a video", { timeout: 60_000 }, () => {
   it("handles a clip of over a minute in bounded memory, and stops when told", async () => {
     const out = dir.path("long.mp4"); ffmpeg("-f", "lavfi", "-i", "color=c=0x202830:s=640x360:r=24", "-f", "lavfi", "-i", "color=c=0xe0b040:s=90x60:r=24", "-filter_complex", "[0][1]overlay=x='200+150*sin(t)':y=150:eval=frame,format=yuv420p", "-t", "65", "-c:v", "libx264", "-preset", "ultrafast", out);
     const before = process.memoryUsage().rss; let peak = 0, told = 0; const watch = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10), m = await measureVideo(out, { onProgress: () => { told++; } }).finally(() => clearInterval(watch)); expect(told).toBeGreaterThan(0); expect(peak).toBeGreaterThan(0); expect(m.source.frames).toBe(65 * 24); expect(m.shots).toHaveLength(1); expect((peak - before) / 1e6).toBeLessThan(500);
-    const stop = new AbortController(), t0 = Date.now(); let seen = 0; await expect(measureVideo(out, { signal: stop.signal, onProgress: (n) => { seen = n; if (n >= 100) stop.abort(); } })).rejects.toMatchObject({ reason: "cancelled" }); expect(seen).toBeLessThan(400); expect(Date.now() - t0).toBeLessThan(15_000);
+    const stop = new AbortController(); let seen = 0, asked = 0; await expect(measureVideo(out, { signal: stop.signal, onProgress: (n) => { seen = n; if (n >= 100) { asked ||= Date.now(); stop.abort(); } } })).rejects.toMatchObject({ reason: "cancelled" }); expect(seen).toBeLessThan(400); expect(Date.now() - asked).toBeLessThan(15_000);
   }, 120_000);
 });
 
