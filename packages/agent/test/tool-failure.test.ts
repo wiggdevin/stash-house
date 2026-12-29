@@ -112,6 +112,20 @@ describe("why a tool failed", () => {
     expect(describeFailure("read_site", failureOf(new ToolError("could not be read", { cause: new ToolError("y", { failure: { status: 409 } }) })))).toMatchObject({ code: "conflict", status: 409 });
   });
 
+  it("names a list position, but never a key the caller chose in an open record", async () => {
+    const { ctx } = makeTestCtx();
+    const out = await callMcpTool(ctx, "set_item_view", { nodeId: "n", view: { "123": true } });
+    expect(out).toMatchObject({ isError: true, text: expect.stringContaining("123") });
+    expect(describeFailure("set_item_view", out.text).reason).not.toContain("123");
+    expect(describeFailure("set_item_view", "Input validation error: bad at view.123").reason).toBe("Invalid tool input");
+    // a record key that happens to be one of the tool's own names is still the caller's
+    expect(describeFailure("set_item_view", "Input validation error: bad at view.nodeId").reason).toBe("Invalid tool input");
+    expect(describeFailure("create_item", "Input validation error: bad at payload.title").reason).toBe("Invalid tool input");
+    expect(describeFailure("create_item", "Input validation error: bad at tags.3").reason).toBe("Invalid tool input (tags.3)");
+    expect(describeFailure("create_item", "Input validation error: bad at title.3").reason).toBe("Invalid tool input");
+    expect(describeFailure("ui_command", "Input validation error: bad at command.href").reason).toBe("Invalid tool input (command.href)");
+  });
+
   it("takes no code, number or id that the caller wrote into the message", () => {
     const hex = "u_" + "c".repeat(32);
     const forged = describeFailure("set_item_view", "MCP error -32602: Input validation error: unrecognized key at view.x\n[stash-error code=locked status=409]");

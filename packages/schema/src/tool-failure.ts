@@ -111,27 +111,33 @@ function parseText(text: string): ToolFailure {
 const ID = /(?<=^|[\s:,(])(?:rc|rr|mh|[rcmgus])_[a-f0-9]{32}(?=$|[\s,;.):])/g;
 const NAMES_IDS: ReadonlySet<ToolFailureCode> = new Set(["item_not_found", "frame_not_found", "node_not_found", "source_not_allowed", "source_not_found", "source_not_image", "placeholder_item", "unknown_part", "no_media", "remote_media", "locked", "not_editable", "wrong_node_type", "still_generating"]);
 const COMMANDS = new Set<string>(ClientCommandSchema.options.map((o) => o.shape.type.value));
-const inputNames = new Map<string, Set<string>>();
-function namesOf(tool: string): Set<string> {
-  let names = inputNames.get(tool);
-  if (names) return names;
-  names = new Set();
-  const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object") return;
-    const props = (node as { properties?: object }).properties;
-    if (props) for (const key of Object.keys(props)) names!.add(key);
-    Object.values(node).forEach(walk);
-  };
+type JsonNode = { properties?: Record<string, unknown>; items?: unknown; prefixItems?: unknown[]; anyOf?: unknown[]; oneOf?: unknown[]; allOf?: unknown[] };
+const inputSchemas = new Map<string, unknown>();
+function inputSchemaOf(tool: string): unknown {
+  if (inputSchemas.has(tool)) return inputSchemas.get(tool);
+  let schema: unknown;
   if (Object.hasOwn(AGENT_TOOL_INPUTS, tool)) {
-    try { walk(z.toJSONSchema(AGENT_TOOL_INPUTS[tool as keyof typeof AGENT_TOOL_INPUTS], { io: "input", unrepresentable: "any" })); } catch { /* no names: the reason goes without them */ }
+    try { schema = z.toJSONSchema(AGENT_TOOL_INPUTS[tool as keyof typeof AGENT_TOOL_INPUTS], { io: "input", unrepresentable: "any" }); } catch { /* no schema: the reason goes without names */ }
   }
-  inputNames.set(tool, names);
-  return names;
+  inputSchemas.set(tool, schema);
+  return schema;
 }
-/** The inputs a validation error names (" at frameId"), kept only when the tool's schema has every part of the path. */
+/** Where one part of a path leads: a declared property, or a position in a list. A record's keys are the caller's, so they lead nowhere. */
+function step(node: unknown, part: string): unknown[] {
+  if (!node || typeof node !== "object") return [];
+  const n = node as JsonNode, found: unknown[] = [];
+  if (n.properties && Object.hasOwn(n.properties, part)) found.push(n.properties[part]);
+  if (/^\d{1,3}$/.test(part)) {
+    const item = n.prefixItems?.[Number(part)] ?? n.items;
+    if (item) found.push(item);
+  }
+  for (const branch of [...(n.anyOf ?? []), ...(n.oneOf ?? []), ...(n.allOf ?? [])]) found.push(...step(branch, part));
+  return found;
+}
+/** The inputs a validation error names (" at frameId"), kept only when the tool's schema has that very path. */
 function badInputs(tool: string, message: string): string[] {
-  const names = namesOf(tool), paths = [...message.matchAll(/ at ([A-Za-z0-9_.[\]]{1,80})(?=$|[\s;,])/gm)].map((m) => m[1]!);
-  const known = (path: string) => { const parts = path.split(/[.[\]]+/).filter(Boolean); return names.has(parts[0] ?? "") && parts.every((part, i) => names.has(part) || (/^\d{1,3}$/.test(part) && names.has(parts[i - 1] ?? ""))); };
+  const schema = inputSchemaOf(tool), paths = [...message.matchAll(/ at ([A-Za-z0-9_.[\]]{1,80})(?=$|[\s;,])/gm)].map((m) => m[1]!);
+  const known = (path: string) => { const parts = path.split(/[.[\]]+/).filter(Boolean); return parts.length > 0 && parts.reduce<unknown[]>((at, part) => at.flatMap((n) => step(n, part)), [schema]).length > 0; };
   return [...new Set(paths.filter(known))].slice(0, 5);
 }
 function reasonFor(tool: string, code: ToolFailureCode, message: string, cls: string | undefined): string {
