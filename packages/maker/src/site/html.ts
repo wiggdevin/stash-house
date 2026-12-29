@@ -23,13 +23,27 @@ export const findByStashId = (source: string, stashId: string): HtmlElement | nu
 export const ownRuns = (el: HtmlElement) => el.childNodes.filter((c): c is DefaultTreeAdapterMap["textNode"] => c.nodeName === "#text" && "value" in c && !!c.value.trim());
 export const elementText = (el: HtmlElement): string | null => el.childNodes.some(isEl) ? null : el.childNodes.map((c) => (c.nodeName === "#text" ? (c as DefaultTreeAdapterMap["textNode"]).value : "")).join("");
 
-const CLASS_TOKEN = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']{1,160}$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
-export const safeClassToken = (token: string): boolean => CLASS_TOKEN.test(token) && !CLASS_FORBIDDEN.test(token);
-export function safeClassTokens(value: string, max = 120): { kept: string[]; dropped: number; first?: string } {
-  const kept: string[] = [];
-  let dropped = 0, first: string | undefined;
-  for (const t of value.split(/\s+/)) if (t) { if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t); else { dropped++; if (!safeClassToken(t)) first ??= t.replace(/[^\w\-:[\]().,%#/]/g, "").slice(0, 60); } }
-  return { kept, dropped, ...(first ? { first } : {}) };
+const CLASS_TOKEN_MAX = 160, CLASS_CHARS = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']+$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
+const classSafe = (token: string) => CLASS_CHARS.test(token) && !CLASS_FORBIDDEN.test(token);
+export const safeClassToken = (token: string): boolean => token.length <= CLASS_TOKEN_MAX && classSafe(token);
+const shown = (token: string) => token.replace(/[^\w\-:[\]().,%#/]/g, "").slice(0, 60);
+const tooLong = (token: string) => `a class name of ${token.length} characters, over the limit of ${CLASS_TOKEN_MAX}: ${shown(token)}… Give parts of its value their own names on the same element, such as [--part:…], and use var(--part)`;
+const unsafe = (example: string) => `unsafe class names${example && `, such as ${example}`}`;
+/** Why a class is refused, in words its writer can act on; null for one that may stay. */
+export const classRefusal = (token: string): string | null => safeClassToken(token) ? null : classSafe(token) ? tooLong(token) : unsafe(shown(token));
+/** The classes that may stay, once each, and one reason per kind of refusal. A repeat goes without a word. */
+export function safeClassTokens(value: string, max = 120): { kept: string[]; refused: string[] } {
+  const kept: string[] = [], over = new Set<string>(), refused: string[] = [];
+  let long: string | undefined, bad: string | undefined;
+  for (const t of value.split(/\s+/)) if (t && !kept.includes(t)) {
+    if (!safeClassToken(t)) { if (classSafe(t)) long ??= t; else bad ||= shown(t); }
+    else if (kept.length < max) kept.push(t);
+    else over.add(t);
+  }
+  if (long !== undefined) refused.push(tooLong(long));
+  if (bad !== undefined) refused.push(unsafe(bad));
+  if (over.size) refused.push(`${over.size} class names: one element holds at most ${max}`);
+  return { kept, refused };
 }
 export function idAllocator(pageIndex: number, start = 0): () => string {
   let n = start;
