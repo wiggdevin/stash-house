@@ -28,6 +28,8 @@ A scroll scene. None or one on a page, and only when what happens between its fi
 - The film fills the stage and is cropped to fit. A tall film on a wide screen loses two thirds of itself, so on desktop show it whole: md:object-contain! and md:object-[72%_50%]! on both the img and the video, over a flat ground taken from the film's own edges, with the words in the free left third.
 - The section before ends on the picture the film starts with, in the same place, so the still seems to come alive. An iris that opens on a blank ground is a hole.
 - span is 2 to 3. Longer feels stuck.
+- The film runs until the scene has left the screen, so its last third plays while it slides away. When the big moment comes late, put data-sc-clip-map="travel" on the section: the film then ends just as the scene lets go.
+- When the words leave, the picture takes their room. Never a scroll with half the screen empty.
 - Two pictures instead of a film: data-sc-act="pin", both absolute inset-0 size-full object-cover in the stage, and data-sc-reveal="iris" (or left, up) with data-sc-reveal-at="0.2 0.8" on the second. A pinned picture on its own does nothing.
 - Words in the scene: one or two lines (sc-copy--lead low left, sc-copy--trail low right, sc-copy--center), never over the subject. Choose data-sc-cue after you have looked at the film: it fades at both ends, so give each line at least 0.4.
 - A film the visitor starts instead: <video src="stash:ID" controls playsinline>. Without controls nobody can play it.

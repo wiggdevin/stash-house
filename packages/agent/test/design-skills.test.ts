@@ -207,6 +207,10 @@ describe("skill text", () => {
     expect(block).not.toMatch(/Other design skills:[^\n]*\bapp \(/);
   });
 
+  it("tells the page skill how to let a scroll film finish before its scene leaves", () => {
+    expect(skillText("website", null)).toContain('data-sc-clip-map="travel"');
+  });
+
   it("stays short enough to send with every message", () => {
     for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
   });
