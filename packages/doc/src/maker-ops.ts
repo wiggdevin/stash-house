@@ -10,7 +10,7 @@ import {
   type SwatchNode, type TextNode,
 } from "@stash/schema";
 import { arts, liveGroupOf, refitGroupsOf } from "./group-bounds.ts";
-import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView, obstacles, type OpOrigin } from "./ops.ts";
+import { FRAME_DUPLICATE_GAP, canvasObstacles, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView, labelRoom, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, patchTouch, stamp, get, put, touch, listByType, basePlaced, orderTarget, applyOrder } = docInternals;
 type Json = Record<string, any>;
@@ -122,9 +122,10 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
   const shown = new Set(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === owner.makeId).map((f) => f.sitePage));
   const missing = pages.filter((p, i) => p.path !== "index" && !shown.has(p.path) && pages.findIndex((q) => q.path === p.path) === i);
   if (!missing.length) return [];
-  const group = liveGroupOf(doc, owner.parentId), obs = obstacles(doc, group ? [group] : []), top = owner.top - owner.height / 2;
-  const hit = (l: number) => (b: { left: number; top: number; width: number; height: number }) =>
-    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && top < b.top + b.height && b.top < top + owner.height;
+  const group = liveGroupOf(doc, owner.parentId), obs = canvasObstacles(doc, group ? [group] : []), top = owner.top - owner.height / 2;
+  const { over, under } = labelRoom(doc, 0, "frame");
+  const hit = (l: number) => (b: { id: string; left: number; top: number; width: number; height: number }) =>
+    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && top < b.top + b.height + under(b.id) && b.top - over(b.id) < top + owner.height;
   let left = owner.left + owner.width / 2 + FRAME_DUPLICATE_GAP;
   const spots = missing.map(() => {
     for (let b = obs.find(hit(left)); b; b = obs.find(hit(left))) left = b.left + b.width + FRAME_DUPLICATE_GAP;

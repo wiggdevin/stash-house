@@ -627,17 +627,20 @@ export function canvasObstacles(doc: Y.Doc, exclude: string[] = []): (Box & { id
   const local = new Set(all.filter((n) => frames.has(n.parentId) && isNativeNodeType(n.type)).map((n) => n.id as string));
   return obstacles(doc, exclude).filter((b) => !local.has(b.id));
 }
+/** The clear space needed between an obstacle and the box above it (`over`), and between it and the box below (`under`). */
+export function labelRoom(doc: Y.Doc, gap: number, labels?: "card" | "frame"): { over: (id: string) => number; under: (id: string) => number } {
+  const frames = labels ? values<Json>(doc, "artboards").filter((n) => n.type === "frame") : [], title = Math.max(gap, FRAME_LABEL_CLEARANCE);
+  const titled = new Set(frames.map((n) => n.id as string));
+  // a storyboard shot has its caption drawn under it
+  const captioned = new Set(frames.filter((n) => n.makeType === "storyboard").map((n) => n.id as string));
+  return { over: (id) => (titled.has(id) ? title : gap), under: (id) => (labels === "frame" ? title : gap) + (captioned.has(id) ? SHOT_CAPTION_BAND : 0) };
+}
 // `labels` keeps frame titles readable: "card" leaves the title of every frame on the canvas clear, and "frame" leaves
 // room above the placed box for its own title too. Without it only `gap` separates boxes.
 export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[]; labels?: "card" | "frame" }): { x: number; y: number } {
   const gap = o.gap ?? PLACEMENT_GAP, w = finite(o.width, "width"), h = finite(o.height, "height");
   const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") }, obs = o.labels ? canvasObstacles(doc, o.exclude) : obstacles(doc, o.exclude);
-  const frames = o.labels ? values<Json>(doc, "artboards").filter((n) => n.type === "frame") : [], title = Math.max(gap, FRAME_LABEL_CLEARANCE);
-  const titled = new Set(frames.map((n) => n.id as string));
-  // a storyboard shot has its caption drawn under it
-  const captioned = new Set(frames.filter((n) => n.makeType === "storyboard").map((n) => n.id as string));
-  // The clear space needed between an obstacle and the box above it, and between an obstacle and the box below it.
-  const over = (id: string) => (titled.has(id) ? title : gap), under = (id: string) => (o.labels === "frame" ? title : gap) + (captioned.has(id) ? SHOT_CAPTION_BAND : 0);
+  const { over, under } = labelRoom(doc, gap, o.labels);
   const free = (cx: number, cy: number) => !obs.some((b) =>
     b.left < cx + w / 2 + gap && b.left + b.width > cx - w / 2 - gap && b.top - over(b.id) < cy + h / 2 && b.top + b.height + under(b.id) > cy - h / 2);
   if (free(near.x, near.y)) return near;
