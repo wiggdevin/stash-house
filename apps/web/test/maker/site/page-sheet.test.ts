@@ -15,8 +15,19 @@ it("shows the whole page on one sheet and names the stops that are mostly blank"
   const result = (await T.view_frame(f.ctx, input)) as ImageResult;
   expect(result.meta).toMatchObject({ skipped: [], shown: [{ site: { viewport: 1440, stops: 4, screensTall: 3, empty: [{ stop: 2 }, { stop: 3 }] } }] });
   const size = await sharp(Buffer.from(result.images[0]!.data, "base64")).metadata();
+  expect(result.meta).not.toMatchObject({ shown: [{ site: { note: expect.anything() } }] });
   expect([size.format, size.width! <= 1024, size.height! < size.width! / 2]).toEqual(["jpeg", true, true]);
 }, 30000);
+
+it("says in plain words which parts of a very long page no picture shows", async () => {
+  const f = setup();
+  // 20 screens at 900 px, and the one from 900 to 1500 px is broken: it falls between the first two of the twelve pictures
+  await f.write(stripes + '<div class="h-[600px]"></div>' + '<div class="h-[16500px] bg-[repeating-linear-gradient(90deg,#000_0_40px,#fff_40px_80px)]"></div>');
+  const input = AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } });
+  const { site } = ((await T.view_frame(f.ctx, input)) as ImageResult & { meta: { shown: { site: { stops: number; empty: unknown[]; note?: string } }[] } }).meta.shown[0]!;
+  expect(site).toMatchObject({ stops: 12, empty: [] });
+  expect(site.note).toMatch(/^This page is too long to picture in full\. .* not checked: 900 to 1555, 2455 to 3109, .*, 16445 to 17100\. /);
+}, 60000);
 
 it("measures the tallest empty band, not every quiet row", async () => {
   const bar = await sharp({ create: { width: 640, height: 90, channels: 3, background: "#000" } }).png().toBuffer();

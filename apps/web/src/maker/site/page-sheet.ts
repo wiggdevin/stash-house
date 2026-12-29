@@ -20,6 +20,14 @@ export async function emptyBand(shot: Buffer): Promise<number> {
   return longest / ROWS;
 }
 
+/** What the pictures left out, for a page too long for overlapping stops within the time a view may take. */
+function unseen(travel: number, stops: number, height: number): string | undefined {
+  const apart = stops > 1 ? travel / (stops - 1) : 0;
+  if (Math.round(apart) <= height) return undefined;
+  const gaps = Array.from({ length: stops - 1 }, (_, i) => `${Math.round(apart * i + height)} to ${Math.round(apart * (i + 1))}`);
+  return `This page is too long to picture in full. These parts, in px from the top, are in no picture and were not checked: ${gaps.join(", ")}. Say so instead of calling the whole page checked.`;
+}
+
 /** Scrolls the page top to bottom the way a visitor does and puts one picture per stop on a single sheet. */
 export async function pageSheet(page: PageLike, view: { width: number; height: number }): Promise<PageSheet> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");
@@ -47,12 +55,13 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
     left: GAP + (i % columns) * (width + GAP), top: GAP + Math.floor(i / columns) * (height + GAP),
   })));
   const bytes = await sharp({ create: { width: columns * (width + GAP) + GAP, height: rows * (height + GAP) + GAP, channels: 3, background: "#808080" } }).composite(tiles).jpeg({ quality: 78 }).toBuffer();
+  const note = unseen(travel, stops, view.height);
   const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: i + 1, percent: Math.round(share * 100) }] : []));
   return {
     bytes,
     facts: {
       viewport: size.viewport, scrollWidth: size.scrollWidth, ...(size.scrollWidth > size.viewport ? { overflow: `index overflows ${size.viewport} by ${size.scrollWidth - size.viewport} px` } : {}),
-      progress: null, travel, counts: [], stops, screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
+      progress: null, travel, ...(note ? { note } : {}), counts: [], stops, screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
     },
   };
 }
