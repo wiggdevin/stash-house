@@ -107,14 +107,6 @@ const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b
 const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
 /** A page asked for as the thing to make: "make a page about…", "I need a booking page for…". Not "a one page flyer", nor "an ad for our page". */
 const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|using|explaining|showing|introducing|selling)\b)`);
-/** The thing to make, without what it is for, about or with: "make a landing page" in "make a landing page for our brand kit tool". */
-const THING = /^(?:(?!\b(?:for|about|of|to|that|which|where|with|from)\b).)*/;
-/** A second thing asked for beside it, after what the first is for: "and a logo", "with a matching Instagram ad", "for our bakery and Instagram ads". Not what that thing is about: "and a demo of our ad generator". */
-const ALSO = /\b(?:(?:and|plus) (?:also )?(?:an?|one|two|three|some|another|matching)|with (?:an?|some) matching|for (?:our|my) [\w'-]+ (?:and|plus))\b(?: (?:set|series|pack|couple|few) of\b)?(?:(?!\b(?:for|about|of|to|that|which|where|with|from)\b)[^,;:]){0,40}/g;
-/** The user's own thing, asked for by name: "and design our logo". */
-const OURS = /^(?:(?:re-?)?(?:make|build|create|design)|generate|want|need) (?:our|my)\b/;
-/** Kinds a page's own facts often name: "it builds ads and brand kits". */
-const PRODUCTS: readonly DesignSkill[] = ["brand", "ad"];
 /** Asking how to do it, or saying not to, is not asking for it. */
 const NOT_ASKED = /\b(?:how (?:to|(?:do|can|would|should) (?:i|we|you)|(?:i|we|you) (?:do|can|would|should))|don'?t|do not|never|without)\b[^.!?\n]*/g;
 /** Things that have pages of their own. In one of these, or beside a request for one, "a page" is a part of it. */
@@ -170,8 +162,8 @@ const notDesign = (text: string, own: Scores) =>
   THANKS.test(text) || TROUBLE.test(text) || FIND_MINE.test(text) || (LOOKUP.test(text) && top(own) < 5)
   || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
 
-/** What a message is about, and the kinds it asks to have made. */
-function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
+/** What a message is about, the kinds it asks to have made, and whether it asks for movement and does not only name it in its facts. */
+function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill>; moves: boolean } {
   const own = scoreWords(message), said = plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ");
   const clauses = [...said.matchAll(ASKED)].map((m) => m[1]!);
   const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
@@ -181,13 +173,8 @@ function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignS
     const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
     if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
   }
-  // On a page asked to move, a brand or an ad that only its facts name does not take the place of the movement.
-  const first = said.split(/[.!?]/, 1)[0]!.slice(0, 160), things = scoreWords([first, ...clauses.filter((c) => NEW.test(c) || OURS.test(c))].flatMap((c) => [THING.exec(c)![0], ...(c.match(ALSO) ?? [])]).join(". "), Infinity);
-  if ((things.website ?? 0) >= SECOND && (scoreWords([first, ...clauses].join(". "), Infinity).motion ?? 0) >= 5) {
-    own.motion = Math.max(own.motion ?? 0, SECOND);
-    for (const k of PRODUCTS) if (own[k] && !things[k]) own[k] = Math.min(own[k]!, SECOND - 1);
-  }
-  return { own, wants };
+  const moves = (scoreWords([said.split(/[.!?]/, 1)[0]!.slice(0, 160), ...clauses].join(". "), Infinity).motion ?? 0) >= 5;
+  return { own, wants, moves };
 }
 /** Whether it asks for a page to be made without saying of what kind. A page of an app or a storyboard is a part of that. */
 function asksForPage(message: string, own: Scores): boolean {
@@ -198,11 +185,11 @@ function asksForPage(message: string, own: Scores): boolean {
 const FINISH: readonly DesignSkill[] = ["craft", "motion"];
 const subject = (s: Scores) => top(Object.fromEntries(entries(s).filter(([k]) => !FINISH.includes(k))) as Scores);
 
-/** The skills for one message, best first: at most two, and none when it is not about design. */
+/** The skills for one message, best first: at most two, one more for a page asked to move, and none when it is not about design. */
 export function routeSkills(req: SkillRequest): DesignSkill[] {
   if (req.panel) return PANELS[req.panel] ? [PANELS[req.panel]!] : [];
   const text = plain(req.message);
-  const { own, wants } = readMessage(req.message);
+  const { own, wants, moves } = readMessage(req.message);
   const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
   const about = new Set<DesignSkill>();
@@ -230,6 +217,11 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { craft = 0, ...rest } = scores;
   const ranked = entries(rest).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
   const picked = ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+  // A page asked to move gets one place more. Words alone cannot tell a logo that is asked for from one its facts name, so neither it nor the movement puts the other out.
+  if (moves && picked.includes("website")) {
+    const more = picked.includes("motion") ? ranked.find(([k, n]) => n >= SECOND && KINDS.includes(k) && !picked.includes(k))?.[0] : "motion";
+    if (more) picked.push(more);
+  }
   // These take a place that is free, never the place of something else.
   const add = (k: DesignSkill) => { if (picked.length < SKILLS_PER_MESSAGE && !picked.includes(k)) picked.push(k); };
   const said = unquoted(text.replace(DENIED, " "));

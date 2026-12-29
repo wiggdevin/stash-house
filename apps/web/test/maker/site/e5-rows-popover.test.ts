@@ -322,6 +322,8 @@ describe("W5-E5 panels (popover)", () => {
     const tail = (id: string) => css(id).slice(css(id).indexOf("\n/* stash panels"));
     const beside = await bound(withPanel(PAIR)), auto = await panel("m-auto p-6"), centred = await panel("inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none] p-6");
     expect([beside, auto, centred].map(warned)).toEqual([false, true, false]);
+    const two = await bound(withPanel(["one", "two"].map((n) => `<button popovertarget="anchor-${n}">Open</button><div popover="auto" id="anchor-${n}" class="m-auto p-6"><p>Inside</p></div>`).join("")));
+    expect(siteState(two.id, store()).versions.at(-1)!.warnings!.filter((w: string) => w.includes("opens beside its button")).map((w: string) => /panel "([^"]+)"/.exec(w)![1])).toEqual(["anchor-one", "anchor-two"]);
     expect(css(centred.id)).toMatch(/\{\s*position-area: none;/);
     expect([auto, centred].map((s) => tail(s.id))).toEqual([tail(beside.id), tail(beside.id)]);
     expect(tail(beside.id)).toMatch(/^\n\/\* stash panels: open beside the button that opens them \*\/\n@layer base \{[^/]*\}\n$/);
