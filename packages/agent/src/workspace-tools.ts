@@ -109,7 +109,7 @@ const SAVE_CARD_SLOTS = 32;
 async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_asset", body: Json): Promise<Json> {
   const res = await apiFetch(ctx, "/agent/research", post(body));
   const out: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out));
+  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out), { failure: { code: (out as { code?: string } | null)?.code, status: res.status } });
   return out && typeof out === "object" && !Array.isArray(out) ? (out as Json) : {};
 }
 

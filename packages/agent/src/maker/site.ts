@@ -256,7 +256,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     catch (e) {
       if (!(e instanceof SiteRefusal)) throw await unknownBuild(e);
       if (e.code === "source_not_found" && e.message.includes("not allowed:"))
-        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so."));
+        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.", { cause: e }));
       return fail(e);
     }
     try { await link(); } catch (e) {
@@ -333,8 +333,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
     try { read = await api(ctx, `/makes/${site.makeId}/site?${q}`, SiteReadThemedSchema); } catch (e) {
-      if (e instanceof SiteRefusal && own && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`);
-      throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`);
+      if (e instanceof SiteRefusal && own && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`, { cause: e });
+      throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`, { cause: e });
     }
     if (read.makeId !== site.makeId || bound() !== site.makeId) throw new ToolError(`the site of frame ${input.frameId} changed while it was read. Nothing was read.`);
     return cappedRead(read, input.stashId !== undefined);

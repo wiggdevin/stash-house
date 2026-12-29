@@ -6,7 +6,7 @@ import { request as httpRequest } from "node:http";
 import { googleToolAllowed, readConfig } from "./config";
 import { teach, type ConnectionAccess } from "./connect-guide";
 import { ToolError, failureOf } from "./errors";
-import { failureMarker } from "@stash/schema";
+import { markFailure } from "@stash/schema";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
 import { CanvasPeerManager } from "./peer-manager";
@@ -52,13 +52,14 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
       : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : toolDescription(ctx, name);
     server.registerTool(name, { description, inputSchema: AGENT_TOOL_INPUTS[name] }, async (input: unknown, extra: { signal: AbortSignal }) => {
       if (++calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
+      let entered = false;
       try {
         access?.authorize();
         const refusal = access?.limitError(name);
         if (refusal) throw new ToolError(refusal);
         await ctx.ready?.();
         assertFencedTool(ctx, name); assertSeatTool(ctx, name);
-        const out = await withSeatLock(ctx, name, () => handler(name === "view_items" ? { ...ctx, viewSignal: extra.signal } : ctx, input));
+        const out = await withSeatLock(ctx, name, () => { entered = true; return handler(name === "view_items" ? { ...ctx, viewSignal: extra.signal } : ctx, input); });
         if (access && name === "search_library" && typeof out === "string") {
           const hint = ctx.config.tools?.has("view_items") ? "For previews call view_items with items: [{itemId}] using each result's id." : "The owner can turn on images when creating a new canvas MCP pairing.";
           return { content: [{ type: "text" as const, text: out }, { type: "text" as const, text: hint }] };
@@ -71,7 +72,9 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
       } catch (err) {
         // the chat run log sees only this text (through the CLI), so the code and status travel in it
         const why = err instanceof ToolError ? err.message : "tool failed";
-        return { isError: true, content: [{ type: "text" as const, text: access ? why : why + failureMarker(failureOf(err)) }] };
+        // the handler logs its own failures; a refusal before it (pairing, limit, readiness, fence) is logged here
+        if (!entered) try { ctx.budget.telemetry?.call(name, 0, failureOf(err)); } catch { /* telemetry never interrupts a tool */ }
+        return { isError: true, content: [{ type: "text" as const, text: access ? why : markFailure(why, failureOf(err)) }] };
       }
     });
   }

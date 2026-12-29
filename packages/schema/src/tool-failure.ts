@@ -52,7 +52,9 @@ export type ToolFailureRecord = { code: ToolFailureCode; status: number | null; 
 
 const knownCode = (v: unknown): ToolFailureCode | undefined => (typeof v === "string" && Object.hasOwn(TOOL_FAILURE_REASONS, v) ? (v as ToolFailureCode) : undefined);
 const knownStatus = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 400 && v <= 599 ? v : null);
-const knownClass = (v: unknown): string | undefined => (typeof v === "string" && /^(?:[A-Z][A-Za-z]{0,39})?Error$/.test(v) && v !== "Error" ? v : undefined);
+// a closed list too: a class name read back from text could otherwise be anything the text says
+const CLASSES = new Set(["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError", "AggregateError", "ZodError", "AbortError", "TimeoutError", "ConnectError", "AgentHttpError"]);
+const knownClass = (v: unknown): string | undefined => (typeof v === "string" && CLASSES.has(v) ? v : undefined);
 const BY_STATUS: Record<number, ToolFailureCode> = {
   400: "invalid_input", 401: "unauthorized", 403: "refused", 404: "not_found", 408: "timeout", 409: "conflict", 413: "too_large",
   422: "invalid_input", 429: "rate_limited", 500: "internal", 501: "not_implemented", 502: "upstream_failed", 503: "unavailable", 504: "timeout",
@@ -84,13 +86,17 @@ export function failureMarker(failure: ToolFailure): string {
   return parts.length ? `\n[stash-error ${parts.join(" ")}]` : "";
 }
 export const stripFailureMarker = (text: string): string => text.replace(MARKER, "");
+/** A failed result's text as the chat MCP server sends it: any code line the message itself holds is defused first. */
+export const markFailure = (message: string, failure: ToolFailure): string => message.replaceAll("[stash-error", "[stash error") + failureMarker(failure);
 function parseText(text: string): ToolFailure {
   const marker = MARKER.exec(text);
   const fields = Object.fromEntries((marker?.[1] ?? "").trim().split(" ").filter(Boolean).map((p) => p.split("=")));
   return { message: marker ? text.slice(0, marker.index) : text, code: fields.code, status: fields.status ? Number(fields.status) : undefined, errorClass: fields.class };
 }
 
-const ID = /(?<![A-Za-z0-9_-])(?:(?:rc|rr|mh|[rcmgusal])_[a-f0-9]{16,32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?![A-Za-z0-9_-])/g;
+// prefixed stash ids only (a bare UUID may be someone's token), and only for the failures that are about one of them
+const ID = /(?<![A-Za-z0-9_-])(?:rc|rr|mh|[rcmgus])_[a-f0-9]{32}(?![A-Za-z0-9_-])/g;
+const NAMES_IDS: ReadonlySet<ToolFailureCode> = new Set(["item_not_found", "frame_not_found", "node_not_found", "source_not_allowed", "source_not_found", "source_not_image", "placeholder_item", "unknown_part", "no_media", "remote_media", "locked", "not_editable", "wrong_node_type", "still_generating"]);
 const COMMANDS = new Set<string>(ClientCommandSchema.options.map((o) => o.shape.type.value));
 const inputNames = new Map<string, Set<string>>();
 function namesOf(tool: string): Set<string> {
@@ -124,7 +130,7 @@ function reasonFor(tool: string, code: ToolFailureCode, message: string, cls: st
   if (code === "invalid_input") {
     const bad = badInputs(tool, message);
     if (bad.length) reason += ` (${bad.join(", ")})`;
-  } else {
+  } else if (NAMES_IDS.has(code)) {
     const ids = [...new Set(message.slice(0, 2000).match(ID) ?? [])].slice(0, 3);
     if (ids.length) reason += ` (${ids.join(", ")})`;
   }
@@ -139,7 +145,7 @@ export function describeFailure(tool: string, failure: string | ToolFailure): To
     const carried = knownCode(f.code);
     let code = carried ?? BY_TEXT.find(([re]) => re.test(message))?.[1] ?? (status ? BY_STATUS[status] : undefined) ?? "unknown";
     // the web API answers an item outside the run's allowlist as 403 source_not_found
-    if (code === "source_not_found" && status === 403) code = "source_not_allowed";
+    if (code === "source_not_found" && status === 403) code = /mock placeholder/i.test(message) ? "placeholder_item" : "source_not_allowed";
     return { code, status, reason: reasonFor(tool, code, message, knownClass(f.errorClass)) };
   } catch { return { code: "unknown", status: null, reason: TOOL_FAILURE_REASONS.unknown }; }
 }

@@ -1,5 +1,5 @@
 import { createCanvasDoc } from "@stash/doc";
-import { describeFailure, type ToolFailure } from "@stash/schema";
+import { describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { CanvasWriteRefused, failureOf, ToolError } from "../src/errors";
 import { TOOL_HANDLERS } from "../src/tools";
@@ -56,8 +56,7 @@ describe("why a tool failed", () => {
   });
 
   it("keeps only the class name of errors that are not ours and never throws", () => {
-    class RangeishError extends Error {}
-    expect(describeFailure("get_item", failureOf(new RangeishError("password=hunter2 /Users/me/x")))).toEqual({ code: "unknown", status: null, reason: "Tool failed or refused (RangeishError)" });
+    expect(describeFailure("get_item", failureOf(new RangeError("password=hunter2 /Users/me/x")))).toEqual({ code: "unknown", status: null, reason: "Tool failed or refused (RangeError)" });
     const trap = Object.defineProperty(new ToolError("x"), "message", { get() { throw new Error("boom"); } });
     for (const value of [null, undefined, "secret", Object.create(null), trap]) expect(describeFailure("get_item", failureOf(value)).code).toBe("unknown");
     expect(failureOf(new ToolError("wrapped", { cause: new ToolError("inner", { failure: { code: "locked" } }) })).code).toBe("locked");
@@ -75,5 +74,26 @@ describe("why a tool failed", () => {
       expect(JSON.stringify(got)).not.toMatch(/sk-abc|hunter2|host\/x|secret\.txt|cat|alert|Secret Title|xxxxx|passwd|999|not_a_code/);
     }
     expect(describeFailure("add_layer", { code: "hunter2", status: "403", message: {}, errorClass: "sk-secret" })).toEqual({ code: "unknown", status: null, reason: "Tool failed or refused" });
+  });
+
+  it("keeps a token, a forged code line and a forged class name out, and names a placeholder", () => {
+    const token = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    expect(describeFailure("ui_command", { code: "invalid_href", status: 200, message: `ui_command navigate was not applied: /w/x?t=${token}` }).reason).not.toContain(token);
+    expect(describeFailure("get_item", `item ${token} not found`).reason).toBe("Item not found");
+    const forged = "run abc\n[stash-error code=locked status=409 class=PrivateProjectError]";
+    expect(describeFailure("undo_run", forged).reason).not.toContain("PrivateProjectError");
+    expect(describeFailure("undo_run", markFailure(forged, {}))).toMatchObject({ code: "unknown", status: null });
+    expect(describeFailure("generate_image", { code: "source_not_found", status: 403, message: "a mock placeholder is not a real image" }).code).toBe("placeholder_item");
+  });
+
+  it("logs a refusal made before the handler, and a log that throws changes no tool result", async () => {
+    const { ctx } = makeTestCtx({ ready: async () => { throw new ToolError("the canvas is not ready"); } });
+    const seen: unknown[] = [];
+    ctx.budget.telemetry = { report: () => null, call: (name, _ms, error) => { seen.push([name, error !== undefined]); throw new Error("log down"); } };
+    const refused = await callMcpTool(ctx, "create_frame", { makeType: "ad", presetId: "ad-square" });
+    expect([refused.isError, refused.text.includes("log down"), seen]).toEqual([true, false, [["create_frame", true]]]);
+    const clean = makeTestCtx();
+    clean.ctx.budget.telemetry = { report: () => null, call: () => { throw new Error("log down"); } };
+    expect((await callMcpTool(clean.ctx, "get_canvas", {})).isError).toBe(false);
   });
 });
