@@ -99,6 +99,12 @@ describe("AwwwardsClient & fetchScreenshot", () => {
     expect([signals.size, slow.mock.calls.length]).toEqual([1, 2]);
   });
 
+  it("does not wait for a second turn longer than the page's time limit", async () => {
+    const down = vi.fn<typeof fetch>(() => { throw new TypeError("fetch failed"); }), from = Date.now();
+    await expect(new AwwwardsClient(new RateLimiter(5_000), down, 30).page("/websites/")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect([down.mock.calls.length, Date.now() - from < 2_000]).toEqual([1, true]);
+  });
+
   it("downloads valid screenshots and refuses bad paths, redirects, hosts, types, sizes, or corrupt bytes", async () => {
     const f = vi.fn<typeof fetch>(async () => image(jpeg(880, 660)));
     expect(await fetchScreenshot(PATH, 880, f)).toMatchObject({ mime: "image/jpeg", ext: "jpg", width: 880, height: 660 });

@@ -168,7 +168,10 @@ export class AwwwardsClient implements PageClient {
     let url = new URL(pathOrUrl, BASE_URL), signal: AbortSignal | undefined, spare = 1;
     // One time limit and one spare try for the whole page, however many redirects it takes. Waiting for a first turn is not counted.
     const get = async (): Promise<Response> => {
-      await this.limiter.acquire();
+      const limit = signal;
+      limit?.throwIfAborted();
+      const turn = this.limiter.acquire();
+      await (limit ? Promise.race([turn, new Promise<never>((_, no) => limit.addEventListener("abort", () => no(limit.reason), { once: true }))]) : turn);
       signal ??= AbortSignal.timeout(this.timeoutMs);
       signal.throwIfAborted();
       return this.fetchFn(url.toString(), { headers: { "user-agent": USER_AGENT, accept: "text/html" }, redirect: "manual", signal });

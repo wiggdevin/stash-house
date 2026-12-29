@@ -13,8 +13,10 @@ export const brand = `Brand and identity
 10. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives, with its clear space, smallest size and how it sits on light, dark and pictures. Without one, set the name in a chosen font and call it a wordmark draft.
 11. Show the brand in use on two or three real things, and make one of them the hardest: something tiny, something crowded with facts, or a format nobody planned for.
 12. Build a guide around the decisions someone has to make. For each: the rule, its exact values, a worked example, where it breaks and what to do instead. The guide is itself an example of the identity. Test it by making two unlike real things from it, one of them the hardest: every choice the rules left open is a missing instruction, so add it. Then check each example against the rule beside it, and each value against every other place it appears.
-- For the kit itself, build the pages with make_brand_kit.
-- For a guide to read online, build a site with build_site.
+- make_brand_kit lays out one overview page (colours, type, logos), not a whole guide.
+- Build a guide of several pages as one long web page with build_site, unless the user asks for separate pages, slides or frames.
+- Before that build_site, call get_design_skill for website if it is not in your instructions.
+- For separate pages use create_frame (brand-kit, brand-page), six at most. Put the shapes and words of a page in one add_elements call. It takes no pictures: add those, and logo files that are in the library, with add_layer.
 - Look at the result with view_frame and fix weak contrast, crowding, missing rules and any page that looks like a template.`;
 
 export const ad = `Ads and social posts
@@ -28,7 +30,7 @@ export const ad = `Ads and social posts
 6. Design each size again instead of cropping one. On 9:16 keep words and logos out of the top 14% and the bottom 20%, where the app puts its own buttons. Check that it reads at the size of a thumb.
 7. Words over a picture sit on a calm part of it, or on something that belongs to the design and keeps them readable.
 8. A moving ad: something happens in the first second, it makes sense without sound, and it ends on a still frame with the name and what to do.
-- Look at each finished frame with view_frame, at the width of a phone and large. Name the worst fault in each (a point that comes late, small facts, cut words, a covered face or product, weak contrast, two things shouting), fix it and look again. Then look at the set together.
+- Look at each finished frame with view_frame, and judge its small words as if it were as wide as a phone. Name the worst fault in each (a point that comes late, small facts, cut words, a covered face or product, weak contrast, two things shouting), fix it and look again. Then look at the set together.
 9. When asked for copy only, give the lines in chat, grouped by angle, and offer to build them.`;
 
 export const storyboard = `Storyboard, shot list or video prompt
@@ -55,7 +57,7 @@ export const motion = `Motion and animation
 5. Hold. Words stay still long enough to read once they have arrived, about one second for every three words. Contrast of fast and still is what gives rhythm.
 6. In an interface: small answers 120 to 200 ms, things that open 200 to 350 ms, large changes 500 to 900 ms, ease out coming in and ease in leaving. A film sets its own times from its beats.
 7. In a loop the last frame meets the first in place, speed and light.
-- On canvas frames use animate_nodes (position, scale, turn and opacity). Look at the poses with view_frame and timesMs: the first frame, the middle of every change, every hold and the last frame, not only start, middle and end. The first and last should each work as a poster.
+- In a motion frame use animate_nodes (position, scale, turn and opacity). Look at the poses with view_frame and timesMs, up to nine times in one look and each before the end: the first frame, the middle of every change, every hold and the last frame, not only start, middle and end. The first and last should each work as a poster.
 - On a site, scroll motion is data-sc-* on build_site or change_site: the headline and main action read at load.
 - render_motion makes an MP4 of a motion frame. There is no video generator here, so say plainly what exists.
 8. A 3D look comes from real pictures or a video from the library, never from shapes pretending to be 3D. Say so when the user expects live 3D.

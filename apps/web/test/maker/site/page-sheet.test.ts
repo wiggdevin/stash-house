@@ -46,6 +46,15 @@ it.skipIf(!resolveChromium())("shows chosen stops near full size, and says how m
   expect((await look({ width: 1440, stops: [1, 9] })).meta).toMatchObject({ shown: [], skipped: [{ reason: expect.stringContaining("the page has 4 stops") }] });
 }, 60000);
 
+it.skipIf(!resolveChromium())("takes a phone's closer look at twice the detail, not a small picture blown up", async () => {
+  const f = setup();
+  // lines half a pixel wide: a picture at the phone's own 390 px cannot hold them and shows one flat tone
+  await f.write('<div class="h-[1700px] bg-[repeating-linear-gradient(90deg,#000_0_0.5px,#fff_0.5px_1px)]"></div>');
+  const got = (await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 390, whole: true, stops: [1] } }))) as ImageResult;
+  const { channels } = await sharp(await sharp(Buffer.from(got.images[0]!.data, "base64")).extract({ left: 200, top: 200, width: 300, height: 300 }).toBuffer()).stats();
+  expect(channels[0]!.stdev).toBeGreaterThan(20);
+}, 60000);
+
 it("gives every picture the widest place its sheet has", () => {
   const wide = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
   const grid = (count: number, view: typeof wide, close?: number[]) => { const g = sheetGrid(count, view, sheetScale(view.width, close)); return [g.columns, g.width]; };
