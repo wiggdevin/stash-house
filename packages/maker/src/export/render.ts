@@ -38,7 +38,7 @@ export type ExportFormat = "png" | "jpg" | "pdf";
 export type RouteLike = GuardRoute;
 export interface PageLike {
   route(pattern: string, handler: (route: RouteLike) => Promise<void> | void): Promise<void>; goto(url: string, opts: { timeout: number; waitUntil: "load" | "networkidle" }): Promise<unknown>;
-  evaluate?<T>(fn: (arg: T) => void, arg: T): Promise<unknown>; screenshot(opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean; timeout: number }): Promise<Buffer>; pdf(opts: { width: string; height: string; printBackground: boolean }): Promise<Buffer>;
+  evaluate?<T>(fn: (arg: T) => void, arg: T): Promise<unknown>; emulateMedia?(opts: { reducedMotion: "reduce" | null }): Promise<void>; screenshot(opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean; timeout: number }): Promise<Buffer>; pdf(opts: { width: string; height: string; printBackground: boolean }): Promise<Buffer>;
 }
 export interface BrowserLike { newPage(opts: { viewport: { width: number; height: number }; deviceScaleFactor: number; javaScriptEnabled: boolean }): Promise<PageLike>; close(): Promise<void>; }
 export type Launch = (opts: { executablePath: string; timeout: number }) => Promise<BrowserLike>;
