@@ -88,6 +88,16 @@ const PROGRESS_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call
 const WORKSPACE_TOOL_SET = new Set<string>(WORKSPACE_AGENT_TOOLS);
 const GOOGLE_DENIED = new Set<string>(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
 const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "get_design_skill", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"]);
+/** Canvas tools whose change goes on the run's undo receipt. Their result says so when it could not. */
+const UNDO_TOOLS = new Set<AgentToolName>(["remove_nodes", "place_item", "move_nodes", "resize_node", "create_frame", "add_text", "add_layer", "add_shape", "add_elements", "set_style", "set_text"]);
+const OTHER_PLACING_TOOLS = new Set<AgentToolName>(["place_assets", "generate_image", "remix_image"]);
+/** Whether a call that succeeded changed the canvas in a way the run's undo receipt will not hold. */
+function leftNoUndo(name: AgentToolName, text: string): boolean {
+  if (UNDO_TOOLS.has(name)) return text.includes('"undoRecorded":false');
+  if (name === "create_component") return text.includes('"pinned":{');
+  if (name === "save_web_asset") return text.includes('"placed":{');
+  return OTHER_PLACING_TOOLS.has(name) || (CANVAS_WRITE_TOOLS.includes(name) && !READ_ONLY_TOOLS.has(name));
+}
 
 /** The attachment positions a view_items call asked for, or null when it asked for none. */
 function attachmentPositions(input: unknown): number[] | null {
@@ -879,6 +889,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       emit({
         type: "tool_result", callId, name, ok, summary: ok ? summary ?? summarize(name, text) : "failed",
         ...(motionRender ? { motionRender } : {}), ...(items ? { items } : {}), ...(research ? { research } : {}),
+        ...(ok && req.scope.type === "canvas" && leftNoUndo(name, text) ? { noUndo: true as const } : {}),
         error: ok ? null : text.replace(UNTRUSTED_LINE, "").slice(0, SITE_MAKE_TOOLS.has(name) ? SITE_TOOL_ERROR_MAX : TOOL_ERROR_MAX) || "failed",
       });
       if (ok && name === "create_component") {

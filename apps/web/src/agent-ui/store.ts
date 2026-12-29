@@ -368,7 +368,7 @@ function announceRun(scope: AgentScope, run: number, notice: { phase: "start" | 
 
 function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream, run: number) {
   if (e.type === "receipt" && e.undoable) announceRun(scope, run, { phase: "receipt", receiptId: e.receiptId, canvas: e.canvas ?? null });
-  if (e.type === "tool_result" && e.ok && e.name === "undo_run") announceRun(scope, run, { phase: "reset" });
+  if (e.type === "tool_result" && e.ok && (e.name === "undo_run" || e.noUndo)) announceRun(scope, run, { phase: "reset" });
   if (e.type === "client_command") {
     receiveClientCommand(e, stream);
     return;
