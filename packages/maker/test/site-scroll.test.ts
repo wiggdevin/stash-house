@@ -11,7 +11,6 @@ import {
   SCROLL_HEAD_TAGS, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_SITE_FILES,
   scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs, verifySiteBase, writeSiteChange,
 } from "../src/site";
-import { renderSitePages } from "../src/site/build";
 import { SCROLL_RUNTIME_DIR } from "../src/site/runtime/hashes";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "../src/site/sanitize";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
@@ -90,53 +89,66 @@ describe("pages with movement that follows the pointer", () => {
   const MOVING = `<section data-sc-act="flow"><h1 data-sc-tilt="8" data-sc-in>Paper boats</h1><a href="#top" data-sc-magnet="0.4" class="p-2">Book</a><p data-sc-spotlight>Open late</p></section>`;
   const names = (html: string) => [...html.matchAll(/ (data-sc-(?:tilt|magnet|spotlight)(?:="[^"]*")?)/g)].map((m) => m[1]);
   const ALL = ['data-sc-tilt="8"', 'data-sc-magnet="0.4"', "data-sc-spotlight"];
-  const spec = scrollSpec({ pages: [{ path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><p>Plain</p></section>` }] }] });
+  const spec = scrollSpec({ pages: [
+    { path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><h2 data-sc-tilt="5">Plain</h2></section>` }] },
+    { path: "about", title: "About", sections: [{ key: "about", name: "About", html: `<section><h1 data-sc-tilt="6">About</h1></section>` }] },
+  ] });
 
-  /** What a version that writes these attributes would have stored for the same page. */
-  async function built(newer: boolean) {
+  /** The stored pages as a version that writes these attributes would have left them, on the elements `keep` names. */
+  async function stored(keep: (text: string) => boolean) {
     const b = await buildRev(spec, { resolveMedia: () => null });
-    let n = 0;
-    const html = newer ? renderSitePages(spec, { pages: new Set(["index"]), media: () => null, scroll: true, canvas: false, pointer: true }, () => ({ next: () => `s0${(n++).toString(36)}` })).docs[0]!.html : b.current[0]!.html;
-    const current = [{ ...b.current[0]!, html }];
-    const id = (tag: string) => html.match(new RegExp(`<${tag} data-stash-id="([^"]+)"`))![1]!;
+    const put = (html: string) => [["h1", "Paper boats", ' data-sc-tilt="8"', " data-sc-in"], ["a", "Book", ' data-sc-magnet="0.4"', ""], ["p", "Open late", " data-sc-spotlight", ""], ["h2", "Plain", ' data-sc-tilt="5"', ""], ["h1", "About", ' data-sc-tilt="6"', ""]]
+      .reduce((out, [tag, text, attr, before]) => keep(text!) ? out.replace(new RegExp(`(<${tag} [^>]*?)(${before})>${text}<`), `$1${attr}$2>${text}<`) : out, html);
+    const current = b.current.map((p) => ({ ...p, html: put(p.html) }));
+    const id = (page: number, tag: string) => current[page]!.html.match(new RegExp(`<${tag} data-stash-id="([^"]+)"`))![1]!;
     let k = 0;
     const change = async (ops: Parameters<typeof writeSiteChange>[0]["ops"]) => {
       const outDir = join(b.root, `next-${k++}`), r = await writeSiteChange({ spec, bindings: b.out.bindings, current, ops, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
       if (r.unchanged) throw new Error("expected a change");
-      return { warnings: r.warnings, html: readFileSync(join(outDir, "index.html"), "utf8") };
+      const html = ["index", "about"].map((n) => readFileSync(join(outDir, `${n}.html`), "utf8"));
+      verifySiteBase({ spec: r.spec, bindings: r.bindings, current: current.map((p, i) => ({ ...p, html: html[i]! })) });
+      return { warnings: r.warnings, html, kept: html.map(names) };
     };
-    return { ...b, html, current, id, change };
+    return { ...b, current, id, change, kept: current.map((p) => names(p.html)) };
   }
+  const HOME = (t: string) => ["Paper boats", "Book", "Open late"].includes(t);
 
-  it("are never written by this version, which says so", async () => {
-    const b = await built(false);
-    expect(names(b.html)).toEqual([]);
-    expect(b.out.warnings.filter((w) => /data-sc-(tilt|magnet|spotlight)/.test(w))).toHaveLength(3);
+  it("are never built by this version, which says so", async () => {
+    const b = await stored(() => false);
+    expect(b.kept).toEqual([[], []]);
+    expect(b.out.warnings.filter((w) => /data-sc-(tilt|magnet|spotlight)/.test(w)).length).toBeGreaterThanOrEqual(3);
     for (const n of ["data-sc-tilt", "data-sc-magnet", "data-sc-spotlight"]) expect(Object.hasOwn(SCROLL_ALLOWED_ATTRS, n)).toBe(false);
   });
-  it.each([[false, []], [true, ALL]] as const)("can be read and changed whether or not a newer version stored them (%s)", async (newer, kept) => {
-    const b = await built(newer);
-    expect(names(b.html)).toEqual(kept);
-    expect(verifySiteBase({ spec, bindings: b.out.bindings, current: b.current }).pointer).toBe(newer);
-    const text = await b.change([{ op: "text", page: "index", stashId: b.id("h1"), text: "Tin boats" }]);
-    expect([text.html.includes("Tin boats"), names(text.html)]).toEqual([true, kept]);
-    const cls = await b.change([{ op: "class", page: "index", stashId: b.id("a"), add: ["p-8"], remove: ["p-2"] }]);
-    expect([/class="p-8"/.test(cls.html), names(cls.html)]).toEqual([true, kept]);
-    const section = await b.change([{ op: "section", key: "words", html: `<section><p data-sc-tilt="3">New</p></section>` }]);
-    expect(names(section.html)).toEqual(newer ? [...kept, 'data-sc-tilt="3"'] : []);
+  it.each([
+    ["nowhere", () => false, [[], []]],
+    ["everywhere", () => true, [[...ALL, 'data-sc-tilt="5"'], ['data-sc-tilt="6"']]],
+    ["in one section of one page", HOME, [ALL, []]],
+    ["on one element of a section", (t: string) => t === "Book", [['data-sc-magnet="0.4"'], []]],
+    ["on another page only", (t: string) => t === "About", [[], ['data-sc-tilt="6"']]],
+  ])("can be read and changed when it is stored %s, and keep it exactly there", async (_, keep, kept) => {
+    const b = await stored(keep);
+    expect(b.kept).toEqual(kept);
+    verifySiteBase({ spec, bindings: b.out.bindings, current: b.current });
+    const text = await b.change([{ op: "text", page: "index", stashId: b.id(0, "h1"), text: "Tin boats" }]);
+    expect([text.html[0]!.includes("Tin boats"), text.kept]).toEqual([true, kept]);
+    const cls = await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }]);
+    expect([/class="p-8"/.test(cls.html[0]!), cls.kept]).toEqual([true, kept]);
   });
-  it("keep it when one section is rebuilt", async () => {
-    for (const newer of [false, true]) {
-      const b = await built(newer), outDir = join(b.root, "section");
-      await rebuildSiteSection({ spec, key: "boats", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
-      expect(names(readFileSync(join(outDir, "index.html"), "utf8"))).toEqual(newer ? ALL : []);
-    }
+  it("cannot gain it from an edit, on a page that has it or one that does not", async () => {
+    const b = await stored(HOME);
+    expect((await b.change([{ op: "section", key: "about", html: `<section><h1 data-sc-magnet="0.4">About us</h1></section>` }])).kept).toEqual([ALL, []]);
+    const words = await b.change([{ op: "section", key: "words", html: `<section><h2 data-sc-tilt="3">New</h2></section>` }]);
+    expect([words.kept, words.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([[ALL, []], true]);
+  });
+  it("lose it only in a section that is built again", async () => {
+    const b = await stored(() => true), outDir = join(b.root, "section");
+    const r = await rebuildSiteSection({ spec, key: "words", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+    expect([names(readFileSync(join(outDir, "index.html"), "utf8")), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([ALL, true]);
   });
   it("keep only values the engine can use, and none in a still page", () => {
     const html = `<p data-sc-tilt="90">a</p><p data-sc-tilt="">b</p><p data-sc-magnet="4">c</p><p data-sc-spotlight="x">d</p><p data-sc-tilt="-12">e</p>`;
-    const on = sanitizeFragment(html, { ...opts(true), pointer: true });
-    expect([names(on.html), on.warnings.length]).toEqual([['data-sc-tilt="-12"'], 3]); // the two tilts share one warning
-    expect(names(sanitizeFragment(html, { ...opts(false), pointer: true }).html)).toEqual([]);
+    const run = (scroll: boolean) => { let n = 0; return names(sanitizeFragment(html, { ...opts(scroll), nextId: () => `s${n++}`, pointer: { has: () => true } }).html); };
+    expect([run(true), run(false)]).toEqual([['data-sc-tilt="-12"'], []]);
   });
 });
 

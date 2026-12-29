@@ -36,9 +36,12 @@ export interface MediaRef { itemId: string; part: string | null; }
 export type MediaSlot = "image" | "any";
 export interface ElementSource { start: number; startTagEnd: number; endTagStart: number | null; end: number; attrs: Record<string, { start: number; end: number }>; }
 export interface SanitizeResult { html: string; classes: Set<string>; media: MediaRef[]; warnings: string[]; ids: string[]; }
+/** Which stored elements already have which pointer attribute, as `pointerKey`. */
+export type StoredPointer = Pick<ReadonlySet<string>, "has">;
+export const pointerKey = (stashId: string, name: string): string => `${stashId} ${name}`;
 interface SanitizeOptions {
   nextId: () => string; pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null;
-  scroll?: boolean; noScrollReason?: string; currentPage?: string; popover?: boolean; pointer?: boolean;
+  scroll?: boolean; noScrollReason?: string; currentPage?: string; popover?: boolean; pointer?: StoredPointer;
   ids?: { taken: Set<string>; page: string }; map?: Map<string, ElementSource | null>;
 }
 
@@ -66,7 +69,7 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
     if (!ATTRS.has(name)) {
       if (name.startsWith("data-sc-")) {
         if (!opts.scroll) warn(opts.noScrollReason ? `removed ${name}: ${opts.noScrollReason}` : scrollAttrStatic(name));
-        else if (!scrollAttrOk(name, a.value, opts.pointer)) warn(scrollAttrRefusal(name, a.value));
+        else if (!scrollAttrOk(name, a.value, opts.pointer?.has(pointerKey(stashId, name)))) warn(scrollAttrRefusal(name, a.value));
         else scrollAttrs.push(a.value.trim() === "" ? ` ${name}` : ` ${name}="${escAttr(a.value.trim())}"`);
       } else if (/^on/.test(name) || name === "style") warn(`removed ${name} attributes`);
       continue;

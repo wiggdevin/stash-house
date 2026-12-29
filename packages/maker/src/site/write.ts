@@ -5,7 +5,7 @@ import { allocateSiteKey, scrollAttrOk, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SI
 import {
   allocateSectionWrapperAnchor, boundElsewhere, BoundMediaMissing, finishSite, fragmentIdCounts, FragmentIdsMismatch,
   linkTargetWarnings, maxStashCounter, mediaBindingKey, mediaFileName, mentionsPopover, planSiteFonts, POPOVER_OFF,
-  popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses, storedWithPointer,
+  popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses, storedPointer,
   withPlayable, type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
@@ -264,7 +264,7 @@ function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "s
 
 export function verifySiteBase(input: SiteBaseInput) {
   if (new Set(input.current.map((p) => p.path)).size !== input.current.length) throw needsRebuild("its page paths are ambiguous");
-  const pointer = storedWithPointer(input.current);
+  const pointer = storedPointer(input.current);
   return { ...prepareBase(input, { pages: new Set(input.current.map((p) => p.path)), scroll: input.spec?.mode === "scroll", pointer }), pointer };
 }
 
