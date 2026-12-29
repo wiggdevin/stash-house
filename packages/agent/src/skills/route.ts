@@ -107,6 +107,10 @@ const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b
 const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
 /** A page asked for as the thing to make: "make a page about…", "I need a booking page for…". Not "a one page flyer", nor "an ad for our page". */
 const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|using|explaining|showing|introducing|selling)\b)`);
+/** The thing to make, without what it is for, about or with: "make a landing page" in "make a landing page for our brand kit tool". */
+const THING = /^(?:(?!\b(?:for|about|of|to|that|which|where|with|from)\b).)*/;
+/** Kinds a page's own facts often name: "it builds ads and brand kits". */
+const PRODUCTS: readonly DesignSkill[] = ["brand", "ad"];
 /** Asking how to do it, or saying not to, is not asking for it. */
 const NOT_ASKED = /\b(?:how (?:to|(?:do|can|would|should) (?:i|we|you)|(?:i|we|you) (?:do|can|would|should))|don'?t|do not|never|without)\b[^.!?\n]*/g;
 /** Things that have pages of their own. In one of these, or beside a request for one, "a page" is a part of it. */
@@ -164,8 +168,8 @@ const notDesign = (text: string, own: Scores) =>
 
 /** What a message is about, and the kinds it asks to have made. */
 function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
-  const own = scoreWords(message);
-  const clauses = [...plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]!);
+  const own = scoreWords(message), said = plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ");
+  const clauses = [...said.matchAll(ASKED)].map((m) => m[1]!);
   const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
   const wants = new Set<DesignSkill>();
   // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
@@ -173,6 +177,10 @@ function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignS
     const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
     if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
   }
+  // On a page asked to move, a brand or an ad that only its facts name does not take the place of the movement.
+  const first = said.split(/[.!?]/, 1)[0]!.slice(0, 160), things = scoreWords([first, ...clauses.filter((c) => NEW.test(c))].map((c) => THING.exec(c)![0]).join(". "), Infinity);
+  if ((things.website ?? 0) >= SECOND && (scoreWords([first, ...clauses].join(". "), Infinity).motion ?? 0) >= 5)
+    for (const k of PRODUCTS) if (own[k] && !things[k]) own[k] = Math.min(own[k]!, SECOND);
   return { own, wants };
 }
 /** Whether it asks for a page to be made without saying of what kind. A page of an app or a storyboard is a part of that. */

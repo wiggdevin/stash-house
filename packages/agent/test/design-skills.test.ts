@@ -233,6 +233,15 @@ describe("choosing design skills", () => {
     // Two things asked for by name are both kept
     ["Make a website. Write a video prompt for an animated hero.", ["website", "storyboard"]],
     ["Rebrand our company and build a landing page with scroll animations", ["website", "brand"]],
+    // On a page asked to move, what the product's facts name does not take the place of the movement
+    ["Make a landing page for our library. I want it dark, sleek and modern with lots of motion. Big type.\n\nWhat is true: it holds fonts, palettes and brand guidelines. There is a design agent: describe what to make, and it builds pages, ads and brand kits.", ["website", "motion"]],
+    ["Landing page for our library, dark with lots of motion. It makes brand kits and ads from what you saved.", ["website", "motion"]],
+    ["Make a landing page for our brand kit tool with lots of motion", ["website", "motion"]],
+    // Without movement asked for, and for a brand or an ad that is asked for, nothing changes
+    ["Make a landing page for our library. It holds fonts, motion and brand guidelines.", ["website", "brand"]],
+    ["Make a landing page with lots of motion. I also need a logo.", ["website", "brand"]],
+    ["Make a brand kit and a landing page with lots of motion", ["website", "brand"]],
+    ["Make a landing page with no animation for our brand kit tool", ["website", "brand"]],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
   it.each<[string, DesignSkill[]]>([
