@@ -73,7 +73,7 @@ export async function collectInspiration(scope: StoreScope, brief: string): Prom
   // One fan-out at a time per person: a second click waits, and then answers from the pages just read.
   return inTurn(keyOf(scope, "collect"), async () => {
     const outcomes = await fanOut(topicsOf(brief)), results = blend(brief, outcomes);
-    if (!results.length && outcomes.every((o) => o.status !== "ok")) throw new AgentHttpError(502, `No gallery could be read: ${outcomes.filter((o) => o.status === "failed").map((o) => `${o.source} (${o.detail})`).join("; ")}`.slice(0, 600));
+    if (!results.length && outcomes.every((o) => o.status !== "ok")) throw new AgentHttpError(502, `No gallery could be read: ${outcomes.filter((o) => o.status !== "skipped").map((o) => `${o.source} (${o.detail})`).join("; ")}`.slice(0, 600));
     const kept = new Map<string, number>();
     for (const r of results) kept.set(r.source, (kept.get(r.source) ?? 0) + 1);
     const reports: InspirationSourceReport[] = [

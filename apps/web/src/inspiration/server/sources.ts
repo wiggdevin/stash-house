@@ -5,12 +5,13 @@ import { parseCards, type CardRule, type Find } from "./parse";
 
 /**
  * Where a fan-out looks. Every page here answers this app's own user agent and is allowed by the site's robots.txt
- * (checked 2026-12-23). Places that refuse automated reads or need a sign-in are listed in NEEDS_BROWSER instead:
- * an agent with a real browser adds those finds through POST /api/assistant/inspiration.
+ * (checked 2026-12-23; the guidelines page 2026-12-29). Places that refuse automated reads or need a sign-in are listed
+ * in NEEDS_BROWSER instead: an agent with a real browser adds those finds through POST /api/assistant/inspiration.
  */
-export type Topic = "food" | "hospitality" | "app" | "shop" | "finance" | "health" | "fashion" | "travel" | "sport" | "education" | "music" | "culture" | "property" | "agency" | "ai" | "portfolio";
+export type Topic = "guidelines" | "food" | "hospitality" | "app" | "shop" | "finance" | "health" | "fashion" | "travel" | "sport" | "education" | "music" | "culture" | "property" | "agency" | "ai" | "portfolio";
 
 const TOPIC_WORDS: Record<Topic, string> = {
+  guidelines: "brandbook brandbooks styleguide styleguides brand-guidelines",
   food: "food drink drinks wine wines winery vineyard cellar sommelier beer brewery whisky whiskey spirits cocktail coffee tea recipe recipes cooking kitchen grocery bakery chef",
   hospitality: "restaurant restaurants bar bars cafe hotel hotels hospitality resort dining booking",
   app: "app apps application applications software saas dashboard dashboards platform tool tools management manager tracker crm admin inventory mobile ios android productivity",
@@ -30,10 +31,17 @@ const TOPIC_WORDS: Record<Topic, string> = {
 };
 const WORD_TOPIC = new Map(Object.entries(TOPIC_WORDS).flatMap(([t, words]) => words.split(" ").map((w) => [w, t as Topic] as const)));
 
-/** The subjects a brief names, in the order it names them. */
+const BRAND_GUIDE = /\b(?:brand|branding|identity|logo|style)[\s-]+(?:guide?lines?|guides?|books?|manuals?)\b/g;
+
+/**
+ * The subjects a brief names, in the order it names them. Guidelines come first wherever they are named: they are the
+ * thing being made, and a gallery reads only its first pages. "Guide" or "guidelines" alone is not enough, as travel
+ * and accessibility have them too.
+ */
 export function topicsOf(brief: string): Topic[] {
-  const words = brief.toLowerCase().replace(/real estate/g, "real-estate").split(/[^a-z-]+/).filter(Boolean);
-  return [...new Set(words.flatMap((w) => WORD_TOPIC.get(w) ?? []))];
+  const words = brief.toLowerCase().replace(/real estate/g, "real-estate").replace(BRAND_GUIDE, "brand-guidelines").split(/[^a-z-]+/).filter(Boolean);
+  const topics = new Set(words.flatMap((w) => WORD_TOPIC.get(w) ?? []));
+  return topics.delete("guidelines") ? ["guidelines", ...topics] : [...topics];
 }
 
 interface Gallery {
@@ -50,7 +58,7 @@ interface Gallery {
 const GALLERIES: readonly Gallery[] = [
   { name: "Rebrand Gallery", origin: "https://www.rebrand.gallery", tags: ["brand identity"], anyBrief: "/",
     rule: { detail: /^\/(?:rebrand|bento)\/[^/]+\/?$/, image: /^https:\/\/cdn\.rebrand\.gallery\/images\/(?!.*[?&]w=64\b)/, order: "link-first" },
-    topics: { food: "/industries/food", hospitality: "/industries/hospitality", app: "/industries/software", shop: "/industries/retail", finance: "/industries/fintech", health: "/industries/healthcare", fashion: "/industries/fashion", travel: "/industries/travel", sport: "/industries/sports", education: "/industries/education", culture: "/industries/culture", property: "/industries/real-estate", agency: "/industries/agency", ai: "/industries/ai" } },
+    topics: { guidelines: "/shots/brand-guidelines-examples", food: "/industries/food", hospitality: "/industries/hospitality", app: "/industries/software", shop: "/industries/retail", finance: "/industries/fintech", health: "/industries/healthcare", fashion: "/industries/fashion", travel: "/industries/travel", sport: "/industries/sports", education: "/industries/education", culture: "/industries/culture", property: "/industries/real-estate", agency: "/industries/agency", ai: "/industries/ai" } },
   { name: "Httpster", origin: "https://httpster.net", tags: ["website"], anyBrief: "/",
     rule: { detail: /^\/website\/[^/]+\/?$/, image: /^https:\/\/httpster\.net\/assets\/media\/.+\.(?:webp|jpe?g|png|avif)$/, order: "image-first" },
     topics: { food: "/type/food-drink/", app: "/type/application-or-software/", shop: "/type/online-store/", finance: "/type/finance/", health: "/type/health/", fashion: "/type/fashion/", travel: "/type/travel/", sport: "/type/sport/", education: "/type/education/", music: "/type/music/", culture: "/type/culture/", property: "/type/property/", agency: "/type/service/", portfolio: "/type/art-and-photography/" } },
@@ -69,7 +77,8 @@ const GALLERIES: readonly Gallery[] = [
     rule: { detail: /^\/cta\/[^/]+\/?$/, image: /^https:\/\/framerusercontent\.com\/images\/[^?]+\.(?:jpe?g|png|webp|avif)/, order: "link-first" } },
 ];
 
-const AWWWARDS_FACET: Record<Topic, string> = {
+/** Awwwards lists websites, so it has no page of guidelines: the brief's next subject picks the listing. */
+const AWWWARDS_FACET: Record<Exclude<Topic, "guidelines">, string> = {
   food: "food-drink", hospitality: "hotel-restaurant", app: "mobile-apps", shop: "e-commerce", finance: "business-corporate", health: "social-responsibility", fashion: "fashion", travel: "hotel-restaurant",
   sport: "sports", education: "culture-education", music: "music-sound", culture: "culture-education", property: "real-estate", agency: "design-agencies", ai: "technology", portfolio: "portfolio",
 };
@@ -104,23 +113,26 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : "unknown error"
 
 async function readGallery(g: Gallery, topics: readonly Topic[]): Promise<SourceOutcome> {
   const fitting = [...new Set(topics.flatMap((t) => g.topics[t] ?? []))].slice(0, PAGES_PER_GALLERY);
-  const paths = fitting.length ? fitting : g.anyBrief ? [g.anyBrief] : [];
+  // Beside real guidelines, the latest footers and buttons are only noise.
+  const paths = fitting.length ? fitting : g.anyBrief && !topics.includes("guidelines") ? [g.anyBrief] : [];
   if (!paths.length) return { source: g.name, finds: [], status: "skipped", detail: "Nothing there fits this brief." };
-  const finds = new Map<string, Find>(), problems: string[] = [];
+  const finds = new Map<string, Find>(), problems: string[] = [], read: string[] = [];
   // One page at a time per site.
   for (const path of paths) {
     try {
       const html = await readPage(g.origin + path);
+      read.push(path);
       const tags = [...g.tags, ...topics.filter((t) => g.topics[t] === path)];
       for (const f of parseCards(html, g.origin + path, g.rule, PER_PAGE)) if (!finds.has(f.pageUrl)) finds.set(f.pageUrl, { ...f, tags });
     } catch (e) { problems.push(`${path}: ${reason(e)}`); }
   }
   if (!finds.size) return { source: g.name, finds: [], status: problems.length ? "failed" : "empty", detail: (problems.join("; ") || "The page held no cards this app can read.").slice(0, 300) };
-  return { source: g.name, finds: [...finds.values()], status: "ok", detail: [`Read ${paths.join(" and ")}${fitting.length ? "" : " (latest, not matched to the brief)"}`, ...problems].join("; ").slice(0, 300) };
+  return { source: g.name, finds: [...finds.values()], status: "ok", detail: [`Read ${read.join(" and ")}${fitting.length ? "" : " (latest, not matched to the brief)"}`, ...problems].join("; ").slice(0, 300) };
 }
 
 async function readAwwwards(topics: readonly Topic[]): Promise<SourceOutcome> {
-  const source = "Awwwards", facet = topics.length ? AWWWARDS_FACET[topics[0]!] : null;
+  const source = "Awwwards", subject = topics.find((t) => t !== "guidelines"), facet = subject ? AWWWARDS_FACET[subject] : null;
+  if (!facet && topics.length) return { source, finds: [], status: "skipped", detail: "Nothing there fits this brief." };
   try {
     const cards = parseListing(await getAwwwardsClient().page(listingUrl(facet ? { tag: facet } : {}).slice(BASE_URL.length)));
     const finds = cards.slice(0, PER_PAGE).map((c): Find => ({ title: c.title, pageUrl: BASE_URL + c.detailPath, imageUrl: thumbnailUrl(c.thumbnailPath), tags: ["website", ...c.tags].slice(0, 12) }));
