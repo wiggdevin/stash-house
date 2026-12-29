@@ -49,7 +49,12 @@ afterEach(() => {
   agentGlobals().runs.delete(runId);
 });
 
-export function setup() {
+/** Puts a real film where a page asks for `stash:spin`; without one it gets a few bytes no browser can play. */
+export const useFilm = (bytes: Uint8Array | string) => writeFileSync(join(root, "spin.mp4"), bytes);
+
+type Tab = Awaited<ReturnType<Awaited<ReturnType<typeof launchSiteBrowser>>["newPage"]>>;
+/** `atShot` runs in the page just before each picture is taken, for what a picture cannot show. */
+export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = {}) {
   const canvasId = "c_thirst",
     storeScope = fixtureScope(canvasId);
   const canvas = createCanvasDoc();
@@ -72,7 +77,7 @@ export function setup() {
   });
   let run = newRun();
   agentGlobals().runs.set(runId, run);
-  const routePreview = async (tab: Awaited<ReturnType<Awaited<ReturnType<typeof launchSiteBrowser>>["newPage"]>>) => {
+  const routePreview = async (tab: Tab) => {
     await tab.route("**/*", async (route) => {
       const target = new URL(route.request().url());
       const [, , , id, rev, ...path] = target.pathname.split("/");
@@ -104,6 +109,31 @@ export function setup() {
       await browser.close();
     }
   };
+  const render: typeof import("@stash/maker/export").renderPage = async (req, deps) => {
+    const { renderPage } = await import("@stash/maker/export");
+    return renderPage(req, {
+      ...deps,
+      launch: async () => {
+        const browser = await launchSiteBrowser();
+        return {
+          close: () => browser.close(),
+          async newPage(options) {
+            const page = await browser.newPage(options);
+            await routePreview(page);
+            // This mock lab sends all requests directly to preview.GET.
+            return {
+              route: async () => {},
+              goto: page.goto.bind(page),
+              evaluate: page.evaluate.bind(page),
+              emulateMedia: (opts) => page.emulateMedia(opts),
+              screenshot: async (opts) => (await atShot?.(page), page.screenshot(opts)),
+              pdf: page.pdf.bind(page),
+            } as import("@stash/maker/export").PageLike;
+          },
+        };
+      },
+    });
+  };
   const ctx: ToolContext = {
     canvas,
     budget: { generations: 0, removals: 0, views: 8 },
@@ -124,30 +154,10 @@ export function setup() {
           origin,
           {
             read: async () => ({ frame: getFrame(canvas, frameId)!, children: [] }),
-            render: async (req) => {
+            render: async (req, deps) => {
               expect(req.javaScript).toBe(true);
               expect(req.url).toBe(origin + "/makes/site/" + makeId + "/" + rev() + "/index.html");
-              const { renderPage } = await import("@stash/maker/export");
-              return renderPage(req, {
-                launch: async () => {
-                  const browser = await launchSiteBrowser();
-                  return {
-                    close: () => browser.close(),
-                    async newPage(options) {
-                      const page = await browser.newPage(options);
-                      await routePreview(page);
-                      // This mock lab sends all requests directly to preview.GET.
-                      return {
-                        route: async () => {},
-                        goto: page.goto.bind(page),
-                        evaluate: page.evaluate.bind(page),
-                        screenshot: page.screenshot.bind(page),
-                        pdf: page.pdf.bind(page),
-                      } as import("@stash/maker/export").PageLike;
-                    },
-                  };
-                },
-              });
+              return render(req, deps); // with the limits a real view has
             },
           },
           undefined,
@@ -172,6 +182,7 @@ export function setup() {
   };
   const rev = () => new MakeStore(getStore(storeScope)).get(makeId)!.rev;
   const html = () => readFileSync(join(makePath(makeId, "site/r" + rev()).abs, "index.html"), "utf8");
+  const css = () => readFileSync(join(makePath(makeId, "site/r" + rev()).abs, "styles.css"), "utf8");
   const write = (html = hero) =>
     T.build_site(
       ctx,
@@ -197,5 +208,5 @@ export function setup() {
     ctx.budget = { generations: 0, removals: 0, views: 8 };
     return run;
   }
-  return { ctx, run, frameId, makeId, write, read, html, edit, open, rev, restart };
+  return { ctx, run, frameId, makeId, write, read, html, css, edit, open, render, rev, restart };
 }

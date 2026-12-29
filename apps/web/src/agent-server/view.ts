@@ -443,13 +443,18 @@ export async function viewFrames(
     try {
       const render = (url: string) => (deps.render ?? renderPage)({
         url, width, height, format: "jpg", scale, quality: 70, javaScript: !!preview,
-        ...(preview && siteView ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
-          if (siteView.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops)).facts; else facts = await positionSite(page, siteView);
+        // Every picture of a site is taken once the page has come to rest, also when no site options were given.
+        ...(preview ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
+          if (siteView?.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops)).facts;
+          else { const seen = await positionSite(page, siteView ?? {}); if (siteView) facts = seen; }
         } } : {}),
         settleVideo: !!sheet && snap.children.some((n) => n.type === "layer" && n.mediaKind === "video"),
       }, { signal: stop, limits: VIEW_FRAME_LIMITS });
-      if (preview) { const shot = await render(preview); jpeg = new Uint8Array((whole as PageSheet | undefined)?.bytes ?? shot.bytes); }
-      else {
+      if (preview) {
+        // A finished sheet needs nothing more from the page, so a page that dies or hangs after it does not cost the sheet.
+        const shot = await render(preview).catch((e: unknown) => { if (!whole || stop.aborted) throw e; return whole; });
+        jpeg = new Uint8Array((whole as PageSheet | undefined)?.bytes ?? shot.bytes);
+      } else {
         const token = holdSnapshot(canvasId, frameId, snap);
         jpeg = new Uint8Array((await withHeld(token, () => render(timesMs ? frameMotionPageUrl(origin, canvasId, frameId, timesMs, token) : framePageUrl(origin, canvasId, frameId, undefined, token)))).bytes);
       }
