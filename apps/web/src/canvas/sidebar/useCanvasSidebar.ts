@@ -7,7 +7,8 @@ import { SIDEBAR_DEFAULT, isMac, isSidebarShortcut, patchSidebar, readSidebar, t
 
 const SIDEBAR = '[data-testid="canvas-sidebar"]';
 const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
-const OWN = `[data-testid="agent-dock"], ${SIDEBAR}`;
+const DOCK = '[data-testid="agent-dock"]';
+const OWN = `${DOCK}, ${SIDEBAR}`;
 const INSIDE = `${SIDEBAR}, [data-testid="canvas-rail"], [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"], [data-testid="canvas-more-menu"], [data-testid="canvas-settings-menu"], [data-testid="maker-new-frame-menu"], [data-testid="recipe-menu"]`;
 
 export interface CanvasSidebar {
@@ -68,9 +69,21 @@ export function useCanvasSidebar({ initialAssets, narrow }: { initialAssets: boo
     }) as EventListener, true]);
   }, []);
 
-  useEffect(() => (open && !pinned && !narrow
-    ? on([document, "pointerdown", ((e: PointerEvent) => { if (!(e.target instanceof Element && e.target.closest(INSIDE))) hide(false); }) as EventListener, true])
-    : undefined), [open, pinned, narrow, hide]);
+  // Closing the sidebar moves the chat dock, so a press in the dock closes it only after the release: closing on the press took the button away before its click.
+  useEffect(() => {
+    if (!open || pinned || narrow) return;
+    let inDock = false, timer = 0;
+    const released = (() => { if (inDock) { inDock = false; timer = window.setTimeout(() => hide(false)); } }) as EventListener;
+    const off = on(
+      [document, "pointerdown", ((e: PointerEvent) => {
+        if (!(e.target instanceof Element)) return hide(false);
+        if (e.target.closest(INSIDE)) return;
+        if (e.target.closest(DOCK)) inDock = true; else hide(false);
+      }) as EventListener, true],
+      [window, "pointerup", released, true], [window, "pointercancel", released, true],
+    );
+    return () => { window.clearTimeout(timer); off(); };
+  }, [open, pinned, narrow, hide]);
 
   return { open, tab, pinned, width, toggleRef, show, hide, toggle, setTab, setPinned, library, setWidth, commitWidth: writeTrayWidth };
 }
