@@ -651,8 +651,15 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
       if (md && from >= md.length) throw new ToolError(`docFrom is past the end: this doc has ${md.length} characters`);
       let end = from + DOC_MAX_CHARS;
       if (md && /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(md.slice(end - 1, end + 1))) end--;
+      const long = !!md && md.length > DOC_MAX_CHARS, more = long && md.length > end;
+      // The map comes before the text and the note after it, so that a reply which stops early is seen to stop early.
+      if (long) Object.assign(out, { docLength: md.length, ...(from === 0 && { docHeadings: docHeadings(md) }) });
       out.doc = md && md.slice(from, end);
-      if (md && md.length > DOC_MAX_CHARS) Object.assign(out, { docLength: md.length, docNext: md.length > end ? end : null, ...(truncated && { docNote: "The original is longer. Stash House keeps only this much of it." }), ...(from === 0 && { docHeadings: docHeadings(md) }) });
+      const note = [
+        ...(more ? [`This part ends at character ${end} of ${md.length}. What comes after it has not been read.`] : []),
+        ...(truncated ? ["The original is longer. Stash House keeps only this much of it."] : []),
+      ];
+      if (long) Object.assign(out, { docNext: more ? end : null, ...(note.length && { docNote: note.join(" ") }) });
     }
     return untrusted(out);
   },
