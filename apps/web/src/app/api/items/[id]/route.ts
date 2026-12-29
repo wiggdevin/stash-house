@@ -1,5 +1,5 @@
 import { UpdateItemInputSchema, type StashItem, type StoreAgentChange } from "@stash/schema";
-import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
+import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, otherItemsHolding, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -41,8 +41,7 @@ function takesMedia(store: Store, id: string, before: unknown, after: unknown): 
   };
   const had = new Set(refs(before).map((r) => r.ref)), added = refs(after).filter((r) => !had.has(r.ref));
   if (added.some((r) => r.root === "store")) return true;
-  const holders = store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
-  return added.some(({ ref }) => holders.all(JSON.stringify(ref)).some((row) => row.id !== id && refs(JSON.parse(String(row.json))).some((r) => r.ref === ref)));
+  return added.some(({ ref }) => otherItemsHolding(store, id, ref).some((item) => refs(item).some((r) => r.ref === ref)));
 }
 /**
  * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never
