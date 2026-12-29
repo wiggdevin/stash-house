@@ -2683,6 +2683,8 @@ export async function executeClientCommand(
         if (!getFollowAgent()) return skipped();
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const what = `navigation to ${target}`;
+        // Where the person was when this command arrived, before any wait.
+        const asked = workspaceOf(window.location.pathname);
         const earlier = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
         if (earlier.waited !== "over") return earlierFailure(earlier, what, target);
         const stop = notToAct(what, target);
@@ -2693,17 +2695,19 @@ export async function executeClientCommand(
         // Checked last, after any wait, so the answer is as fresh as it can be when the push goes out.
         const siteId = SITE_PAGE_RE.exec(collapsedPath(unscopedPath(expected.pathname)))?.[1];
         if (siteId !== undefined) {
-          const asked = workspaceOf(window.location.pathname);
           const known = MakeIdSchema.safeParse(siteId).success
             ? await siteKnown(meta.base, siteId, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()), meta.signal)
             : false;
-          // The lookup took time: everything that stops a command is asked again.
+          // The lookup took time: an earlier command may own a navigation again, and everything that stops one is asked again.
+          const again = earlierNavigationOwned() ? await earlierNavigationOver(waitLimits) : NOTHING_EARLIER;
+          if (again.waited !== "over") return earlierFailure(again, what, target);
           const late = notToAct(what, target);
           if (late) return late;
           if (!getFollowAgent()) return skipped();
           if (personNavigationPending()) return personPendingFailure(what, target);
-          // The person switched workspace during the lookup: a push would take them back out of it.
-          if (workspaceOf(window.location.pathname) !== asked)
+          // The person left for another workspace meanwhile: a push would take them back out of it.
+          const here = workspaceOf(window.location.pathname);
+          if (here !== asked && here !== workspaceOf(meta.base))
             return finish(failure("superseded", `The workspace changed while the site was being checked, so ${what} did not run; nothing was changed.`, { requested: command.href }));
           if (known === null) return finish(failure("unavailable", "The site could not be read to check it; nothing was opened.", { requested: command.href }));
           if (!known) return finish(failure("invalid_href", `This workspace has no site ${siteId.slice(0, 80)}; nothing was opened.`, { requested: command.href }));

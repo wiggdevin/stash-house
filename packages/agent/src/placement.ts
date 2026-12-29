@@ -1,4 +1,5 @@
 import { canvasObstacles, FRAME_LABEL_CLEARANCE, findFreeCentre, listFrames, PLACEMENT_GAP } from "@stash/doc";
+import { SHOT_CAPTION_BAND } from "@stash/schema";
 import type * as Y from "yjs";
 
 export interface Band { x: number; y: number; width: number; height: number }
@@ -12,13 +13,16 @@ export function bandOf(value: unknown): Band | null {
   return x === null || y === null || width === null || height === null || width <= 0 || height <= 0 ? null : { x, y, width, height };
 }
 
+// a storyboard shot has its caption drawn under it
+const captionBand = (f: { makeType?: unknown }) => (f.makeType === "storyboard" ? SHOT_CAPTION_BAND : 0);
+
 /**
  * An x and y the agent asked for, kept unless a box there would cover a frame or its title; then the nearest free spot.
  * Cards may still overlap other cards and groups, which an agent can mean to do.
  */
 export function clearOfFrames(doc: Y.Doc, at: { x: number; y: number }, size: { width: number; height: number }): { x: number; y: number; note?: string } {
   const covers = listFrames(doc).some((f) =>
-    Math.abs(at.x - f.left) < (size.width + f.width) / 2 && at.y + size.height / 2 > f.top - f.height / 2 - FRAME_LABEL_CLEARANCE && at.y - size.height / 2 < f.top + f.height / 2);
+    Math.abs(at.x - f.left) < (size.width + f.width) / 2 && at.y + size.height / 2 > f.top - f.height / 2 - FRAME_LABEL_CLEARANCE && at.y - size.height / 2 < f.top + f.height / 2 + captionBand(f));
   if (!covers) return at;
   const free = findFreeCentre(doc, { near: at, ...size, gap: PLACEMENT_GAP, labels: "card" });
   return { ...free, note: `Moved from the x/y asked for (${at.x}, ${at.y}): it would have covered a frame or its title.` };
@@ -32,9 +36,9 @@ export function placeInBand(doc: Y.Doc, band: Band, size: { width: number; heigh
   const clampY = (v: number) => (lo.y > hi.y ? mid.y : Math.min(hi.y, Math.max(lo.y, v)));
   const free = findFreeCentre(doc, { near: mid, width: w, height: h, gap, labels: "card" });
   if (free.x === clampX(free.x) && free.y === clampY(free.y)) return free;
-  // a frame's box takes in the strip its title is drawn in, so the fallback counts covering a title as overlap
-  const framed = new Set(listFrames(doc).map((f) => f.id)), title = Math.max(0, FRAME_LABEL_CLEARANCE - gap);
-  const obs = canvasObstacles(doc).map((b) => (framed.has(b.id) ? { ...b, top: b.top - title, height: b.height + title } : b));
+  // a frame's box takes in the strips its title and caption are drawn in, so the fallback counts covering them as overlap
+  const framed = new Map(listFrames(doc).map((f) => [f.id, captionBand(f)])), title = Math.max(0, FRAME_LABEL_CLEARANCE - gap);
+  const obs = canvasObstacles(doc).map((b) => (framed.has(b.id) ? { ...b, top: b.top - title, height: b.height + title + framed.get(b.id)! } : b));
   const overlap = (cx: number, cy: number) => {
     let area = 0;
     for (const b of obs) {

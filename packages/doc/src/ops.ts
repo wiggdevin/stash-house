@@ -621,7 +621,7 @@ export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cac
   const height = Math.max(BEHAVIOUR.minNodeEdge, finite(input.height ?? card.cardHeight, "height"));
   return input.display === "sheet" && width < SHEET_MIN_WIDTH ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) } : { width, height };
 }
-/** obstacles() without the layers inside a frame: their x and y are frame-local, so as canvas boxes they are phantoms. */
+/** obstacles() without the layers inside a frame: a layer is clipped to its frame, so what hangs outside it is not seen. */
 export function canvasObstacles(doc: Y.Doc, exclude: string[] = []): (Box & { id: string })[] {
   const all = values<Json>(doc, "artboards"), frames = new Set(all.filter((n) => n.type === "frame").map((n) => n.id as string));
   const local = new Set(all.filter((n) => frames.has(n.parentId) && isNativeNodeType(n.type)).map((n) => n.id as string));

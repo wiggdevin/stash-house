@@ -722,9 +722,9 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     if (outside) assertSectionParent(ctx, doc, input.parentId);
     else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
-    const size = placedSize({ cache, display: input.display }), loose = input.parentId === undefined || input.parentId === null;
+    const size = placedSize({ cache, display: input.display });
     const at: { x?: number; y?: number; note?: string } = band ? placeInBand(doc, band, size)
-      : loose && input.x !== undefined && input.y !== undefined ? clearOfFrames(doc, { x: input.x, y: input.y }, size) : { x: input.x, y: input.y };
+      : input.x !== undefined && input.y !== undefined ? clearOfFrames(doc, { x: input.x, y: input.y }, size) : { x: input.x, y: input.y };
     const nodeId = runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx)));
     return flushed(ctx, { nodeId, itemId: item.id, ...(at.note ? { x: at.x, y: at.y, note: at.note } : {}) }, doc);
   },
@@ -849,7 +849,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const size = { width: 280, height: input.cardKind === "note" ? 200 : 260 };
     const at: { x?: number; y?: number; note?: string } = band ? placeInBand(doc, band, size)
-      : !input.parentId && input.x !== undefined && input.y !== undefined ? clearOfFrames(doc, { x: input.x, y: input.y }, size) : { x: input.x, y: input.y };
+      : input.x !== undefined && input.y !== undefined ? clearOfFrames(doc, { x: input.x, y: input.y }, size) : { x: input.x, y: input.y };
     const nodeId = cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCard(t, { ...input, x: at.x, y: at.y }, origin(ctx)), { kind: "cards" }));
     return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)), ...(at.note ? { note: at.note } : {}) }, doc);
   },

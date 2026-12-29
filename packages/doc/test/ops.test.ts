@@ -419,11 +419,13 @@ describe("findFreeCentre around frame titles", () => {
     expect(art(agent, a)!.top).not.toBe(y);
   });
 
-  it("ignores layers inside a frame, whose x and y are not canvas positions", () => {
-    const doc = createCanvasDoc(), far = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 9000, y: 9000 }, U);
-    addText(doc, { frameId: far, x: 0, y: 0, width: 400, height: 200, text: "layer" }, U);
-    const near = { x: 100, y: 100 };
+  it("ignores the part of a layer that hangs outside its frame, where it is clipped", () => {
+    const doc = createCanvasDoc(), frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, U);
+    addText(doc, { frameId: frame, x: 2000, y: 0, width: 400, height: 200, text: "layer" }, U);
+    // Where the layer's box is: 2000 from the frame's left edge, well outside it.
+    const near = { x: -540 + 2000 + 200, y: -540 + 100 };
     expect(findFreeCentre(doc, { near, width: 300, height: 200, labels: "frame" })).toEqual(near);
+    expect(findFreeCentre(doc, { near, width: 300, height: 200 })).not.toEqual(near);
   });
 
   it("gives a new frame room for its own title below what is there", () => {

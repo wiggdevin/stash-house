@@ -1,4 +1,4 @@
-import { addLayer, addText, createFrame, frameChildIds, frameChildren, FRAME_DUPLICATE_GAP, FRAME_LABEL_CLEARANCE, getFrame, joinMake, layerSourceFor, listFrames, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, restoreFrameMake, setFrameMake, setShot, type FrameMakeFields, type LayerSourceItem, type OpOrigin } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildIds, frameChildren, FRAME_DUPLICATE_GAP, FRAME_LABEL_CLEARANCE, getFrame, joinMake, layerSourceFor, listFrames, makeFrames, PLACEMENT_GAP, removeOwnNodes, restoreFrameMake, setFrameMake, setShot, type FrameMakeFields, type LayerSourceItem, type OpOrigin, canvasObstacles } from "@stash/doc";
 import { MakeResponseSchema, SHOT_CAPTION_BAND, SHOT_DEFAULTS, STORYBOARD_FILL, STORYBOARD_PRESET_IDS, framePreset, type FrameNode, type Make } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
@@ -32,9 +32,10 @@ async function postMake(ctx: ToolContext, body: unknown): Promise<{ make: Make; 
 }
 // `above` is the clear space kept over each new shot: a frame the user named asks only for the gap.
 function rowFrom(doc: Doc, f: FrameNode, n: number, above: number): { x: number; y: number }[] | string {
-  const step = f.width + FRAME_DUPLICATE_GAP, g = PLACEMENT_GAP, obs = obstacles(doc, [f.id]);
+  const step = f.width + FRAME_DUPLICATE_GAP, g = PLACEMENT_GAP, obs = canvasObstacles(doc, [f.id]);
+  const framed = new Set(listFrames(doc).map((x) => x.id));
   const at = Array.from({ length: n }, (_, i) => ({ x: f.left + i * step, y: f.top }));
-  const hit = (p: { x: number; y: number }) => obs.some((b) => b.left < p.x + f.width / 2 + g && b.left + b.width > p.x - f.width / 2 - g && b.top < p.y + f.height / 2 + SHOT_CAPTION_BAND + g && b.top + b.height > p.y - f.height / 2 - above);
+  const hit = (p: { x: number; y: number }) => obs.some((b) => b.left < p.x + f.width / 2 + g && b.left + b.width > p.x - f.width / 2 - g && b.top - (framed.has(b.id) ? above : g) < p.y + f.height / 2 + SHOT_CAPTION_BAND && b.top + b.height > p.y - f.height / 2 - above);
   return at.slice(1).some(hit) ? `the row to the right of frame ${f.id} is not free` : at;
 }
 const makeFields = (f: FrameNode): FrameMakeFields => ({ makeId: f.makeId, page: f.page, shotCaption: f.shotCaption, shotType: f.shotType, shotCamera: f.shotCamera, shotDurationS: f.shotDurationS });
