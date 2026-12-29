@@ -534,10 +534,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
   undo_run: z.strictObject({
     receiptId: z.string().min(1).max(120).optional(),
     runId: z.string().min(1).max(120).optional(),
-  }).refine(
-    (v) => v.receiptId !== undefined || v.runId !== undefined,
-    { message: "give receiptId or runId" },
-  ),
+  }),
 } as const;
 
 export type WorkspaceAgentToolName = keyof typeof WORKSPACE_AGENT_TOOL_INPUTS;

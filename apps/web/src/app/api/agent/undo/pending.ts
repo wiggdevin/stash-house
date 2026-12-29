@@ -53,6 +53,8 @@ export const UndoPendingSchema = z.strictObject({
   /** The nodes the restore puts back, and the nodes it regroups (for the answer while it is unconfirmed). */
   restored: z.array(z.string().min(1).max(200)),
   reparented: z.array(z.string().min(1).max(200)),
+  /** The nodes this undo leaves as they are because someone changed them, so a resume still says partly undone. */
+  kept: z.array(z.string().min(1).max(400)).max(200).optional(),
   /** Whether the reverted store half can be put back exactly (all typed changes, no trash restore, `putBack` kept). */
   exact: z.boolean(),
   /**
@@ -112,12 +114,13 @@ const MAX_IDS = 2000;
 export function pendingOf(
   canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[],
   putBack: { changes: readonly Record<string, unknown>[]; taken: string; left: string } | null, trashId: string | undefined,
-  attempt: { id: string; earlier: readonly Record<string, number>[] },
+  attempt: { id: string; earlier: readonly Record<string, number>[] }, kept: readonly string[] = [],
 ): UndoPending {
   const base = UndoPendingSchema.parse({
     v: 1, at: new Date().toISOString(), canvasId, update: updateClocks(update),
     ...(attempt.earlier.length > 0 ? { earlier: attempt.earlier } : {}), attempt: { id: attempt.id, until: Date.now() + ATTEMPT_LEASE_MS },
     restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false, ...(trashId !== undefined ? { trashId } : {}),
+    ...(kept.length > 0 ? { kept: [...new Set(kept)].slice(0, 200) } : {}),
   });
   if (putBack === null || putBack.changes.length > AGENT_CHANGE_ROWS_MAX) return base;
   const full = UndoPendingSchema.parse({ ...base, exact: true, putBack: putBack.changes, putBackTaken: putBack.taken, putBackLeft: putBack.left });

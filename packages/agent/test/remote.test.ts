@@ -52,3 +52,10 @@ it("scoped canvas MCP persists an agent-created frame across requests", async ()
     expect(await call("get_canvas", {})).toContain("My new frame");
   } finally { await sync.stop(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
 }, 20000);
+
+it("logs a call whose arguments the SDK refused before any handler ran", async () => {
+  const seen: unknown[][] = [];
+  const res = await rpc("tools/call", { name: "get_item", arguments: { itemId: 5 } }, ctx, { generations: 0, removals: 0, telemetry: { call: (...a: unknown[]) => { seen.push(a); throw new Error("log down"); } } });
+  expect(res.result.isError).toBe(true);
+  expect(seen).toEqual([["get_item", 0, { message: expect.stringContaining("Input validation error") }]]);
+});

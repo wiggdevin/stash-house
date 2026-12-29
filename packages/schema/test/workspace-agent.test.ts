@@ -340,7 +340,7 @@ describe("Workspace agent tools registration, scoping and input validation", () 
       "view_items", "view_frame", "set_text", "set_style", "report_friction",
     ]);
     expect(SEAT_RUN_TOOLS).toEqual([
-      "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_card", "get_reference", "get_canvas_history",
+      "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_card", "get_reference", "get_canvas_history", "get_design_skill",
       "view_items", "view_frame", "build_site", "read_site", "change_site", "edit_site", "rebuild_site_section", "report_friction",
     ]);
   });
@@ -421,6 +421,6 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     bad(WORKSPACE_AGENT_TOOL_INPUTS.manage_chrome, { action: "reorder_tools" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.update_component, { artifactId: "cmp_1" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.video_to_component, { itemId: "v1", runtime: "react" });
-    bad(WORKSPACE_AGENT_TOOL_INPUTS.undo_run, {});
+    expect(WORKSPACE_AGENT_TOOL_INPUTS.undo_run.safeParse({}).success).toBe(true); // the chat's latest undoable reply
   });
 });

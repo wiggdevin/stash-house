@@ -1,4 +1,4 @@
-import { addLayer, createFrame, findFreeCentre, getFrame, PLACEMENT_GAP, setFrameMake } from "@stash/doc";
+import { addLayer, createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, getFrame, setFrameMake } from "@stash/doc";
 import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, type ClipStateResponse, type Make, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
@@ -50,7 +50,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     // each write goes to the copy current at that moment: a refused write elsewhere can reload it while this waits
     let doc = await retake(ctx, needCanvas(ctx).doc, []);
     takeMakerBudget(ctx, "nodes", 2);
-    const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: PLACEMENT_GAP });
+    const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: FRAME_DUPLICATE_GAP, labels: "frame" });
     const frameId = createFrame(doc, { makeType: "clip", presetId: preset.id, name: title, x: at.x, y: at.y }, origin(ctx));
     let makeId: string | null = null, ownMake = false;
     try {

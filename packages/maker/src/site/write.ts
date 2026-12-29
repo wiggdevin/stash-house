@@ -6,7 +6,7 @@ import {
   allocateSectionWrapperAnchor, boundElsewhere, BoundMediaMissing, finishSite, fragmentIdCounts, FragmentIdsMismatch,
   linkTargetWarnings, maxStashCounter, mediaBindingKey, mediaFileName, mentionsPopover, planSiteFonts, POPOVER_OFF,
   popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses,
-  type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
+  withPlayable, type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
@@ -20,7 +20,7 @@ export type SiteWriteErrorCode = "not_found" | "not_text" | "bad_value" | "bad_p
 export class SiteWriteError extends Error { constructor(message: string, readonly code: SiteWriteErrorCode, readonly opIndex: number | null = null) { super(message); } }
 export interface SiteRevPage { path: string; title: string; file: string; html: string; }
 export type SiteBaseInput = Pick<SiteWriteInput, "spec" | "bindings" | "current">;
-export interface SiteWriteInput extends Pick<SiteBuildInput, "outDir" | "mediaDir" | "resolveMedia" | "fonts" | "defaultFont" | "tailwindDir" | "encodeScrub" | "maxBytes" | "newMediaDir" | "rebind"> {
+export interface SiteWriteInput extends Pick<SiteBuildInput, "outDir" | "mediaDir" | "resolveMedia" | "fonts" | "defaultFont" | "tailwindDir" | "encodeScrub" | "encodePlay" | "maxBytes" | "newMediaDir" | "rebind"> {
   spec: SiteSpec | null; bindings: SiteBindings | null; current: readonly SiteRevPage[]; ops: readonly SiteWriteOp[]; currentCss?: string | null;
   prepareResources?: (spec: SiteSpec, bindings: SiteBindings, uses: readonly SiteMediaUse[], requirements: { strictImages: ReadonlySet<string>; freshFontIds: readonly string[] | null }) => Promise<Pick<SiteBuildInput, "resolveMedia" | "fonts" | "rebind"> & { bindings: SiteBindings }>;
 }
@@ -503,7 +503,9 @@ function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment,
     if (swap && (attrVal(y.el, "src") !== media(swap.ref, "image") || classList(y.el).includes("sc-stage__poster"))) fail("the image swap does not emit the expected source or targets a scroll stage", "bad_value", swap.index);
     for (const edit of f.edits.values()) if (edit.scrollEdit && src && edit.key === `${f.id}@${src.start}#${edit.scrollEdit.name}` && (attrVal(y.el, edit.scrollEdit.name) ?? null) !== edit.scrollEdit.value)
       fail("the scroll setting was removed by the sanitizer; check the element and companion attributes", "bad_value", edit.scrollEdit.index);
-    const attrs = (el: HtmlElement) => el.attrs.filter((at) => !(at.name.startsWith("data-sc-") && edited(at.name)) && !(swap && at.name === "src") && !(classValue !== undefined && at.name === "class") && !(edited("href") && ["href", "rel", "aria-current"].includes(at.name)) && !(edited("alt") && at.name === "alt"));
+    // The sanitizer sets a film's player attributes from whether it follows the scroll, so they change with that setting.
+    const scrubbed = x.el.tagName === "video" && edited("data-sc-scrub");
+    const attrs = (el: HtmlElement) => el.attrs.filter((at) => !(at.name.startsWith("data-sc-") && edited(at.name)) && !(scrubbed && ["controls", "muted", "autoplay", "loop"].includes(at.name)) && !(swap && at.name === "src") && !(classValue !== undefined && (at.name === "class" || at.name === "aria-hidden")) && !(edited("href") && ["href", "rel", "aria-current"].includes(at.name)) && !(edited("alt") && at.name === "alt"));
     if (stableJson(attrs(x.el)) !== stableJson(attrs(y.el))) throw structural();
     const runs = edits.filter((e) => e.runEdit && src && e.key.startsWith(`${f.id}@${src.start}#text:`));
     if (runs.length) {
@@ -714,7 +716,9 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       requireImage(found?.file, key);
       if (swaps.has(key) && (!found || !existsSync(found.file) || !statSync(found.file).isFile())) fail("the requested image file is missing", "bad_value", swaps.get(key)!.index);
       resolved.set(key, found);
-      if (found) { count++; if (!scrubRefs.has(refKey(ref))) bytes += statSync(found.file).size; }
+      // A film may shrink once converted; its size counts after that, below.
+      const converts = found && slot !== "image" && !!input.encodePlay && /\.(mp4|webm|mov|m4v)$/i.test(found.file);
+      if (found) { count++; if (!scrubRefs.has(refKey(ref)) && !converts) bytes += statSync(found.file).size; }
     }
     if (count > SITE_MEDIA_MAX) tooManyMedia();
     if (bytes > max) tooBig();
@@ -736,6 +740,9 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       return file ? { file, bytes: statSync(file).size } : raw(ref, slot);
     };
   }
+
+  const filmWarnings: string[] = [];
+  resolveMedia = await withPlayable(resolveMedia, uses.filter(({ ref, slot }) => resolved.has(mediaBindingKey(ref, slot))), input.encodePlay, filmWarnings);
 
   const finalMedia = new Map<string, string | null>();
   let finalMediaBytes = 0;
@@ -765,7 +772,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   checkStoredSpec(spec);
   mkdirSync(input.outDir, { recursive: true });
   const linkWarnings = linkTargetWarnings(next.docs), oldLinks = new Set(linkTargetWarnings(base.site.docs));
-  const warnings = [...new Set([...linkWarnings, ...next.warnings, ...(base.popover === false && specMentionsPopover(spec) ? [POPOVER_OFF] : [])])];
+  const warnings = [...new Set([...linkWarnings, ...next.warnings, ...filmWarnings, ...(base.popover === false && specMentionsPopover(spec) ? [POPOVER_OFF] : [])])];
   const done = await finishSite({ ...input, spec, fonts: resources.fonts, bindings: resources.bindings, preparedFonts, previous: input.current }, next.classes, next.docs, sink.bytes(), warnings, sink.sources);
   return { unchanged: false, spec, bindings: { media: sink.bound, fonts: done.fonts }, pages: next.docs.map(({ path, title, file }) => ({ path, title, file })), bytes: done.bytes, warnings, newLinkWarnings: linkWarnings.filter((w) => !oldLinks.has(w)), sources: [...sink.sources.values()], lifted: base.lifted };
 }

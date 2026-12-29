@@ -1,6 +1,6 @@
 export {
   BoundMediaMissing, boundFontsOnDisk, buildSite, canonicalSiteSpec, linkTargetWarnings, maxStashCounter, mediaBindingKey, mediaFileName,
-  POPOVER_OFF, popoverProblems, rebuildSiteSection, scrubVideoRefs, sectionMediaRefs, sectionRange, SiteBuildError, specMediaRefs, specMediaUses,
+  PLAY_FALLBACK_WARNING, POPOVER_OFF, popoverProblems, rebuildSiteSection, scrubVideoRefs, sectionMediaRefs, sectionRange, SiteBuildError, specMediaRefs, specMediaUses,
   type ResolvedMedia, type SiteBindings, type SiteBoundFonts, type SiteBuildInput, type SiteBuildOutput, type SiteFontSource, type SiteMediaUse, type SiteSectionRebuildInput,
 } from "./build";
 export { cssMatchesBase, SITE_NEEDS_REBUILD, SiteWriteError, verifySiteBase, writeSiteChange, type SiteBaseInput, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
@@ -16,5 +16,6 @@ export {
   ScrollRuntimeError, scrollRuntimeProblems,
 } from "./scroll";
 export { SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_RUNTIME_VERSION } from "./runtime/hashes";
-export { encodeScrubVideo, SCRUB_MAX_SECONDS, SCRUB_PRESET, ScrubEncodeError, scrubEncodeArgs, scrubPosterArgs, type ScrubEncoded } from "../clip/scrub-encode";
+export { encodePlayVideo, encodeScrubVideo, playEncodeArgs, playsEverywhere, SCRUB_MAX_SECONDS, SCRUB_PRESET, ScrubEncodeError, scrubEncodeArgs, scrubPosterArgs, type ScrubEncoded } from "../clip/scrub-encode";
 export { colourToken, normalizedRgb } from "./colors";
+export { IOS_ICON_CLASS, IOS_ICON_MEDIA, IOS_ICON_NAMES, nearIconNames } from "./icons";

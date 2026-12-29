@@ -1,9 +1,9 @@
 import { addText, createCanvasDoc, createFrame, createUndoManager, getFrame, listFrames, LOCAL, remove, root, setFrameMake, setLocked, showSitePages, uuidv7 } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import type { Doc } from "yjs";
-import { descriptions, handlers as site } from "../src/maker/site";
+import { builtHere, descriptions, handlers as site } from "../src/maker/site";
 import { registeredTools } from "../src/mcp-main";
 import { TOOL_DESCRIPTIONS, TOOL_HANDLERS as H } from "../src/tools";
 import { MAKE_D as MAKE, MAKE_E as COPY, makeSiteFrame, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type RouteFn } from "./helpers";
@@ -38,6 +38,8 @@ describe("site maker: build, edit and section rebuild", () => {
     expect(getFrame(doc, out.frameId)).toMatchObject({ makeType: "site", makeId: MAKE, createdBy: AGENT });
     expect(out).toMatchObject({ makeId: MAKE, rev: 1, frameCreated: true });
     expect(out.pages[0].preview).toBe(`/makes/site/${MAKE}/1/index.html`);
+    expect(out.sitePageHref).toBe(`/makes/site/${MAKE}`);
+    expect(TOOL_DESCRIPTIONS.ui_command).toContain("/makes/site/<makeId>");
     expect(c1.calls.find((c) => c.path.endsWith("/site/build"))!.body).toMatchObject({ source: "spec", expectRev: 0, spec: { title: "Drop", palette: [], fontItemIds: [], pages, mode: "static" } });
 
     const mode = SITE_MAKER_TOOL_INPUTS.build_site.shape.mode;
@@ -269,6 +271,13 @@ describe("duplicate_site", () => {
   const dupSite = (rev = 3) => { const s = makeSiteFrame(createCanvasDoc(), MAKE, "Studio home"); return { ...s, routes: dupRoutes(s.frame, rev) }; };
   const overlaps = (a: FrameNode, b: FrameNode) => a.left - a.width / 2 < b.left + b.width / 2 && b.left - b.width / 2 < a.left + a.width / 2 && a.top - a.height / 2 < b.top + b.height / 2 && b.top - b.height / 2 < a.top + a.height / 2;
   const snap = (doc: Doc, id: string) => JSON.parse(JSON.stringify(getFrame(doc, id)));
+
+  it("lets the run review the copy it made, not the source, with its site views", async () => {
+    const { doc, frame, routes } = dupSite(), { ctx } = siteCall(doc, frame, routes);
+    const out = parse(await site.duplicate_site(ctx, { frameId: frame }));
+    expect(out).toMatchObject({ viewsLeft: expect.any(Number), siteViewsLeft: SITE_REVIEW_VIEWS });
+    expect([out.frameId, frame].map((id: string) => builtHere(ctx, id))).toEqual([true, false]);
+  });
 
   it("copies beside source undoably, handles titles/blockers, refusals, faults, caps and tool registration", async () => {
     const { doc, frame, routes } = dupSite(), before = snap(doc, frame), undo = createUndoManager(doc, AGENT);

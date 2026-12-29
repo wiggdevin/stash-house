@@ -1,3 +1,4 @@
+import { stripFailureMarker } from "@stash/schema";
 // @vitest-environment node
 // Lane 8, scenario 2 (agent path): research returns 20 results from two explicitly chosen sources, the agent saves 8
 // of them with their provenance, makes a new canvas and places what it saved. Two saves and one placement fail
@@ -237,7 +238,7 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(saveBodies()).toEqual(picked.map((r) => ({ action: "save", url: r.url, resultId: r.id, provenance: r.provenance })));
     // A busy source is a refusal the agent may send again: the route says so, and the tool passes it on.
     for (const i of [1, 6]) {
-      expect(JSON.parse(/\{[^{}]*\}$/.exec(run1.results[i]!.text)![0])).toEqual({ status: 502, code: null, retryable: true, remoteStatus: 503 });
+      expect(JSON.parse(/\{[^{}]*\}$/.exec(stripFailureMarker(run1.results[i]!.text))![0])).toEqual({ status: 502, code: null, retryable: true, remoteStatus: 503 });
     }
     const savedIds = picked.map((_, i) => (run1.results[i]!.isError ? null : (toolJson(run1.results[i]!.text).item.id as string)));
     // The new canvas is stored under the id and title the agent asked for, registered by its own create_canvas

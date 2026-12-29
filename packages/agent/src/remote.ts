@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
+import type { AgentToolName } from "@stash/schema";
 import type { AgentMcpConfig } from "./config";
 import { guide, type ConnectionAccess } from "./connect-guide";
 import { registerLiveCanvas, type LiveReader } from "./live-mcp";
@@ -37,7 +38,7 @@ export async function remoteMcp(req: Request, body: unknown, config: AgentMcpCon
   if (live && config.scope.type === "canvas") registerLiveCanvas(server, config.scope.canvasId, live, peer?.doc ?? null, peer ? () => peer.ready() : undefined);
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   try {
-    explainErrors(transport, names, config.scope.type === "canvas", access);
+    explainErrors(transport, names, config.scope.type === "canvas", access, (name, message) => { if (names.includes(name)) budget.telemetry?.call(name as AgentToolName, 0, { message }); });
     await server.connect(transport);
     return await transport.handleRequest(req, { parsedBody: body });
   } finally { peer?.close(); await server.close().catch(() => {}); }

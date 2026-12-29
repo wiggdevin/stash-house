@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { AGENT_TOOL_INPUTS, SITE_READ_MAX_BYTES } from "@stash/schema";
+import { AGENT_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_REVIEW_VIEWS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
 import { setup, T, D, host, origin, broken } from "./scroll-lab";
 vi.mock("@/library/server/export/make-export", () => ({ exportMake: vi.fn() }));
@@ -12,14 +12,14 @@ const pin =
   '<p data-sc-cue="0 0.3">One</p><p data-sc-cue="0.3 0.6">Two</p><p data-sc-cue="0.6">Three</p>' +
   '<b data-sc-count="0 1200" data-sc-count-at="0 1" data-sc-count-linear>0</b></div></section><div class="w-[425px]">Wide</div>';
 
-it("samples the built pin at 1440 and 390 with the two remaining checks", async () => {
+it("samples the built pin at 1440 and 390 with the checks kept for built work", async () => {
   const f = setup();
   await f.write(pin);
   for (const width of [1440, 390]) {
     const input = AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width, act: 0, progress: 0.5 } });
     const result = (await T.view_frame(f.ctx, input)) as ImageResult;
     expect(result.meta).toMatchObject({
-      siteViewsLeft: width === 1440 ? 1 : 0,
+      siteViewsLeft: SITE_REVIEW_VIEWS - (width === 1440 ? 1 : 2),
       shown: [
         {
           site: {
@@ -34,6 +34,7 @@ it("samples the built pin at 1440 and 390 with the two remaining checks", async 
     });
     expect(result.images).toHaveLength(1);
   }
+  for (let i = 2; i < SITE_REVIEW_VIEWS; i++) await T.view_frame(f.ctx, { frameIds: [f.frameId] });
   await expect(T.view_frame(f.ctx, { frameIds: [f.frameId] })).rejects.toThrow(/at most/);
 }, 30000);
 

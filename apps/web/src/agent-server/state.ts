@@ -7,7 +7,7 @@ export interface LiveRun {
   runId: string; scope: string; agentName: string; conversationId: string; readonly replyId?: string; storeScope: StoreScope;
   allowGeneration: boolean; maxGenerations: number; generations: number; sourceItemIds: Set<string>;
   fenceFrameId?: string; resumeSession?: string; selectedNodeIds?: readonly string[]; siteSourceItemIds?: Set<string>;
-  refreshSources?: () => Promise<void>; siteReads?: Map<string, { makeId: string; rev: number }>; canvasSiteReads?: boolean;
+  localItemIds?: Set<string>; refreshSources?: () => Promise<void>; siteReads?: Map<string, { makeId: string; rev: number }>; canvasSiteReads?: boolean;
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
   views?: number; tools?: ReadonlySet<string>; closed?: boolean;
   /**

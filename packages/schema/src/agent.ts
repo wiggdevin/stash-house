@@ -12,6 +12,7 @@ import { MakeIdSchema } from "./maker/makes";
 import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
+import { DESIGN_SKILL_NAMES } from "./design-skills";
 import { WORLD_LIMIT } from "./canvas";
 import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
@@ -198,6 +199,7 @@ export const AGENT_TOOL_INPUTS = {
   get_reference: z.strictObject({ nodeId }),
   get_canvas_history: z.strictObject({ threadId: convId.optional() }),
   get_app_guide: z.strictObject({ topic: z.enum(APP_GUIDE_TOPICS).optional() }),
+  get_design_skill: z.strictObject({ skill: z.enum(DESIGN_SKILL_NAMES, { error: `there is no design skill by that name. Pick one of: ${DESIGN_SKILL_NAMES.join(", ")}` }) }),
   set_reference: z.strictObject({ nodeId, note: ReferenceNoteSchema.nullable().optional(), role: ReferenceRoleSchema.nullable().optional() }),
   update_section: z.strictObject({ sectionId: nodeId, name: trimStr(GROUP_NAME_MAX).optional(), addNodeIds: nodeIds.optional(), removeNodeIds: nodeIds.optional() }),
   remove_nodes: z.strictObject({ nodeIds }),
@@ -285,7 +287,7 @@ export const ChatOutcomeFields = {
 };
 
 export const ChatEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional() }),
+  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional(), /** The design skills this reply works from. */ skills: z.array(z.string().max(40)).max(8).optional() }),
   z.object({ type: z.literal("tools"), tools: z.array(z.string()) }),
   z.object({ type: z.literal("text_delta"), text: z.string() }),
   z.object({ type: z.literal("text"), text: z.string() }),
@@ -294,6 +296,8 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool_result"), callId: z.string(), name: AgentToolNameSchema, ok: z.boolean(),
     summary: z.string(), error: z.string().nullable(),
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
+    /** It changed the canvas in a way no undo receipt will hold, so an earlier run is no longer the newest change. */
+    noUndo: z.literal(true).optional(),
     /**
      * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
      * malformed payload parses as absent, and so does one on any other result (a failed call, another tool), live
@@ -322,7 +326,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema,
     origin: ClientCommandOriginSchema.optional(), expiresInMs: z.number().int().min(1).max(120_000).optional(), issuedAt: z.iso.datetime().optional(),
   }),
-  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
+  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative(), undone: z.literal(true).optional(), canvas: z.string().max(64).optional() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
 

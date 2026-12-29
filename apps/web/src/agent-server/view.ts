@@ -8,7 +8,7 @@ import { dataHome, getIdentityStore, getLibrary, getStore as scopedStore, liveAg
 import { isSitePageView } from "@stash/doc";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError, renderPage } from "@stash/maker/export";
-import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
+import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, SitePagePathSchema, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
 import { isRequestScopeError, RequestScopeError } from "@/lib/auth/errors";
 import { findItem } from "@/library/server/catalog";
 import { frameMotionPageUrl, sheetLayout } from "@/library/server/export/frame-motion-html";
@@ -16,6 +16,7 @@ import { posterLookup, readFrame, type FrameSnapshot } from "@/library/server/ex
 import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { positionSite, type SiteFacts } from "@/maker/site/position";
+import { pageSheet, type PageSheet } from "@/maker/site/page-sheet";
 import { siteReviews } from "@/maker/site/review";
 import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
@@ -324,6 +325,27 @@ function siteMakeOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, expecte
   return expected ? (make.rev === expected.rev ? expected : undefined) : make.rev >= 1 ? { makeId: make.id, rev: make.rev } : undefined;
 }
 
+/** A screen of a phone app: a page view of an app this run wrote or may read, at the version it wrote or read. */
+function appScreenOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, reviews: ReadonlyMap<string, { makeId: string; rev: number }>) {
+  const f = snap.frame;
+  if (f.makeType !== "site" || !isSitePageView(f) || f.device !== "iphone" || !f.makeId || !SitePagePathSchema.safeParse(f.sitePage).success) return undefined;
+  const make = new MakeStore(scopedStore(run.storeScope)).get(f.makeId);
+  if (!make || make.canvasId !== canvasId || make.makeType !== "site" || !make.frameId || make.rev < 1) return undefined;
+  const grant = reviews.get(make.frameId) ?? run.siteReads?.get(make.frameId);
+  if (grant ? grant.makeId !== make.id || grant.rev !== make.rev : !run.canvasSiteReads) return undefined;
+  return { ownerId: make.frameId, makeId: make.id, rev: make.rev, file: `${f.sitePage}.html` };
+}
+
+/** Reserved views are for the run's own work: every frame is a site it wrote, or a screen of an app it wrote. */
+async function builtThisRun(run: LiveRun, frameIds: readonly string[], canvasId: string, wrote: ReadonlyMap<string, { makeId: string; rev: number }>, read: typeof readFrame): Promise<boolean> {
+  for (const id of new Set(frameIds)) {
+    if (wrote.has(id)) continue;
+    const snap = await read(canvasId, id).catch(() => null), screen = snap?.frame.id === id ? appScreenOf(run, snap, canvasId, wrote) : undefined;
+    if (!screen || !wrote.has(screen.ownerId)) return false;
+  }
+  return true;
+}
+
 export async function viewFrames(
   run: LiveRun, frameIds: readonly string[], origin: string, deps: FrameViewDeps = {},
   signal?: AbortSignal, timesMs?: number[], siteView?: SiteFrameView,
@@ -335,7 +357,11 @@ export async function viewFrames(
   if (timesMs && frameIds.length !== 1) throw new AgentHttpError(400, "give exactly one frameId when sampling motion");
   const reviews = siteReviews(run), review = !timesMs && frameIds.length === 1 ? reviews.frames.get(frameIds[0]!) : undefined;
   if (siteView && !review) throw new AgentHttpError(400, "site requires one built site written this run without timesMs");
-  if (review && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS) reviews.used++; else countView(run);
+  if (!timesMs && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS && reviews.frames.size) {
+    reviews.used++;
+    if (!await builtThisRun(run, frameIds, canvasId, reviews.frames, deps.read ?? readFrame)) { reviews.used--; countView(run); }
+    assertActive(run, signal);
+  } else countView(run);
   const deadline = AbortSignal.timeout(VIEW_FRAME_CALL_MS), stop = stopSignal(deadline, run, signal);
   const out: FrameViewResult = { images: [], skipped: [] };
   let bytes = 0;
@@ -348,11 +374,18 @@ export async function viewFrames(
     catch { assertActive(run, signal); skip(`the canvas could not be read for this frame, so ${NOT_SEEN}`); continue; }
     assertActive(run, signal);
     if (!snap) { skip("frame not found on this canvas"); continue; }
-    const binding = review ?? (!timesMs ? (run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
+    const binding = review ?? (!timesMs ? (reviews.frames.get(frameId) ?? run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
     let preview: string | undefined;
     if (binding) {
       if (snap.frame.id !== frameId || !siteMakeOf(run, snap, canvasId, binding)) { skip(`the site changed since this ${review ? "run wrote it" : "turn started"}, so ${NOT_SEEN}`); continue; }
       preview = `${origin}/makes/site/${binding.makeId}/${binding.rev}/index.html`;
+    }
+    if (!preview && !timesMs && snap.frame.id === frameId) {
+      const screen = appScreenOf(run, snap, canvasId, reviews.frames);
+      // The app's own frame must still be on the canvas and hold this app, as it must for a person to see the screen.
+      const owner = screen && await (deps.read ?? readFrame)(canvasId, screen.ownerId).catch(() => null);
+      assertActive(run, signal);
+      if (screen && owner && siteMakeOf(run, owner, canvasId, screen)) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
     }
     if (!preview && snap.frame.makeType === "site") {
       if (isSitePageView(snap.frame)) { skip(`a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }
@@ -369,15 +402,17 @@ export async function viewFrames(
     const sheet = timesMs ? sheetLayout(snap.frame, timesMs.length) : null;
     if (sheet && Math.min(sheet.tile.width, sheet.tile.height) < IMAGE_MIN_SIDE) { skip("motion tiles would be too small to see"); continue; }
     const width = siteView?.width ?? sheet?.width ?? Math.round(snap.frame.width);
-    const height = sheet?.height ?? Math.round(snap.frame.height), scale = Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
-    let facts: SiteFacts | undefined, jpeg: Uint8Array;
+    const height = sheet?.height ?? (siteView?.whole ? (width === 390 ? 844 : 900) : Math.round(snap.frame.height)), scale = Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
+    let facts: SiteFacts | undefined, jpeg: Uint8Array, whole: PageSheet | undefined;
     try {
       const render = (url: string) => (deps.render ?? renderPage)({
         url, width, height, format: "jpg", scale, quality: 70, javaScript: !!preview,
-        ...(preview && siteView ? { positionSite: async (page: import("@stash/maker/export").PageLike) => { facts = await positionSite(page, siteView); } } : {}),
+        ...(preview && siteView ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
+          if (siteView.whole) facts = (whole = await pageSheet(page, { width, height })).facts; else facts = await positionSite(page, siteView);
+        } } : {}),
         settleVideo: !!sheet && snap.children.some((n) => n.type === "layer" && n.mediaKind === "video"),
       }, { signal: stop, limits: VIEW_FRAME_LIMITS });
-      if (preview) jpeg = new Uint8Array((await render(preview)).bytes);
+      if (preview) { const shot = await render(preview); jpeg = new Uint8Array((whole as PageSheet | undefined)?.bytes ?? shot.bytes); }
       else {
         const token = holdSnapshot(canvasId, frameId, snap);
         jpeg = new Uint8Array((await withHeld(token, () => render(timesMs ? frameMotionPageUrl(origin, canvasId, frameId, timesMs, token) : framePageUrl(origin, canvasId, frameId, undefined, token)))).bytes);

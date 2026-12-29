@@ -8,7 +8,7 @@ import {
   framePreset, mediaUrl, type AdComposeInput, type AdSpec, type BrandKitSpec, type ItemSummary, type MadeFrom, type Make, type StoreScope,
 } from "@stash/schema";
 import { AgentHttpError, agentRunOf, errorResponse } from "@/agent-server/errors";
-import { checkRunSources } from "@/agent-server/jobs";
+import { checkLocalUse } from "@/agent-server/jobs";
 import { liveRun } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/auth/context";
 import { findItem, findSummary, listItems } from "@/library/server/catalog";
@@ -31,7 +31,7 @@ async function checkAgent(req: Request, itemIds: readonly string[]) {
   if (!runId) return null;
   const run = liveRun(runId);
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
-  await checkRunSources(run, itemIds.map((itemId) => ({ itemId })));
+  await checkLocalUse(run, itemIds.map((itemId) => ({ itemId })));
   return run;
 }
 

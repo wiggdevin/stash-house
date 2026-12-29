@@ -241,9 +241,9 @@ describe("maker canvas tools", () => {
     for (const style of [{ fontItemId: "img-1", fontFamily: "Inter" }, { fontItemId: "" }]) {
       expect([(await updatesDuring(cf.doc, () => H.add_text(cf.ctx, { frameId: ff, text: "x", style }))).unchanged, (await updatesDuring(cf.doc, () => H.set_style(cf.ctx, { nodeIds: [frameChildren(cf.doc, ff)[0]!.id], style }))).unchanged]).toEqual([true, true]);
     }
-    const nid = frameChildren(cf.doc, ff)[0]!.id, bCalls = cf.calls.length;
+    const nid = frameChildren(cf.doc, ff)[0]!.id, bCalls = cf.calls.filter((c) => c !== "/agent/undo").length;
     await H.set_style(cf.ctx, { nodeIds: [nid], style: { fontItemId: null, fontFamily: "Inter Variable" } });
-    expect([frameChildren(cf.doc, ff)[0], cf.calls.length]).toEqual([expect.objectContaining({ fontItemId: null, fontFamily: "Inter Variable" }), bCalls]);
+    expect([frameChildren(cf.doc, ff)[0], cf.calls.filter((c) => c !== "/agent/undo").length]).toEqual([expect.objectContaining({ fontItemId: null, fontFamily: "Inter Variable" }), bCalls]);
 
     const cb = makeCtx(), fb2 = await agentFrame(cb.ctx);
     await H.apply_palette(cb.ctx, { frameId: fb2, swatches: ["#000000", "#ffffff"], addSwatches: true });
@@ -273,5 +273,57 @@ describe("maker canvas tools", () => {
     const ref = smallDoc(), refBefore = Y.encodeStateAsUpdate(ref);
     expect(() => runWithCanvasCap({ config: { maxCardCanvasBytes: size - 1 } } as ToolContext, ref, writeBatch)).toThrow(/too large/);
     expect(Y.encodeStateAsUpdate(ref)).toEqual(refBefore);
+  });
+});
+
+describe("create_frame keeps frame titles readable", () => {
+  // A title is about 18 screen px above its frame: 144 world units at 12.5% zoom.
+  const TITLE = 144;
+  const boxes = (doc: Y.Doc) => listFrames(doc).map((f) => ({ l: f.left - f.width / 2, r: f.left + f.width / 2, t: f.top - f.height / 2, b: f.top + f.height / 2 }));
+  const expectTitlesClear = (doc: Y.Doc) => {
+    const all = boxes(doc);
+    for (const a of all) for (const b of all) if (a !== b) expect(a.r <= b.l || a.l >= b.r || a.b <= b.t - TITLE || a.t >= b.b).toBe(true);
+  };
+  const ad = { makeType: "ad", presetId: "ad-square" } as const;
+  type Placed = { x: number; y: number; note?: string };
+
+  it("on automatic placement, however many are added", async () => {
+    const { ctx, doc } = makeCtx();
+    for (let i = 0; i < 6; i++) await H.create_frame(ctx, ad);
+    expectTitlesClear(doc);
+  });
+
+  it("nudges an explicit x/y that would cover a frame or its title, and says so", async () => {
+    for (const y of [1090, -1090, 300]) {
+      const { ctx, doc } = makeCtx();
+      await H.create_frame(ctx, { ...ad, x: 0, y: 0 });
+      const out = (await H.create_frame(ctx, { ...ad, x: 0, y })) as Placed;
+      expect(out.note).toMatch(/Moved from the x\/y asked for/);
+      expect([out.x, out.y]).not.toEqual([0, y]);
+      expectTitlesClear(doc);
+    }
+  });
+
+  it("keeps a free explicit x/y exactly", async () => {
+    const { ctx } = makeCtx();
+    await H.create_frame(ctx, { ...ad, x: 0, y: 0 });
+    for (const [x, y] of [[0, 1080 + TITLE], [0, -1080 - TITLE], [1090, 0]] as const) {
+      const out = (await H.create_frame(ctx, { ...ad, x, y })) as Placed;
+      expect(out).toMatchObject({ x, y });
+      expect(out.note ?? "").not.toMatch(/Moved/);
+    }
+  });
+});
+
+describe("agent cards keep frame titles readable", () => {
+  it("moves a card asked for over a frame's title, and keeps a clear x/y", async () => {
+    const { ctx } = makeCtx();
+    await H.create_frame(ctx, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 });
+    const over = (await H.add_card(ctx, { cardKind: "note", title: "n", x: 0, y: -650 })) as { card: { x: number; y: number }; note?: string };
+    expect(over.note).toMatch(/Moved from the x\/y asked for/);
+    expect(Math.abs(over.card.x) >= 540 + 140 || over.card.y + 100 <= -540 - 144 || over.card.y - 100 >= 540).toBe(true);
+    const clear = (await H.add_card(ctx, { cardKind: "note", title: "n", x: 2000, y: 0 })) as { card: { x: number; y: number }; note?: string };
+    expect(clear.card).toMatchObject({ x: 2000, y: 0 });
+    expect(clear.note).toBeUndefined();
   });
 });

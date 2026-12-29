@@ -24,6 +24,26 @@ beforeEach(() => { __resetAgentStores(); localStorage.clear(); seams.current = n
 afterEach(() => { appPlayer.close(); cleanup(); vi.unstubAllGlobals(); setWindow(1024, 768); delete window.stash; });
 
 describe("canvas sidebar core", () => {
+  it("a press in the chat dock closes it only after the release, so the dock does not move before the click; other presses close it at once", async () => {
+    const at = (data: Record<string, string>) => { const box = document.createElement("div"), b = document.createElement("button"); Object.assign(box.dataset, data); box.append(b); document.body.append(box); return b; };
+    // the closed dock has no test id
+    const inDock = at({ dockView: "capsule" }), onCanvas = at({ testid: "canvas-host" });
+    try {
+      const { result } = renderHook(() => useCanvasSidebar({ initialAssets: false, narrow: false }));
+      act(() => result.current.show("chats"));
+      let openAtClick: boolean | null = null;
+      inDock.addEventListener("click", () => { openAtClick = result.current.open; });
+      fireEvent.pointerDown(inDock);
+      expect(result.current.open).toBe(true);
+      fireEvent.pointerUp(inDock); fireEvent.click(inDock);
+      expect(openAtClick).toBe(true);
+      await waitFor(() => expect(result.current.open).toBe(false));
+      act(() => result.current.show("chats"));
+      fireEvent.pointerDown(onCanvas);
+      expect(result.current.open).toBe(false);
+    } finally { inDock.parentElement?.remove(); onCanvas.parentElement?.remove(); }
+  });
+
   it("opens from toggle with 3 tabs, navigates by arrows, closes & returns focus, persists state, and merges two-tab patches", async () => {
     const first = renderHost(1200, createCanvasDoc(), { chat: false });
     expect(sidebar()).toBeNull();

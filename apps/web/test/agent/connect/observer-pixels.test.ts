@@ -232,6 +232,9 @@ describe("observer pixels (view_live_selection)", () => {
     await edit(w.canvasId, (doc) => { setVisible(doc, [w.frameId], true, LOCAL); setVisible(doc, [w.secretLayer], true, LOCAL); });
     fresh(o.token); await tab.ok([w.frameId]); refused(await viewOut(o.token, await api.argsOf(o.token, tab.tabId)), "not_cleared", SECRETS(w));
     expect(browser.calls).toHaveLength(0);
+    // the owner's log keeps each refusal's code, not just "failed" (the broker writes it beside the reply)
+    const { telemetry } = await import("@/agent-server/telemetry"), { PERSONAL_WORKSPACE_ID } = await import("@stash/data");
+    expect(telemetry(PERSONAL_WORKSPACE_ID).list({ limit: 100 }).map((r) => r.code)).toEqual(expect.arrayContaining(["no_selection", "not_one_frame", "not_cleared"]));
     await edit(w.canvasId, (doc) => setVisible(doc, [w.secretLayer], false, LOCAL));
     browser.impl = async () => ({ bytes: Buffer.alloc(1_500_001, 0xff), contentType: "image/jpeg", blocked: [] });
     fresh(o.token); await tab.ok([w.frameId]); refused(await viewOut(o.token, await api.argsOf(o.token, tab.tabId)), "too_large", SECRETS(w));

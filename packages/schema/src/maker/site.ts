@@ -9,7 +9,8 @@ import { SiteRowsSchema } from "./site-rows";
 export const SITE_SECTION_HTML_MAX = 40_000;
 export const SITE_SECTIONS_MAX = 24;
 export const SITE_PAGES_MAX = 6;
-export const SITE_REVIEW_VIEWS = 2;
+/** Looks kept back for checking what this run built, after the ordinary views are spent. References cannot use them. */
+export const SITE_REVIEW_VIEWS = 6;
 export const SITE_BUILD_MAX_BYTES = 80 * 1024 * 1024;
 export const STASH_ID_PATTERN = /^s[0-9a-z]{1,15}$/;
 export const SITE_ALLOWED_TAGS = [
@@ -18,7 +19,7 @@ export const SITE_ALLOWED_TAGS = [
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
 export const SITE_ALLOWED_ATTRS = [
-  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster",
+  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "controls", "poster",
   "aria-label", "role", "id", "popover", "popovertarget",
 ] as const;
 export const SITE_ANCHOR_ID = /^anchor-[a-z0-9][a-z0-9-]{0,31}$/;
@@ -131,8 +132,9 @@ export function siteBuildInputProblems(spec: Pick<SiteSpec, "pages" | "header" |
 
 export const SiteFrameViewSchema = z.strictObject({
   width: z.union([z.literal(1440), z.literal(390)]).optional(),
-  act: nnInt.optional(), progress: z.number().min(0).max(1).optional(),
-}).refine((v) => (v.act === undefined) === (v.progress === undefined), "give act and progress together");
+  act: nnInt.optional(), progress: z.number().min(0).max(1).optional(), whole: z.literal(true).optional(),
+}).refine((v) => (v.act === undefined) === (v.progress === undefined), "give act and progress together")
+  .refine((v) => !v.whole || v.act === undefined, "whole shows the full page, so leave out act and progress");
 export type SiteFrameView = z.infer<typeof SiteFrameViewSchema>;
 
 export const SiteEditSchema = z.discriminatedUnion("op", [
@@ -318,7 +320,7 @@ const SiteDirectionSchema = z.strictObject({
 
 export const SITE_MAKER_TOOL_INPUTS = {
   build_site: z.strictObject({
-    frameId: nodeId.optional(), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
+    frameId: nodeId.optional(), app: z.boolean().optional().describe("a phone app: each page is one iPhone screen, all shown on the canvas"), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
     palette: z.array(HexSchema).max(12).optional(), fontItemIds: z.array(itemId).max(3).optional(),
     mode: SiteModeSchema.optional(), header: SiteSharedFragmentSchema.optional(),
     footer: SiteSharedFragmentSchema.optional(), direction: SiteDirectionSchema.optional(),

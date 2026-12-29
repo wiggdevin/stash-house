@@ -14,6 +14,7 @@ export {
   type NodeRemovalInverse, type NodeRestoreConflict, type NodeRestoreConflictCode, type RemovalContainer, type RemovalGroup,
   type RemovalUnparented, type RemovedNode, type RestoreRemovedNodesOptions, type RestoreRemovedNodesPreview, type RestoreRemovedNodesResult,
 } from "./removal-inverse.ts";
+export * from "./edit-inverse.ts";
 export * from "./scope.ts";
 export * from "./validate.ts";
 export * from "./maker-ops.ts";

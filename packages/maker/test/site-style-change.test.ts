@@ -19,10 +19,11 @@ async function withFixture<T>(
 ): Promise<T> {
   const root = tmpDir("stash-style-");
   const spec = SiteSpecSchema.parse({ title: "Test", palette, fontItemIds: initialFonts, pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html }] }], ...extra });
-  for (const id of images) writeFileSync(join(root, id + ".png"), id);
+  const media = (id: string) => join(root, id + (id === "film" ? ".mp4" : ".png"));
+  for (const id of images) writeFileSync(media(id), id);
   const font = (id: string): SiteFontSource => ({ itemId: id, family: id, files: [{ file: join(root, id + ".woff2"), format: "woff2", style: "normal", variable: true }] });
   for (const id of initialFonts) writeFileSync(join(root, id + ".woff2"), id);
-  const common = { mediaDir: join(root, "media"), resolveMedia: (ref: { itemId: string }) => (images.includes(ref.itemId) ? { file: join(root, ref.itemId + ".png"), bytes: ref.itemId.length } : null), fonts: initialFonts.map(font), defaultFont: null };
+  const common = { mediaDir: join(root, "media"), resolveMedia: (ref: { itemId: string }) => (images.includes(ref.itemId) ? { file: media(ref.itemId), bytes: ref.itemId.length } : null), fonts: initialFonts.map(font), defaultFont: null };
   try {
     const b = await buildRev(spec, { ...common, root });
     const id = (tag: string, nth = 0, page = 0) => [...elementRecords(b.current[page]!.html)].filter(([, r]) => r.el.tagName === tag)[nth]![0];
@@ -46,6 +47,26 @@ async function withFixture<T>(
 }
 
 describe("targeted style writes", () => {
+  it("turns scroll scrubbing on and off on a film, with the player attributes that follow it", async () => {
+    const film = (attrs: string) => `<section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage"><video ${attrs} playsinline src="stash:film"></video></div></section>`;
+    const scrub = async (attrs: string, value: string | null) => withFixture(film(attrs), async (f) => {
+      const { html } = await f.change([{ op: "scroll", page: "index", stashId: f.id("video"), name: "data-sc-scrub", value }]);
+      const { attrs: got } = [...elementRecords(html).values()].find((r) => r.el.tagName === "video")!.el;
+      return got.map((a) => a.name).filter((n) => ["data-sc-scrub", "controls", "muted", "autoplay", "loop"].includes(n)).sort();
+    }, undefined, ["film"], [], { mode: "scroll" });
+    expect(await scrub("", "")).toEqual(["data-sc-scrub", "muted"]);
+    expect(await scrub("autoplay loop muted", "")).toEqual(["data-sc-scrub", "muted"]);
+    expect(await scrub("data-sc-scrub", null)).toEqual(["controls"]);
+  });
+  it("counts a film's size after it is made playable", async () => {
+    await withFixture(`<section><h1>Hi</h1><p>x</p></section>`, async (f) => {
+      const play = join(f.root, "play.mp4"); writeFileSync(play, "small"); writeFileSync(join(f.root, "film.mp4"), "x".repeat(400_000));
+      const ops: SiteWriteOp[] = [{ op: "section", key: "hero", html: `<section><h1>Hi</h1><video controls src="stash:film"></video></section>` }];
+      const at = { ...f.input, ops, maxBytes: 300_000 };
+      await expect(writeSiteChange({ ...at, encodePlay: async () => null })).rejects.toThrow(/byte limit/);
+      expect(await writeSiteChange({ ...at, encodePlay: async () => play })).toMatchObject({ unchanged: false });
+    }, undefined, ["film"], [], { mode: "scroll" });
+  });
   it("replaces decoded classes, refuses ineffective/conflicting/bad/no-op/cap/duplicate ops, allows distinct variants", async () => {
     await withFixture('<section><h1 class="text-5xl &#108;eading-[1.05] url(bad)">Hello</h1><p class="text-5xl">Other</p></section>', async (f) => {
       const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["text-6xl"], remove: ["text-5xl"] }]);

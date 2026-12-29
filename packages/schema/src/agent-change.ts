@@ -335,7 +335,7 @@ export const StoreAgentChangeSchema = z.strictObject({
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
-export const CANVAS_CHANGE_ACTIONS = ["remove_nodes"] as const;
+export const CANVAS_CHANGE_ACTIONS = ["remove_nodes", "edit_nodes"] as const;
 export const CanvasChangeActionSchema = z.enum(CANVAS_CHANGE_ACTIONS);
 export type CanvasChangeAction = z.infer<typeof CanvasChangeActionSchema>;
 

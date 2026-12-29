@@ -4,6 +4,7 @@ import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSc
 import { useSyncExternalStore } from "react";
 import { notifyMotionRender } from "@/maker/motion/render-request";
 import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
+import { AGENT_RUN_EVENT, type AgentRunNotice } from "@/canvas/agent-undo";
 import { AgentHttpError, deleteConversation, getConversation, listConversations, renameConversation, streamChat } from "./client";
 import { readEntry, writeEntry } from "./generation-history";
 import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
@@ -359,7 +360,15 @@ const KEEPING_TOOLS: ReadonlySet<string> = new Set<AgentToolName>([
   "build_site", "change_site", "rebuild_site_section", "manage_saves", "set_favorite",
 ]);
 
-function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream) {
+/** Tells the open canvas where a run from this page starts, what it left to undo and when it ends. */
+function announceRun(scope: AgentScope, run: number, notice: { phase: "start" | "end" | "reset" } | { phase: "receipt"; receiptId: string; canvas: string | null }) {
+  if (scope.type !== "canvas" || typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<AgentRunNotice>(AGENT_RUN_EVENT, { detail: { canvasId: scope.canvasId, run, ...notice } }));
+}
+
+function dispatchSideEffects(scope: AgentScope, e: ChatEvent, stream: CommandStream, run: number) {
+  if (e.type === "receipt" && e.undoable) announceRun(scope, run, { phase: "receipt", receiptId: e.receiptId, canvas: e.canvas ?? null });
+  if (e.type === "tool_result" && e.ok && (e.name === "undo_run" || e.noUndo)) announceRun(scope, run, { phase: "reset" });
   if (e.type === "client_command") {
     receiveClientCommand(e, stream);
     return;
@@ -576,6 +585,8 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
       return { ...x, conversationId: id, turns: withoutUnsent(x.turns, sent), unsent };
     });
   };
+  const turnKey = ++seq;
+  announceRun(scope, turnKey, { phase: "start" });
   try {
     if (stale && req.conversationId) {
       const fresh = await getConversation(req.conversationId, key).catch(() => null);
@@ -590,7 +601,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
         for await (const e of streamChat(req, ctl.signal, acceptThread)) {
           if (!mine()) return result("ended");
           if (e.type === "start") acceptThread(e.conversationId);
-          dispatchSideEffects(scope, e, commands);
+          dispatchSideEffects(scope, e, commands, turnKey);
           if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
           if (getSession(scope).conversationId !== thread) continue;
           if (e.type === "done") done = true;
@@ -623,6 +634,9 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     return { ...result("ended"), refused };
   } finally {
     endCommandStream(commands);
+    // A run that was stopped or failed may have changed the canvas with no receipt here, so no older run is the newest.
+    if (accepted && (!completed || failed)) announceRun(scope, turnKey, { phase: "reset" });
+    announceRun(scope, turnKey, { phase: "end" });
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
     // The new chat the agent asked for. Checked again when it starts, since the confirmation may come after the run: the
     // same chat, with this reply still its last, and nothing the user has begun since.
@@ -669,6 +683,8 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
     update(scope, (s) => ({ ...s, frames: s.frames.map((r) => (r.controller === controller ? { ...r, conversationId: thread, turns: next, references, settling: false } : r)), ...(open || s.conversationId === thread ? { conversationId: thread, turns: next, references, thread: "ready" as const, stale: false } : {}) }));
   };
   const accept = (id: string) => { if (signal.aborted || !current() || thread || (req.conversationId && id !== req.conversationId)) return; thread = id; lsSet(storage, id); publish(true); target.point?.accepted(); target.accepted?.(); };
+  const turnKey = ++seq;
+  announceRun(scope, turnKey, { phase: "start" });
   try {
     if (before.stale && req.conversationId) { const fresh = await getConversation(req.conversationId, before.key).catch(() => null); if (fresh) { turns = withUnsent(before, req.conversationId, turnsFromMessages(fresh.messages)); references = referenceIndex(fresh); } }
     for (let attempt = 0; !signal.aborted; attempt++) {
@@ -678,7 +694,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
         for await (const event of streamChat(req, signal, accept)) {
           if (!current() || signal.aborted) break;
           if (event.type === "start") accept(event.conversationId);
-          dispatchSideEffects(scope, event, commands);
+          dispatchSideEffects(scope, event, commands, turnKey);
           if (!thread) continue;
           reply = applyEvent(reply, event);
           if (reply.cutOff && reply.runId) { writeEntry(CUT_OFF, reply.runId, frame.id); reply = { ...reply, interruptedFrameId: frame.id }; }
@@ -708,6 +724,8 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
     return ended;
   } finally {
     endCommandStream(commands);
+    if (thread && reply.status !== "done") announceRun(scope, turnKey, { phase: "reset" });
+    announceRun(scope, turnKey, { phase: "end" });
     if (current()) {
       publish();
       update(scope, (s) => { const frames = s.frames.flatMap((r) => (r.controller !== controller ? [r] : thread && thread !== s.conversationId ? [{ ...r, live: false }] : [])); return { ...s, frames, busy: frames.some((r) => r.live) }; });
