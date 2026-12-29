@@ -599,7 +599,8 @@ async function verifyStyleEffects(
 }
 
 export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
-  return css === (await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir)) + siteCssTail(scroll, base.site.docs);
+  const body = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir);
+  return css === body + siteCssTail(scroll, base.site.docs) || css === body + siteCssTail(scroll, base.site.docs, false);
 }
 
 export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteResult> {

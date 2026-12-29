@@ -357,17 +357,30 @@ export function iconNameWarnings(docs: readonly { path?: string; file: string; h
 }
 
 const POPOVER_PLACEMENT_CSS = `
-/* stash panels: open beside the button that opens them, or in the middle of the screen when the author centred them */
+/* stash panels: open beside the button that opens them */
 @layer base {
   @supports (position-area: block-end) {
     [popover] { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; }
+  }
+}
+`;
+/** Apart from the rule above, and only for a page with a centred panel, so every other stored page keeps the stylesheet it is checked against. */
+const POPOVER_CENTRE_CSS = `
+/* stash panels: one the author centred opens in the middle of the screen */
+@layer base {
+  @supports (position-area: block-end) {
     [popover]:is(.m-auto, .inset-0) { inset: 0; margin: auto; position-area: none; position-try-fallbacks: none; max-width: 100dvw; max-height: 100dvh; overflow: auto; }
   }
 }
 `;
 
-export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
-  (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
+const hasPanel = (d: { html: string }) => d.html.includes(' popover="auto"');
+const centresPanel = (d: { html: string }) => hasPanel(d) && elementsInOrder(parse(d.html) as unknown as HtmlNode)
+  .some((el) => attrVal(el, "popover") !== undefined && (attrVal(el, "class") ?? "").split(/\s+/).some((c) => c === "m-auto" || c === "inset-0"));
+
+/** `centre` false gives the end of a stylesheet written before centred panels had a rule of their own. */
+export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[], centre = true): string =>
+  (docs.some(hasPanel) ? POPOVER_PLACEMENT_CSS + (centre && docs.some(centresPanel) ? POPOVER_CENTRE_CSS : "") : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
 
 export async function finishSite(
   input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir"> & { preparedFonts?: PreparedFonts; previous?: readonly { html: string }[]; storedBuild?: boolean },

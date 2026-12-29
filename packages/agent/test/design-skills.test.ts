@@ -241,6 +241,10 @@ describe("choosing design skills", () => {
     ["Make a landing page for our library. It holds fonts, motion and brand guidelines.", ["website", "brand"]],
     ["Make a landing page with lots of motion. I also need a logo.", ["website", "brand"]],
     ["Make a brand kit and a landing page with lots of motion", ["website", "brand"]],
+    ["Build an animated website for our bakery and a logo", ["website", "brand"]],
+    ["Make a landing page with parallax and a matching Instagram ad", ["website", "ad"]],
+    ["Landing page with motion for a logo generator", ["website", "motion"]],
+    ["Landing page with motion for a logo generator", ["website", "motion"], { frames: [site] }],
     ["Make a landing page with no animation for our brand kit tool", ["website", "brand"]],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
@@ -330,6 +334,12 @@ describe("skill text", () => {
     expect(text).not.toContain("build the pages with make_brand_kit");
     // six frames and their fixes fit in one message's calls, and add_elements places no pictures
     expect(text).toMatch(/create_frame \(brand-kit, brand-page\), six at most\. .*add_elements call\. It takes no pictures: .*with add_layer\./);
+  });
+
+  it("still tells a run without web references how to choose its website", () => {
+    const text = skillText("website", new Set<string>(SEAT_RUN_TOOLS));
+    expect(text).toContain("It is the one the user selected, attached or named.");
+    expect(text).not.toContain("search_web_references");
   });
 
   it("stays short enough to send with every message", () => {

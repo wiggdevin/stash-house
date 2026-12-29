@@ -204,6 +204,7 @@ describe("W5-E5 row form", () => {
 });
 
 describe("W5-E5 panels (popover)", () => {
+  const CENTRED = `<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="m-auto p-6"><p>Inside</p></div>`;
   const PAIR = `<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="p-6"><p>Inside</p></div>`;
 
   it("(e) the sanitizer keeps a button's target and a div's popover, and only those", () => {
@@ -312,9 +313,25 @@ describe("W5-E5 panels (popover)", () => {
     expect(css(s.id)).toContain("position-area: block-end span-inline-end");
     expect(css(s.id)).toContain("position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline");
     // A panel the author centred opens in the middle of the screen: beside its button, a large picture layer ends up mostly off the screen.
-    expect(css(s.id)).toMatch(/\[popover\]:is\(\.m-auto, \.inset-0\) \{ inset: 0; margin: auto; position-area: none;/);
+    const centring = /\[popover\]:is\(\.m-auto, \.inset-0\) \{ inset: 0; margin: auto; position-area: none;/;
+    expect(css(s.id)).not.toMatch(centring);
+    expect(css((await bound(withPanel(CENTRED))).id)).toMatch(centring);
     const plain = await bound();
     expect(css(plain.id)).not.toMatch(/popover|position-area/);
+  });
+
+  it("a page stored before centred panels had a rule can still be recoloured, and gets the rule then; one with a changed stylesheet cannot", async () => {
+    const s = await bound(withPanel(CENTRED)), file = (rev: number) => join(makePath(s.id, `site/r${rev}`).abs, "styles.css");
+    const now = readFileSync(file(1), "utf8"), at = now.indexOf("\n/* stash panels: one the author centred"), end = now.indexOf("\n}\n", at) + 3;
+    expect(at).toBeGreaterThan(0);
+    const old = now.slice(0, at) + now.slice(end);
+    const button = /<button data-stash-id="([^"]+)"[^>]*popovertarget="anchor-p1"/.exec(page(s.id, 1))![1]!;
+    const recolour = (expectRev: number) => callChange(agent(s.doc, s.frame), { frameId: s.frame, expectRev, ops: [{ op: "class", page: "index", stashId: button, add: ["text-sm"] }] });
+    writeFileSync(file(1), old + "/* edited */");
+    await expect(recolour(1)).rejects.toThrow(/stylesheet differs/);
+    writeFileSync(file(1), old);
+    await recolour(1);
+    expect(readFileSync(file(2), "utf8")).toContain("one the author centred");
   });
 
   it("Build again of a stored spec whose panels are broken draws them as plain blocks with a warning, never refused", async () => {
