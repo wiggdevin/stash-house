@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { appProblems } from "../src/maker/app-check";
 import { builtHere, handlers as site } from "../src/maker/site";
+import { MAX_VIEW_CALLS, TOOL_HANDLERS as H } from "../src/tools";
 import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type RouteFn } from "./helpers";
 
 const screens = [["index", "Home"], ["camera", "Camera"], ["cards", "Cards"]].map(([path, title]) => ({ path: path!, title: title!, file: `${path}.html` }));
@@ -43,6 +44,15 @@ describe("building a phone app", () => {
     const doc = createCanvasDoc(), other = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 9000, y: 0, name: "Ad" }, LOCAL), { out, ctx } = await build(doc, { app: true });
     expect([...out.screenFrameIds, other].map((id: string) => builtHere(ctx, id))).toEqual([true, true, true, false]);
     expect(builtHere({ ...ctx, budget: { generations: 0, removals: 0 } }, out.frameId)).toBe(false);
+  });
+
+  it("does not spend a site view on a desktop site's page view, which the server never counts as built here", async () => {
+    const doc = createCanvasDoc(), { out, ctx } = await build(doc, {});
+    const [page] = showSitePages(doc, out.frameId, screens, LOCAL);
+    ctx.budget.views = MAX_VIEW_CALLS;
+    expect([out.frameId, page!].map((id: string) => builtHere(ctx, id))).toEqual([true, false]);
+    await expect(H.view_frame(ctx, { frameIds: [page!] })).rejects.toThrow(/only the sites and app screens it built/);
+    expect(ctx.budget.siteViews ?? 0).toBe(0);
   });
 
   it("leaves an ordinary site as it was: one desktop frame", async () => {

@@ -480,7 +480,7 @@ export function builtHere(ctx: ToolContext, frameId: string): boolean {
   const built = ctx.budget.reviewSites, own = built?.get(frameId);
   if (own) return boundSiteMake(ctx, frameId) === own;
   const f = ctx.canvas ? getFrame(ctx.canvas, frameId) : null;
-  if (!built || !f || !isSitePageView(f)) return false;
+  if (!built || !f || !isSitePageView(f) || f.device !== "iphone") return false;
   return [...built].some(([owner, makeId]) => makeId === f.makeId && boundSiteMake(ctx, owner) === makeId);
 }
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
