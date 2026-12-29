@@ -15,13 +15,23 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
       for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
       const label = (el: Element) => { const t = (el.textContent ?? "").replace(/\s+/g, " ").trim(); return t.length > 40 ? `${t.slice(0, 40)}…` : t; };
       const words: { el: Element; rects: DOMRect[] }[] = [], over: [string, string][] = [], cut: string[] = [];
+      const pen = document.createElement("canvas").getContext("2d");
+      // A line's box is taller than its letters, so the lines of a tight heading have boxes that overlap while no letter touches.
+      const ink = (r: DOMRect, text: string, style: CSSStyleDeclaration) => {
+        if (!pen || style.writingMode !== "horizontal-tb") return r;
+        pen.font = style.font;
+        const m = pen.measureText(style.textTransform === "uppercase" ? text.toUpperCase() : text), scale = r.height / (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent);
+        const top = r.top + Math.max(0, m.fontBoundingBoxAscent - m.actualBoundingBoxAscent) * scale, bottom = r.bottom - Math.max(0, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent) * scale;
+        return bottom > top ? new DOMRect(r.left, top, r.width, bottom - top) : r;
+      };
       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode()) {
         const el = n.parentElement;
         if (!n.nodeValue?.trim() || !el || el.closest("script,style,[popover],.ios-icon") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
         const range = document.createRange();
         range.selectNodeContents(n);
-        let rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2);
+        const style = getComputedStyle(el);
+        let rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2).map((r) => ink(r, n.nodeValue!.trim(), style));
         for (let p: Element | null = el; p && p !== document.body && rects.length; p = p.parentElement) {
           const flow = getComputedStyle(p).overflowX + getComputedStyle(p).overflowY, b = p.getBoundingClientRect();
           if (flow === "visiblevisible" || /auto|scroll/.test(flow)) continue;
