@@ -73,8 +73,8 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
     }
     if (name === "id") { if (SITE_ANCHOR_ID.test(a.value)) id = a.value; }
     else if (name === "class") {
-      const { kept, dropped, first } = safeClassTokens(a.value);
-      if (dropped) warn(first ? `removed unsafe class names, such as ${first}` : "removed unsafe class names");
+      const { kept, refused } = safeClassTokens(a.value);
+      refused.forEach((why) => warn(`removed ${why}`));
       classes.push(...kept);
       if (kept.length) parts.push(` class="${escAttr(kept.join(" "))}"`);
     } else if (name === "href") {

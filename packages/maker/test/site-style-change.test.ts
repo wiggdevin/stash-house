@@ -83,6 +83,8 @@ describe("targeted style writes", () => {
       for (const [add, remove] of [[["text-5xl"], []], [[], ["text-6xl"]], [[], ["text-bogus"]]]) await f.refuse([op(add, remove)], "no_effect");
       for (const t of ["url(bad)", 'bad"', "bad//x", "bad\\x", "x".repeat(161), "sc-new"]) await f.refuse([op([t])], "bad_value");
       for (const ops of [[op([], ["sc-stage"])], [op(["p-4", "p-4"])], [op(["text-5xl"], ["text-5xl"])]]) await f.refuse(ops, "bad_value");
+      await expect(f.change([op(["x".repeat(161)])])).rejects.toThrow(/161 characters, over the limit of 160/);
+      await expect(f.change([op(["p-4", "p-4"])])).rejects.toThrow(/"p-4" is listed twice/);
       await f.refuse([op(["p-4"]), op(["p-6"])], "collision", 1);
       expect((await f.change([{ op: "class", page: "index", stashId: f.id("p"), add: ["group", "group/name", "peer/name"] }])).html).toContain('class="group group/name peer/name"');
     });

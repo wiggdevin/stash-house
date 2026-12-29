@@ -9,7 +9,7 @@ import {
   withPlayable, type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
-import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
+import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
@@ -138,7 +138,9 @@ function applySourceEdits(spec: SiteSpec, edits: readonly SourceEdit[]): SiteSpe
 function classToSource(at: Located, el: HtmlElement, source: string, op: Extract<SiteWriteOp, { op: "class" }>, index: number): SourceEdit {
   const add = op.add ?? [], remove = op.remove ?? [], requested = [...add, ...remove];
   for (const t of requested) {
-    if (!safeClassToken(t) || requested.filter((x) => x === t).length > 1) fail(`invalid or duplicate class token "${t}"`, "bad_value");
+    const why = classRefusal(t);
+    if (why) fail(`refused ${why}`, "bad_value");
+    if (requested.filter((x) => x === t).length > 1) fail(`the class "${t}" is listed twice: name it once`, "bad_value");
     if (t.startsWith("sc-")) fail("change a scroll stage with a section op", "bad_value");
   }
   const before = classList(el), after = [...before.filter((t) => !remove.includes(t)), ...add];
