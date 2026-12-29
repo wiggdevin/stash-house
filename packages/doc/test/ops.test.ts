@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { CANVAS_SPEC, CanvasItemNodeSchema, ITEM_KINDS, WORLD_LIMIT } from "@stash/schema";
 import {
   addText, agentCreateSection, agentOrigin, agentPlaceItem, canvasDocName, createCanvasDoc,
-  createFrame, createSection, createUndoManager, duplicate, findFreeCentre, frameChildIds, get,
+  createFrame, createSection, createUndoManager, duplicate, findFreeCentre, FRAME_LABEL_CLEARANCE, frameChildIds, get,
   getFrame, groupNodes, hasNode, listFrames, listItemNodes, LOCAL, ops, parseDocumentName,
   partsOf, PLACEMENT_GAP, placedSize, placeItemFree, placeItemOnce, removeOwnNodes, reorder,
   root, SERVER, setBounds, setItemParts, setLocked, setParent, showSitePages, slotNodeId,
@@ -391,5 +391,30 @@ describe("reorder & locked parts (N2a)", () => {
     setLocked(d, [p2!], false, U);
     expect(removeOwnNodes(d, [k2], agent)).toEqual({ removed: [k2], refused: [], cascaded: [p2] });
     expect(cards(d).sort()).toEqual([k, p].sort());
+  });
+});
+
+describe("findFreeCentre around frame titles", () => {
+  const scene = () => {
+    const doc = createCanvasDoc();
+    createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, U);
+    return doc;
+  };
+  const card = { width: 300, height: 200 };
+
+  it("keeps a card clear of the title above a frame, only when asked", () => {
+    const near = { x: 0, y: -540 - 100 - PLACEMENT_GAP };
+    expect(findFreeCentre(scene(), { near, ...card })).toEqual(near);
+    const moved = findFreeCentre(scene(), { near, ...card, labels: "card" });
+    expect(moved).not.toEqual(near);
+    const overlapsX = Math.abs(moved.x) < 540 + 150;
+    expect(!overlapsX || moved.y + 100 <= -540 - FRAME_LABEL_CLEARANCE || moved.y - 100 >= 540).toBe(true);
+  });
+
+  it("gives a new frame room for its own title below what is there", () => {
+    const near = { x: 0, y: 540 + 540 + PLACEMENT_GAP };
+    expect(findFreeCentre(scene(), { near, width: 1080, height: 1080, labels: "card" })).toEqual(near);
+    const moved = findFreeCentre(scene(), { near, width: 1080, height: 1080, labels: "frame" });
+    expect(Math.abs(moved.x) >= 1080 || Math.abs(moved.y) >= 1080 + FRAME_LABEL_CLEARANCE).toBe(true);
   });
 });

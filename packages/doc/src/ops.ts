@@ -585,6 +585,9 @@ export const snapshot = (doc: Y.Doc): Record<string, unknown> => ({
 type Box = { left: number; top: number; width: number; height: number };
 export type Direction = "right" | "left" | "bottom" | "top";
 export const PLACEMENT_GAP = 20;
+// A frame's title is drawn above it at a fixed 18px on screen (maker-canvas FrameLayer), so it takes 18 / zoom world
+// units there: this much keeps it readable down to 12.5% zoom.
+export const FRAME_LABEL_CLEARANCE = 144;
 const PLACEMENT_LINES = 64;
 const hits = (a: Box, b: Box, g: number) =>
   b.left < a.left + a.width + g && b.left + b.width > a.left - g && b.top < a.top + a.height + g && b.top + b.height > a.top - g;
@@ -618,14 +621,20 @@ export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cac
   const height = Math.max(BEHAVIOUR.minNodeEdge, finite(input.height ?? card.cardHeight, "height"));
   return input.display === "sheet" && width < SHEET_MIN_WIDTH ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) } : { width, height };
 }
-export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[] }): { x: number; y: number } {
+// `labels` keeps frame titles readable: "card" leaves the title of every frame on the canvas clear, and "frame" leaves
+// room above the placed box for its own title too. Without it only `gap` separates boxes.
+export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[]; labels?: "card" | "frame" }): { x: number; y: number } {
   const gap = o.gap ?? PLACEMENT_GAP, w = finite(o.width, "width"), h = finite(o.height, "height");
   const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") }, obs = obstacles(doc, o.exclude);
-  const free = (cx: number, cy: number) => !obs.some((b) => hits({ left: cx - w / 2, top: cy - h / 2, width: w, height: h }, b, gap));
+  const titled = new Set(o.labels ? values<Json>(doc, "artboards").filter((n) => n.type === "frame").map((n) => n.id as string) : []), title = Math.max(gap, FRAME_LABEL_CLEARANCE);
+  // The clear space needed between an obstacle and the box above it, and between an obstacle and the box below it.
+  const over = (id: string) => (titled.has(id) ? title : gap), under = o.labels === "frame" ? title : gap;
+  const free = (cx: number, cy: number) => !obs.some((b) =>
+    b.left < cx + w / 2 + gap && b.left + b.width > cx - w / 2 - gap && b.top - over(b.id) < cy + h / 2 && b.top + b.height + under > cy - h / 2);
   if (free(near.x, near.y)) return near;
   const nearest = (v: number[], at: number) => [...new Set(v)].sort((a, b) => Math.abs(a - at) - Math.abs(b - at)).slice(0, PLACEMENT_LINES);
   const xs = nearest([near.x, ...obs.flatMap((b) => [b.left + b.width + gap + w / 2, b.left - gap - w / 2])], near.x);
-  const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + gap + h / 2, b.top - gap - h / 2])], near.y);
+  const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + under + h / 2, b.top - over(b.id) - h / 2])], near.y);
   const cands = xs.flatMap((x) => ys.map((y) => ({ x, y, d: (x - near.x) ** 2 + (y - near.y) ** 2 }))).sort((a, b) => a.d - b.d);
   for (const c of cands) if (free(c.x, c.y)) return { x: c.x, y: c.y };
   return { x: Math.max(...obs.map((b) => b.left + b.width)) + gap + w / 2, y: near.y };

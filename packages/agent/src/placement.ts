@@ -1,4 +1,4 @@
-import { findFreeCentre, obstacles, PLACEMENT_GAP } from "@stash/doc";
+import { FRAME_LABEL_CLEARANCE, findFreeCentre, listFrames, obstacles, PLACEMENT_GAP } from "@stash/doc";
 import type * as Y from "yjs";
 
 export interface Band { x: number; y: number; width: number; height: number }
@@ -18,9 +18,11 @@ export function placeInBand(doc: Y.Doc, band: Band, size: { width: number; heigh
   const mid = { x: band.x + band.width / 2, y: band.y + band.height / 2 };
   const clampX = (v: number) => (lo.x > hi.x ? mid.x : Math.min(hi.x, Math.max(lo.x, v)));
   const clampY = (v: number) => (lo.y > hi.y ? mid.y : Math.min(hi.y, Math.max(lo.y, v)));
-  const free = findFreeCentre(doc, { near: mid, width: w, height: h, gap });
+  const free = findFreeCentre(doc, { near: mid, width: w, height: h, gap, labels: "card" });
   if (free.x === clampX(free.x) && free.y === clampY(free.y)) return free;
-  const obs = obstacles(doc);
+  // a frame's box takes in the strip its title is drawn in, so the fallback counts covering a title as overlap
+  const framed = new Set(listFrames(doc).map((f) => f.id));
+  const obs = obstacles(doc).map((b) => (framed.has(b.id) ? { ...b, top: b.top - FRAME_LABEL_CLEARANCE, height: b.height + FRAME_LABEL_CLEARANCE } : b));
   const overlap = (cx: number, cy: number) => {
     let area = 0;
     for (const b of obs) {

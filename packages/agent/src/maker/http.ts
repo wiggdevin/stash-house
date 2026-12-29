@@ -200,7 +200,7 @@ export async function callMade<T = any>(ctx: ToolContext, path: string, init?: R
 export function freeSpotRight(doc: Doc, width: number, height: number, gap = PLACEMENT_GAP, rowGap = 160): { x: number; y: number } {
   const obs = obstacles(doc);
   const near = obs.length ? { x: Math.max(...obs.map((b) => b.left + b.width)) + rowGap + width / 2, y: Math.min(...obs.map((b) => b.top)) + height / 2 } : { x: 0, y: 0 };
-  return findFreeCentre(doc, { near, width, height, gap });
+  return findFreeCentre(doc, { near, width, height, gap, labels: "frame" });
 }
 export async function pollRender<T extends RenderStateResponse>(
   ctx: ToolContext, leftRunning: WeakMap<object, Map<string, string>>, wait: { pollMs: number; maxMs: number },

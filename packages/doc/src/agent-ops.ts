@@ -20,7 +20,7 @@ export function anchor(doc: Y.Doc): { x: number; y: number } {
     : { x: 0, y: 0 };
 }
 export const freeSpot = (doc: Y.Doc, x: number | undefined, y: number | undefined, width: number, height: number, exclude?: string[]) =>
-  x !== undefined && y !== undefined ? { x, y } : findFreeCentre(doc, { near: { x: x ?? anchor(doc).x, y: y ?? anchor(doc).y }, width, height, gap: PLACEMENT_GAP, exclude });
+  x !== undefined && y !== undefined ? { x, y } : findFreeCentre(doc, { near: { x: x ?? anchor(doc).x, y: y ?? anchor(doc).y }, width, height, gap: PLACEMENT_GAP, exclude, labels: "card" });
 export function agentPlaceItem(doc: Y.Doc, input: Omit<PlaceItemInput, "x" | "y"> & { x?: number; y?: number }, origin: OpOrigin): string {
   return tx(doc, origin, () => {
     const { width, height } = placedSize(input), at = freeSpot(doc, input.x, input.y, width, height);
@@ -242,7 +242,7 @@ export interface PlaceholderInput { itemId: string; jobId: string; name: string;
 export function placeGenerationPlaceholder(doc: Y.Doc, input: PlaceholderInput, origin: OpOrigin): string {
   if (!(input.width > 0 && input.height > 0)) throw new Error("placeholder width and height must be positive");
   return tx(doc, origin, () => {
-    const at = findFreeCentre(doc, { near: { x: input.x ?? anchor(doc).x, y: input.y ?? anchor(doc).y }, width: input.width, height: input.height, gap: PLACEMENT_GAP, exclude: [...secs(doc).keys()] });
+    const at = findFreeCentre(doc, { near: { x: input.x ?? anchor(doc).x, y: input.y ?? anchor(doc).y }, width: input.width, height: input.height, gap: PLACEMENT_GAP, exclude: [...secs(doc).keys()], labels: "card" });
     const id = agentPlaceItem(doc, { itemId: input.itemId, itemKind: "image", name: input.name, width: input.width, height: input.height, cache: { title: input.name, cover: null, width: input.width, height: input.height }, x: at.x, y: at.y }, origin);
     patch(doc, "artboards", id, { genJobId: input.jobId, genStatus: "initiated" });
     return id;
