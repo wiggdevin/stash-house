@@ -296,6 +296,8 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool_result"), callId: z.string(), name: AgentToolNameSchema, ok: z.boolean(),
     summary: z.string(), error: z.string().nullable(),
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
+    /** It changed the canvas in a way no undo receipt will hold, so an earlier run is no longer the newest change. */
+    noUndo: z.literal(true).optional(),
     /**
      * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
      * malformed payload parses as absent, and so does one on any other result (a failed call, another tool), live

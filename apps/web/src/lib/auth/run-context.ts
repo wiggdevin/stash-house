@@ -14,7 +14,7 @@ const operations: { method: string; pattern: RegExp; route: string; tools?: stri
   { method: "POST", pattern: /^\/api\/web-references\/search$/, route: "/api/web-references/search", tools: ["search_web_references"] },
   { method: "POST", pattern: grantPath, route: "/api/canvases/[canvasId]/sync-grant" },
   // Records the run's own canvas removal or edit for its receipt; the route refuses every other body from a run.
-  { method: "POST", pattern: /^\/api\/agent\/undo$/, route: "/api/agent/undo", tools: ["remove_nodes", "set_text", "set_style", "move_nodes", "resize_node", "add_text", "add_layer", "add_shape", "add_elements"] },
+  { method: "POST", pattern: /^\/api\/agent\/undo$/, route: "/api/agent/undo", tools: ["remove_nodes", "set_text", "set_style", "move_nodes", "resize_node", "place_item", "add_text", "add_layer", "add_shape", "add_elements"] },
 ];
 const ITEM_QUERY = new Set(["q", "kind", "board", "favorite", "limit", "cursor", "sort", "agent", "similarTo"]), HIST_QUERY = new Set(["threadId"]);
 

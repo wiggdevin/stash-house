@@ -55,15 +55,38 @@ export async function recordedEdit<T>(ctx: ToolContext, doc: Doc, label: (n: num
   return { value: value as T, note: recorded ? {} : { undoRecorded: false } };
 }
 
+/** Records of edits already taken back that the server has not cleared from the receipt yet. Keyed like runEdits. */
+const uncleared = new WeakMap<object, number[]>();
+const CLEAR_TRIES = 3;
+/** Clears these records and any left from before; true when none is left on the receipt. */
+async function clearRecords(ctx: ToolContext, changeIds: (number | null)[]): Promise<boolean> {
+  const left: number[] = [];
+  for (const id of new Set([...(uncleared.get(ctx.budget) ?? []), ...changeIds])) {
+    if (id === null) continue;
+    let cleared = false;
+    for (let i = 0; i < CLEAR_TRIES && !cleared; i++) cleared = await cancelRemoval(ctx, id);
+    if (!cleared) left.push(id);
+  }
+  uncleared.set(ctx.budget, left);
+  return !left.length;
+}
+
+const UNCLEARED = "These edits are off the canvas, but their undo record could not be cleared, so undoing this reply later could take back a change someone makes to match them. Call undo_run again to clear it.";
+
 /**
  * Takes back this run's own edits, newest first, before its receipt exists: only values it still holds are reverted.
+ * `note` says when the receipt still holds edits taken back here; asking again then only clears those records.
  * Null when the run has made none.
  */
-export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: string[]; removed: string[]; skipped: EditSkip[] } | null> {
+export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: string[]; removed: string[]; skipped: EditSkip[]; partial: boolean; note?: string } | null> {
   // a record still on its way has no id yet, and could not be retired
   await sending.get(ctx.budget);
   const held = [...(runEdits.get(ctx.budget) ?? [])];
-  if (!held.length) return null;
+  if (!held.length) {
+    if (!uncleared.get(ctx.budget)?.length) return null;
+    const clear = await clearRecords(ctx, []);
+    return { reverted: [], removed: [], skipped: [], partial: !clear, note: clear ? "This reply's edits were already taken back; their undo record is now cleared too." : UNCLEARED };
+  }
   const doc = await currentCanvas(ctx);
   // A write the sync server refused is not on the canvas: whatever matches it there is someone else's.
   const arrived = held.filter((e) => Y.getState(doc.store, Number(e.writer)) >= e.clock);
@@ -73,6 +96,18 @@ export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: stri
   // who has since set the value this run had written.
   // forgotten only once the canvas holds the revert: a refused one can be asked for again
   runEdits.set(ctx.budget, (runEdits.get(ctx.budget) ?? []).filter((e) => !held.includes(e)));
-  for (const { changeId } of held) await cancelRemoval(ctx, changeId);
-  return result;
+  const clear = await clearRecords(ctx, held.map((e) => e.changeId));
+  return { ...result, partial: skipped.length > 0 || !clear, ...(clear ? {} : { note: UNCLEARED }) };
+}
+
+/**
+ * Takes the record of a frame this run made off its receipt once a site is linked to it: undo never removes a frame
+ * that holds a site, so that record could only ever be refused. Kept when the server does not clear it.
+ */
+export async function forgetAddedFrame(ctx: ToolContext, frameId: string): Promise<void> {
+  await sending.get(ctx.budget);
+  for (const e of runEdits.get(ctx.budget) ?? []) {
+    const { edited, added } = e.inverse;
+    if (!edited.length && added.length === 1 && added[0]!.id === frameId && await cancelRemoval(ctx, e.changeId)) e.changeId = null;
+  }
 }

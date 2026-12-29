@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import * as Y from "yjs";
 import { ReceiptStore, endAgentRun, getIdentityStore, getStore, startAgentRun } from "@stash/data";
-import { createCanvasDoc, placeItem, removeNodesAutonomously, type NodeRemovalInverse } from "@stash/doc";
+import { captureNodes, createCanvasDoc, nodeEditInverse, placeItem, removeNodesAutonomously, type NodeRemovalInverse } from "@stash/doc";
 import { canvasDocName } from "@stash/doc/names";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, type AgentReceipt, type StashItem } from "@stash/schema";
@@ -116,6 +116,20 @@ describe("recording a canvas removal in Google mode", () => {
     const res = await json(await undoRoute.POST(r));
     expect(res).toMatchObject({ status: 200, body: { ok: true, recorded: true, runId, canvasId: "one", changeId: 1, pending: 1 } });
     expect(run.changes).toEqual([expect.objectContaining({ kind: "canvas", clocks: expect.any(Object) })]);
+  });
+
+  it("accepts the edit a run records when placing items is its only canvas tool", async () => {
+    const { runId, token, run } = startRun({ tools: ["get_canvas", "place_item"] });
+    const record = editDoc((d) => {
+      const before = captureNodes(d);
+      placeItem(d, { itemId: "fx-google-a", itemKind: "image", x: 1200, y: 0 }, AGENT);
+      const clocks = { [String(d.clientID)]: Y.decodeStateVector(Y.encodeStateVector(d)).get(d.clientID)! };
+      return { action: "edit_nodes", canvasId: "one", inverse: nodeEditInverse(before, captureNodes(d)), clocks };
+    });
+    const r = laneReq(runId, token, { record });
+    expect(proxy(r).headers.get("x-middleware-next")).toBe("1");
+    expect(await json(await undoRoute.POST(r))).toMatchObject({ status: 200, body: { ok: true, recorded: true, changeId: 1 } });
+    expect(run.changes).toHaveLength(1);
   });
 
   it("admits the run's own credential to confirm and cancel its prepared removals, and nobody else", async () => {
