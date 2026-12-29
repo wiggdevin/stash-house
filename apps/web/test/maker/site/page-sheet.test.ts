@@ -146,6 +146,35 @@ it.skipIf(!resolveChromium())("counts only the part of a word its box lets throu
   expect(await motionOff(f)).toBeUndefined();
 }, 60000);
 
+it.skipIf(!resolveChromium())("clips absolute and fixed words by the boxes that clip them, not by every box around them", async () => {
+  const f = setup();
+  const box = (clip: string, word: string) => `<div class="relative h-96 text-6xl"><div class="h-20 w-60 ${clip}"><p class="${word} left-0 top-60">Escapes</p></div><p class="absolute left-0 top-60">Under it</p></div>`;
+  const collide = ['With motion off, "Escapes" lies on "Under it".'], cut = ['With motion off, "Escapes" is cut away and cannot be seen.'];
+  // a box clips absolute words only when it is what they are placed against
+  await f.write(box("overflow-y-auto", "absolute"));
+  expect(await motionOff(f)).toEqual(collide);
+  await f.write(box("overflow-hidden", "absolute"));
+  expect(await motionOff(f)).toEqual(collide);
+  await f.write(box("relative overflow-hidden", "absolute"));
+  expect(await motionOff(f)).toEqual(cut);
+  // fixed words are placed against the window, unless a box around them is moved
+  await f.write(box("relative overflow-hidden", "fixed"));
+  expect(await motionOff(f)).toEqual(collide);
+  f.restart(); // one run builds four times at most
+  await f.write(box("translate-x-0 overflow-hidden", "fixed"));
+  expect(await motionOff(f)).toEqual(cut);
+}, 60000);
+
+it.skipIf(!resolveChromium())("lets a second label that waits for a hover be, and still names words a closed box hides", async () => {
+  const f = setup();
+  const button = '<a class="relative block h-6 w-40 overflow-hidden">Shop<span class="absolute left-0 top-full">Shop</span></a>';
+  await f.write(button);
+  expect(await motionOff(f)).toBeUndefined();
+  // "Shop" can be read, but not in the box that closed over it
+  await f.write(`${button}<div class="h-0 overflow-hidden"><p>Shop</p><p>Opening hours</p></div>`);
+  expect(await motionOff(f)).toEqual(['With motion off, "Shop" is cut away and cannot be seen.', 'With motion off, "Opening hours" is cut away and cannot be seen.']);
+}, 60000);
+
 it.skipIf(!resolveChromium())("finds words on the words they are nested in, and lets a heading with a coloured span be", async () => {
   const spanLines: number[] = [];
   const f = setup({ atShot: async (tab) => spanLines.push(await tab.locator("span").evaluate((el) => el.getClientRects().length)) });

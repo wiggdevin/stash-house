@@ -19,7 +19,9 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
     const { lines, more } = (await page.evaluate(({ most, pairsMax }: { most: number; pairsMax: number }) => {
       const short = (t: string) => (t.length > 40 ? `${t.slice(0, 40)}…` : t);
       type Word = { n: number; text: string; left: number; top: number; right: number; bottom: number };
-      const words = new Map<string, Word>(), over = new Set<string>(), cut = new Set<string>();
+      const words = new Map<string, Word>(), over = new Set<string>(), shown: { el: Element; text: string }[] = [], lost = new Map<Element, Set<string>>();
+      // Absolute and fixed words are clipped by what they are placed against, whatever other boxes stand around them.
+      const outer = (p: Element) => (/absolute|fixed/.test(getComputedStyle(p).position) ? (p as HTMLElement).offsetParent ?? null : p.parentElement);
       const pen = document.createElement("canvas").getContext("2d");
       // A line's box is taller than its letters, so the lines of a tight heading have boxes that overlap while no letter touches.
       const ink = (r: DOMRect, text: string, style: CSSStyleDeclaration) => {
@@ -37,7 +39,7 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
         range.selectNodeContents(node);
         const style = getComputedStyle(el), view = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
         let rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2).map((r) => ink(r, text, style));
-        for (let p: Element | null = el; p && p !== document.body && rects.length; p = p.parentElement) {
+        for (let p: Element | null = el; p && p !== document.body && rects.length; p = outer(p)) {
           const { overflowX, overflowY } = getComputedStyle(p), b = p.getBoundingClientRect();
           if (overflowX === "visible" && overflowY === "visible") continue;
           if (b.width < 3 && b.height < 3) rects = []; // words kept for screen readers only
@@ -46,15 +48,19 @@ export async function motionOffProblems(page: PageLike): Promise<string[]> {
             if (overflowY !== "visible") { view.top = Math.max(view.top, b.top); view.bottom = Math.min(view.bottom, b.bottom); }
             rects = rects.filter((r) => Math.min(r.bottom, view.bottom) - Math.max(r.top, view.top) > r.height * 0.4 && Math.min(r.right, view.right) - Math.max(r.left, view.left) > r.width * 0.2);
             // out of view in a box that scrolls is not lost: a visitor scrolls to it
-            if (!rects.length && !/auto|scroll/.test(overflowX + overflowY)) cut.add(`With motion off, "${short(text)}" is cut away and cannot be seen.`);
+            if (!rects.length && !/auto|scroll/.test(overflowX + overflowY)) lost.set(p, (lost.get(p) ?? new Set()).add(text));
           }
         }
+        if (rects.length) shown.push({ el, text });
         for (const r of rects) {
           const word = { n, text, left: Math.max(r.left, view.left), top: Math.max(r.top, view.top), right: Math.min(r.right, view.right), bottom: Math.min(r.bottom, view.bottom) };
           const key = [text, word.left, word.top, word.right, word.bottom].join("|");
           if (!words.has(key)) words.set(key, word);
         }
       }
+      // Words that can be read elsewhere in the box that hides them are not lost: a button's second label waits below it for a hover.
+      if (lost.size) for (const { el, text } of shown) for (let p: Element | null = el; p; p = p.parentElement) lost.get(p)?.delete(text);
+      const cut = new Set([...lost.values()].flatMap((texts) => Array.from(texts, (t) => `With motion off, "${short(t)}" is cut away and cannot be seen.`)));
       // From the top down, each word against those that begin before it ends, until there is more to say than fits.
       const down = [...words.values()].sort((a, b) => a.top - b.top);
       let pairs = 0;
