@@ -1,5 +1,6 @@
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import type { SiteFrameView } from "@stash/schema";
+import { finishEntrances, settlePage } from "./settle";
 
 export type SiteFacts = { viewport: number; scrollWidth: number; overflow?: string; progress: number | null; travel: number | null; note?: string; counts: string[];
   /** Whole-page sheet: how many stops the page has, the ones pictured when only some were asked for (in picture order), page height in screens, and stops that are mostly empty. */
@@ -7,9 +8,14 @@ export type SiteFacts = { viewport: number; scrollWidth: number; overflow?: stri
   /** Whole-page sheet: words that overlap or vanish for a visitor who turned motion off. */
   motionOff?: string[] };
 
+const NO_ACT = "no active scroll act at this index";
+
+/** Scrolls to the scene asked for, or stays at the top, lets the page come to rest and only then measures it. */
 export async function positionSite(page: PageLike, view: SiteFrameView): Promise<SiteFacts> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");
-  const facts = (await page.evaluate(async ({ act, progress }: SiteFrameView) => {
+  // An entrance that grows something moves every scene below it, so it has to be over before the place is worked out.
+  if (view.act !== undefined) await finishEntrances(page);
+  const place = (await page.evaluate(async ({ act, progress }: SiteFrameView) => {
     await document.fonts.ready;
     for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
     const el = document.querySelectorAll<HTMLElement>("[data-sc-act]")[act ?? 0], box = el?.getBoundingClientRect(), flow = el?.dataset.scAct === "flow";
@@ -27,6 +33,12 @@ export async function positionSite(page: PageLike, view: SiteFrameView): Promise
       stable = times === previous && clips.every((v) => !v.seeking && (v.readyState >= 2 || v.error)) ? stable + 1 : 0;
       previous = times;
     }
+    return { travel, target };
+  }, view)) as { travel: number | null; target: number } | null;
+  if (!place) throw new ExportLimitError(NO_ACT);
+  await settlePage(page);
+  const facts = (await page.evaluate(({ act, progress, travel, target }: SiteFrameView & { travel: number | null; target: number }) => {
+    const el = document.querySelectorAll<HTMLElement>("[data-sc-act]")[act ?? 0];
     const value = el?.style.getPropertyValue("--sc-p"), measured = value ? Number(value) : null;
     const note = progress !== undefined && measured !== null && Math.abs(measured - progress) > 0.02
       ? travel === 1 ? "This act has no travel. Use a span of 1.5 or more."
@@ -39,7 +51,7 @@ export async function positionSite(page: PageLike, view: SiteFrameView): Promise
       viewport: innerWidth, scrollWidth, ...(scrollWidth > innerWidth ? { overflow: `index overflows ${innerWidth} by ${scrollWidth - innerWidth} px` } : {}),
       progress: measured, travel, ...(note ? { note } : {}), counts: Array.from(el?.querySelectorAll("[data-sc-count]") ?? [], (n) => n.textContent ?? ""),
     };
-  }, view)) as SiteFacts | null;
-  if (!facts || (view.act !== undefined && facts.progress === null)) throw new ExportLimitError("no active scroll act at this index");
+  }, { ...view, ...place })) as SiteFacts;
+  if (view.act !== undefined && facts.progress === null) throw new ExportLimitError(NO_ACT);
   return facts;
 }

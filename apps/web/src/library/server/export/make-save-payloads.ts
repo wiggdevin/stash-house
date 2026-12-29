@@ -4,6 +4,7 @@ import { listMakeVersions, makePath, type Store } from "@stash/data";
 import { brandKitPayload, designMd, tokensCss } from "@stash/maker/brand";
 import { ExportLimitError, renderPage } from "@stash/maker/export";
 import { BrandKitSpecSchema, ClipTimelineSchema, SiteVersionSchema, mediaUrl, type MadeFrom, type Make, type MakeOutput, type SizedMedia, type StashItem, type SwatchNode } from "@stash/schema";
+import { finishEntrances } from "@/maker/site/settle";
 import type { FileJournal } from "./file-journal";
 import type { FrameSnapshot } from "./frame-source";
 
@@ -41,7 +42,7 @@ export async function siteSave(make: Make, origin: string, deps: { render?: type
   for (const [i, page] of row.data.pages.slice(0, SITE_PAGES_MAX).entries()) {
     const file = page.file.replace(/^\/+/, "");
     const url = new URL(`/makes/site/${encodeURIComponent(make.id)}/${make.rev}/${file.split("/").map(encodeURIComponent).join("/")}`, origin).toString();
-    const shot = await (deps.render ?? renderPage)({ url, width: SITE_SHOT.width, height: SITE_SHOT.height, format: "png", scale: 1, javaScript: false });
+    const shot = await (deps.render ?? renderPage)({ url, width: SITE_SHOT.width, height: SITE_SHOT.height, format: "png", scale: 1, javaScript: false, positionSite: finishEntrances });
     if (shot.bytes.byteLength === 0) throw new ExportLimitError("the site screenshot produced no bytes");
     const { abs, mediaPath } = makePath(make.id, `shots/r${make.rev}-${stamp}-${deps.journal.id}-${i}.png`, deps.store.scope);
     mkdirSync(dirname(abs), { recursive: true }); deps.journal.touch(abs); writeFileSync(abs, shot.bytes);

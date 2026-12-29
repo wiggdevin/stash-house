@@ -3,6 +3,7 @@ import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
 import { motionOffProblems } from "./motion-off";
 import type { SiteFacts } from "./position";
+import { finishEntrances, SETTLE_MS, settlePage, SHEET_SETTLE_MS } from "./settle";
 
 /** Longest side of the sheet. An agent judges small type and spacing from it, so it is larger than other views. */
 export const SHEET_SIDE = 1568;
@@ -71,14 +72,15 @@ export async function sheetJpeg(sheet: { data: Buffer; info: { width: number; he
  */
 export async function pageSheet(page: PageLike, view: { width: number; height: number }, close?: readonly number[]): Promise<PageSheet> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");
-  const size = (await page.evaluate(async () => {
-    await document.fonts.ready;
-    return { height: document.documentElement.scrollHeight, viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth };
-  }, undefined)) as { height: number; viewport: number; scrollWidth: number };
+  const measure = async () => (await page.evaluate!(() => ({ height: document.documentElement.scrollHeight, viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth }), undefined)) as { height: number; viewport: number; scrollWidth: number };
+  // An entrance that grows something changes how tall the page is, so it has to be over before the stops are worked out.
+  await finishEntrances(page);
+  const size = await measure();
   const travel = Math.max(0, size.height - view.height), stops = Math.min(SITE_SHEET_STOPS_MAX, Math.ceil(travel / (view.height * STEP)) + 1);
   const wanted = close ? [...new Set(close)].sort((a, b) => a - b) : Array.from({ length: stops }, (_, i) => i + 1);
   if (wanted.at(-1)! > stops) throw new ExportLimitError(`at this width the page has ${stops} stop${stops === 1 ? "" : "s"}`);
   const shots: Buffer[] = [];
+  let wait = SHEET_SETTLE_MS;
   // Every stop on the way is visited, because scrolling is what sets a page off. Nothing below the last one wanted is.
   for (let i = 0; i < wanted.at(-1)!; i++) {
     await page.evaluate(async (top: number) => {
@@ -88,8 +90,12 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
       const until = performance.now() + 900, rest = performance.now() + 350;
       while (performance.now() < rest || (performance.now() < until && clips.some((v) => v.seeking))) await new Promise(requestAnimationFrame);
     }, stops === 1 ? 0 : (travel * i) / (stops - 1));
-    if (wanted.includes(i + 1)) shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
+    if (!wanted.includes(i + 1)) continue;
+    wait -= await settlePage(page, Math.max(0, Math.min(SETTLE_MS, wait)));
+    shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
   }
+  // Something that enters from the side makes the page too wide until it has arrived.
+  const { viewport, scrollWidth } = await measure();
   const grid = sheetGrid(shots.length, view, sheetScale(view.width, close));
   const bytes = await sheetJpeg(await laySheet(await Promise.all(shots.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
   const note = unseen(travel, stops, view.height), motionOff = close ? [] : await motionOffProblems(page);
@@ -97,7 +103,7 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
   return {
     bytes,
     facts: {
-      viewport: size.viewport, scrollWidth: size.scrollWidth, ...(size.scrollWidth > size.viewport ? { overflow: `index overflows ${size.viewport} by ${size.scrollWidth - size.viewport} px` } : {}),
+      viewport, scrollWidth, ...(scrollWidth > viewport ? { overflow: `index overflows ${viewport} by ${scrollWidth - viewport} px` } : {}),
       progress: null, travel, ...(note ? { note } : {}), counts: [], stops, ...(close ? { shownStops: wanted } : {}), screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
       ...(motionOff.length ? { motionOff } : {}),
     },
