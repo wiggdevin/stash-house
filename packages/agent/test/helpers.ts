@@ -117,7 +117,7 @@ export async function withMcpClient<T>(ctx: ToolContext, fn: (client: Client) =>
   try { return await fn(client); } finally { await Promise.all([client.close(), server.close()]); }
 }
 
-/** What the model reads: the runner strips the log's failure marker before the reply leaves the server. */
+/** The failure text without the log's trailing marker line, which only the telemetry assertions care about. */
 export async function callMcpTool(ctx: ToolContext, name: string, args: Record<string, unknown>) {
   const res = await callMcpRaw(ctx, name, args);
   return { ...res, text: stripFailureMarker(res.text) };
