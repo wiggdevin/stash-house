@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   captureNodes, createCanvasDoc, createFrame, addText, groupIsFit, groupNodes, moveBy, nodeEditInverse, nodeEditInverseProblem,
-  ops, revertNodeEdit, setBounds, setLocked, setStyle, setText, mergeRunEdits, SERVER, type NodeEditInverse, type OpOrigin,
+  ops, revertNodeEdit, setBounds, setLocked, setStyle, setText, resizeFrame, mergeRunEdits, SERVER, type NodeEditInverse, type OpOrigin,
 } from "../src/index.ts";
 
 const A: OpOrigin = "agent:sol", U = "local-user" as const;
@@ -189,5 +189,97 @@ describe("undoing a whole run", () => {
     setBounds(t.d, g, { width: 1200 }, U);
     revertRun(t.d, run);
     expect(get(t.d, g)!.width).toBe(1200);
+  });
+
+  describe("a frame the run moved", () => {
+    const left = (d: Y.Doc, id: string) => get(d, id)!.left as number;
+    const write = (d: Y.Doc, frameId: string, text = "Mine", o: OpOrigin = U, at = {}) => addText(d, { frameId, text, x: 10, y: 10, width: 200, height: 40, ...at }, o);
+
+    it("stays, with its layers, once someone has put a layer in it", () => {
+      const t = canvas(), was = left(t.d, t.text);
+      const run = [record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A)), record(t.d, () => setText(t.d, t.text, "After", A))];
+      const mine = write(t.d, t.frame), before = left(t.d, mine), at = left(t.d, t.frame);
+      expect(revertRun(t.d, run)).toEqual([
+        { id: t.frame, keys: ["left"], why: "dependents" },
+        { id: t.text, keys: ["left"], why: "changed" },
+      ]);
+      expect([left(t.d, t.frame), left(t.d, t.text), left(t.d, mine)]).toEqual([at, was + 1000, before]);
+      expect(get(t.d, t.text)!.text).toBe("Before");
+    });
+
+    it("stays when it was empty and someone's layer would end up outside it", () => {
+      const d = createCanvasDoc(), frame = createFrame(d, { makeType: "ad", x: 0, y: 0, width: 800, height: 600 }, U), was = left(d, frame);
+      const run = [record(d, () => moveBy(d, [frame], 1000, 0, A))], mine = write(d, frame);
+      expect(revertRun(d, run)).toEqual([{ id: frame, keys: ["left"], why: "dependents" }]);
+      setText(d, mine, "Still mine", U);
+      moveBy(d, [mine], -1000, 0, U);
+      expect(revertRun(d, run)).toEqual([]); // the layer is where the frame goes back to
+      expect(left(d, frame)).toBe(was);
+    });
+
+    it("stays when someone's layer went in between two of its moves", () => {
+      const t = canvas(), run = [record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A))], mine = write(t.d, t.frame);
+      run.push(record(t.d, () => moveBy(t.d, [t.frame], 500, 0, A)));
+      const at = [t.frame, t.text, mine].map((id) => left(t.d, id));
+      expect(revertRun(t.d, run).map((s) => s.id).sort()).toEqual([t.frame, t.text, mine].sort());
+      expect([t.frame, t.text, mine].map((id) => left(t.d, id))).toEqual(at);
+    });
+
+    it("stays when someone moved one of its layers between two of its moves", () => {
+      const t = canvas(), run = [record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A))];
+      moveBy(t.d, [t.text], 5, 0, U);
+      run.push(record(t.d, () => moveBy(t.d, [t.frame], 500, 0, A)));
+      const at = [t.frame, t.text].map((id) => left(t.d, id));
+      revertRun(t.d, run);
+      expect([t.frame, t.text].map((id) => left(t.d, id))).toEqual(at);
+    });
+
+    it("stays when a layer in it is locked since, after the run moved that layer too", () => {
+      const t = canvas(), run = [record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A)), record(t.d, () => moveBy(t.d, [t.text], 20, 0, A))];
+      setLocked(t.d, [t.text], true, U);
+      const at = [t.frame, t.text].map((id) => left(t.d, id));
+      expect(revertRun(t.d, run)[0]).toMatchObject({ id: t.frame });
+      expect([t.frame, t.text].map((id) => left(t.d, id))).toEqual(at);
+    });
+
+    it("goes back to where someone put it between two of the run's moves, on both axes, and says so", () => {
+      const t = canvas(), run = [record(t.d, () => moveBy(t.d, [t.frame], 1000, 700, A))];
+      moveBy(t.d, [t.frame], 50, 0, U);
+      const put = [t.frame, t.text].map((id) => [get(t.d, id)!.left, get(t.d, id)!.top]);
+      run.push(record(t.d, () => moveBy(t.d, [t.frame], 500, 0, A)));
+      expect(revertRun(t.d, run).map((s) => [s.id, s.why])).toEqual([[t.frame, "changed"], [t.text, "changed"]]);
+      expect([t.frame, t.text].map((id) => [get(t.d, id)!.left, get(t.d, id)!.top])).toEqual(put);
+    });
+
+    it("goes back in full with the run's own layers in it, and with a layer it nudged", () => {
+      const t = canvas(), was = [t.frame, t.text].map((id) => left(t.d, id));
+      let early = "", late = "";
+      const run = [
+        record(t.d, () => { early = write(t.d, t.frame, "Early", A); }),
+        record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A)),
+        record(t.d, () => { late = write(t.d, t.frame, "Late", A); }),
+        record(t.d, () => moveBy(t.d, [t.text], 20, 0, A)),
+      ];
+      expect(revertRun(t.d, run)).toEqual([]);
+      expect([t.frame, t.text].map((id) => left(t.d, id))).toEqual(was);
+      expect([get(t.d, early), get(t.d, late)]).toEqual([undefined, undefined]);
+    });
+
+    it("goes back when the run placed it without its layers", () => {
+      const t = canvas(), was = left(t.d, t.frame);
+      const run = [record(t.d, () => setBounds(t.d, t.frame, { left: was + 300 }, A))];
+      expect(revertRun(t.d, run)).toEqual([]);
+      expect(left(t.d, t.frame)).toBe(was);
+    });
+  });
+
+  it("puts a frame's size back, unless a layer someone put in the new space would be cut off", () => {
+    for (const x of [10, 900]) {
+      const t = canvas(), run = [record(t.d, () => resizeFrame(t.d, t.frame, { width: 1400, height: 600 }, A))];
+      const mine = addText(t.d, { frameId: t.frame, text: "Mine", x, y: 10, width: 200, height: 40 }, U);
+      expect(revertRun(t.d, run).map((s) => [s.id, s.why])).toEqual(x === 10 ? [] : [[t.frame, "dependents"]]);
+      expect(get(t.d, t.frame)!.width).toBe(x === 10 ? 800 : 1400);
+      expect(get(t.d, mine)).toBeDefined();
+    }
   });
 });
