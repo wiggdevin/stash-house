@@ -141,6 +141,7 @@ export function setup() {
                         route: async () => {},
                         goto: page.goto.bind(page),
                         evaluate: page.evaluate.bind(page),
+                        emulateMedia: (opts) => page.emulateMedia(opts),
                         screenshot: page.screenshot.bind(page),
                         pdf: page.pdf.bind(page),
                       } as import("@stash/maker/export").PageLike;

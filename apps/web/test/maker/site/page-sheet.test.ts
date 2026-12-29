@@ -98,3 +98,17 @@ it("takes stops only with the whole page, four at most", () => {
   const ok = (site: object) => AGENT_TOOL_INPUTS.view_frame.safeParse({ frameIds: ["f"], site }).success;
   expect([ok({ whole: true, stops: [1, 12] }), ok({ stops: [1] }), ok({ whole: true, stops: [] }), ok({ whole: true, stops: [1, 2, 3, 4, 5] }), ok({ whole: true, stops: [0] }), ok({ whole: true, stops: [13] })]).toEqual([true, false, false, false, false, false]);
 });
+
+it.skipIf(!resolveChromium())("names words that lie on each other or vanish when motion is off, and says nothing once each has its place", async () => {
+  const f = setup();
+  const stage = (first: string, second: string, stage = "") => `<section data-sc-act="pin" data-sc-span="3"><div data-sc-stage class="sc-stage overflow-hidden ${stage}"><p data-sc-cue="0 0.4" class="${first}">First of two</p><p data-sc-cue="0.6" class="${second}">Second of two</p></div></section>`;
+  const seen = async () => ((await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } }))) as ImageResult & { meta: { shown: { site: { motionOff?: string[] } }[] } }).meta.shown[0]!.site.motionOff;
+  // md:block is written after motion-reduce:hidden in the stylesheet, so without ! the first words stay
+  await f.write(stage("hidden md:block absolute left-10 top-10 text-6xl motion-reduce:hidden", "absolute left-10 top-10 text-6xl"));
+  expect(await seen()).toEqual(['With motion off, "First of two" lies on "Second of two".']);
+  await f.write(stage("hidden md:block absolute left-10 top-10 text-6xl motion-reduce:hidden!", "absolute left-10 top-10 text-6xl"));
+  expect(await seen()).toBeUndefined();
+  // a stage that holds only absolute words closes to nothing when it is told to fit them
+  await f.write(stage("absolute left-10 top-10", "absolute left-10 top-96", "motion-reduce:h-auto!"));
+  expect(await seen()).toEqual(['With motion off, "First of two" is cut away and cannot be seen.', 'With motion off, "Second of two" is cut away and cannot be seen.']);
+}, 60000);
