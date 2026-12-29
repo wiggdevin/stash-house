@@ -18,11 +18,13 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
     if (!MakeIdSchema.safeParse(makeId).success) return notFound("make not found");
     try {
       const response = await handler(req, makeId);
-      if (response.ok && req.method === "POST" && /\/site\/(build|change|section)\/?$/.test(new URL(req.url).pathname)) {
+      const wrote = response.ok && req.method === "POST" ? /\/site\/(build|change|section|duplicate)\/?$/.exec(new URL(req.url).pathname)?.[1] : undefined;
+      if (wrote) {
         const run = liveRun(agentRunOf(req));
         if (run) {
           const { state, unchanged } = await response.clone().json();
-          if (!unchanged && state.makeId === makeId && run.scope === "canvas:" + state.canvasId) siteReviews(run).frames.set(state.frameId, { makeId, rev: state.rev });
+          // A copy answers with its own new make: that is what the run wrote, never the site it copied.
+          if (!unchanged && (state.makeId === makeId) === (wrote !== "duplicate") && run.scope === "canvas:" + state.canvasId) siteReviews(run).frames.set(state.frameId, { makeId: state.makeId, rev: state.rev });
         }
       }
       return response;

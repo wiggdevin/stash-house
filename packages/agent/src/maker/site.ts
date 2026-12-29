@@ -371,7 +371,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     let screens: ShownApp = {}, warnings: string[] = [];
     try { const placed = showApp(ctx, cur, frameId, copyId, false, pagesOf(out.state)); if (placed.screenFrameIds) await ctx.flush?.(cur); screens = placed; }
     catch (e) { warnings = [`the app is copied, but not every screen shows on the canvas (${e instanceof Error ? e.message : String(e)}); tell the user`]; }
-    return untrusted({ ...screens, ...(warnings.length ? { warnings } : {}), frameId, makeId: copyId, sitePageHref: `/makes/site/${copyId}`, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
+    return untrusted({ ...screens, ...(warnings.length ? { warnings } : {}), frameId, makeId: copyId, sitePageHref: `/makes/site/${copyId}`, rev: out.version.rev, ...siteReview(ctx, frameId, copyId), sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
