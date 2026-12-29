@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { captureNodes, nodeEditIds, nodeEditInverse, revertNodeEdit, supersededEdits, type EditSkip, type NodeEditInverse } from "@stash/doc";
+import { captureNodes, nodeEditIds, nodeEditInverse, revertNodeEdit, mergeRunEdits, type EditSkip, type NodeEditInverse } from "@stash/doc";
 import { currentCanvas, flushed, origin } from "./maker/http";
 import { cancelRemoval } from "./removal-budget";
 import { isOutsideAgent } from "./room";
@@ -62,24 +62,17 @@ export async function recordedEdit<T>(ctx: ToolContext, doc: Doc, label: (n: num
 export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: string[]; removed: string[]; skipped: EditSkip[] } | null> {
   // a record still on its way has no id yet, and could not be retired
   await sending.get(ctx.budget);
-  const held = runEdits.get(ctx.budget);
-  if (!held?.length) return null;
-  const doc = await currentCanvas(ctx), reverted = new Set<string>(), removed = new Set<string>(), skipped: EditSkip[] = [];
+  const held = [...(runEdits.get(ctx.budget) ?? [])];
+  if (!held.length) return null;
+  const doc = await currentCanvas(ctx);
   // A write the sync server refused is not on the canvas: whatever matches it there is someone else's.
   const arrived = held.filter((e) => Y.getState(doc.store, Number(e.writer)) >= e.clock);
-  const stale = supersededEdits(doc, arrived.map((e) => e.inverse));
-  skipped.push(...stale.skipped);
-  for (const { inverse } of [...arrived].reverse()) {
-    const out = revertNodeEdit(doc, inverse, origin(ctx), stale.blocked);
-    out.reverted.forEach((id) => reverted.add(id));
-    out.removed.forEach((id) => removed.add(id));
-    skipped.push(...out.skipped);
-  }
-  const result = await flushed(ctx, { reverted: [...reverted], removed: [...removed], skipped: skipped.slice(0, 50) }, doc);
+  const { reverted, removed, skipped } = revertNodeEdit(doc, mergeRunEdits(arrived.map((e) => e.inverse)), origin(ctx));
+  const result = await flushed(ctx, { reverted, removed, skipped: skipped.slice(0, 50) }, doc);
   // Off the receipt once the canvas holds the revert: left on it, undo could later write the old value over someone
   // who has since set the value this run had written.
   // forgotten only once the canvas holds the revert: a refused one can be asked for again
-  runEdits.delete(ctx.budget);
+  runEdits.set(ctx.budget, (runEdits.get(ctx.budget) ?? []).filter((e) => !held.includes(e)));
   for (const { changeId } of held) await cancelRemoval(ctx, changeId);
   return result;
 }

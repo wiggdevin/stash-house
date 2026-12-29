@@ -61,7 +61,7 @@ import { placeInGroups, resolveGroup, type AddSelection, type GroupResult } from
 import { TRAY_DRAG_MAX } from "@/tray/selection";
 import { cn } from "@/lib/cn";
 import { Button, EmptyState, IconButton, Tooltip } from "@/ui";
-import { AGENT_RUN_EVENT, createAgentUndo, undoStep, undoAgentRun, type AgentRunNotice } from "./agent-undo";
+import { AGENT_RUN_EVENT, createAgentUndo, undoAgentRun, type AgentRunNotice } from "./agent-undo";
 import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
@@ -242,23 +242,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const receiptId = dir === "undo" ? agentUndo?.next() : null;
     if (receiptId) {
       undoBusy.current = true; ownerGen.current++;
-      // The server writes the revert over the socket; a press before it lands would be taken against the old values.
-      let landed = () => {};
-      const arrived = new Promise<void>((resolve) => { landed = resolve; });
-      const onUpdate = (_u: Uint8Array, _o: unknown, _d: unknown, tr: { local: boolean }) => { if (!tr.local) landed(); };
-      doc.on("update", onUpdate);
-      void undoAgentRun(receiptId).then(async (out) => {
+      void undoAgentRun(receiptId).then((out) => {
         if (out.state === "undone") {
-          await Promise.race([arrived, new Promise((resolve) => setTimeout(resolve, 1500))]);
           agentUndo!.took(receiptId);
           markReceiptUndone({ type: "canvas", canvasId }, receiptId, out.summary);
           window.dispatchEvent(new CustomEvent("stash:undo-completed", { detail: { receiptId } }));
         } else if (out.state === "refused") agentUndo!.drop(receiptId);
         if (docRef.current === doc) setError(out.notice);
-      }).finally(() => { doc.off("update", onUpdate); undoBusy.current = false; ownerGen.current++; cbRef.current.drainDrops(); });
+      }).finally(() => { undoBusy.current = false; ownerGen.current++; cbRef.current.drainDrops(); });
       return;
     }
-    if (dir === "undo" && agentUndo?.waiting()) return setError("Undo: the agent is still working. Try again when it finishes.");
     if (dir === "redo" && agentUndo?.noRedo()) return setError("Redo: an undone change by the agent cannot be redone. Ask the agent to make it again.");
     const take = (opts: Parameters<typeof membershipUndoProblem>[3]) => {
       if (docRef.current !== doc) return;
@@ -271,7 +264,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         }
         return setError(`${label}: ${problem}`);
       }
-      if (dir === "undo") undoStep(undo, agentUndo?.barrier()); else undo.redo();
+      if (dir === "undo") undo.undo(); else undo.redo();
     };
     const ids = undoStepItemIds(doc, undo, dir);
     if (!ids.length) return take({});

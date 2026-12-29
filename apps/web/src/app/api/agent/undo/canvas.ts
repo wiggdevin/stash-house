@@ -6,7 +6,7 @@
 // canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
 // document receives one update.
 import { getIdentityStore, getStore, hasCanvasDocument, releaseSyncGrant, type ReceiptStore, type Store } from "@stash/data";
-import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, supersededEdits, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
+import { createCanvasDoc, NODE_EDIT_INVERSE_KIND, nodeEditIds, nodeEditInverseProblem, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, revertNodeEdit, mergeRunEdits, SERVER, type EditSkip, type NodeEditInverse, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
@@ -333,27 +333,34 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
     const skipped = new Map<string, EditSkip>();
     let alreadyRestored = 0;
     const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
-    const stale = supersededEdits(doc, applied.flatMap((c) => (c.edit ? [c.edit] : [])));
-    for (const s of stale.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
-    const blocked = new Set(stale.blocked);
+    // The run's edits are undone as the one change they amount to (mergeRunEdits).
+    const run = mergeRunEdits(applied.flatMap((c) => (c.edit ? [c.edit] : [])));
     // A font deleted since cannot be put back, and the sync server would refuse the whole update for it.
-    for (const c of applied) for (const n of c.edit?.edited ?? []) for (const f of n.fields) {
-      if (f.key !== "fontItemId" || typeof f.before !== "string" || !gate.resolveItem || gate.resolveItem(f.before, { binding: "font" })) continue;
-      blocked.add(`${n.map}/${n.id}/${f.key}`);
-      skipped.set(`${n.id} invalid ${f.key}`, { id: n.id, keys: [f.key], why: "invalid" });
+    for (const n of run.edited) {
+      const font = n.fields.find((f) => f.key === "fontItemId");
+      if (!font || typeof font.before !== "string" || !gate.resolveItem || gate.resolveItem(font.before, { binding: "font" })) continue;
+      n.fields = n.fields.filter((f) => f.key !== "fontItemId" && f.key !== "fontFamily");
+      skipped.set(`${n.id} font`, { id: n.id, keys: ["fontItemId", "fontFamily"], why: "invalid" });
     }
+    const touched = new Set<string>();
+    let left: EditSkip[] = [], edited = false;
+    const revertEdits = () => {
+      if (!run.edited.length && !run.added.length) return;
+      const done = revertNodeEdit(scratch, run, SERVER);
+      for (const id of [...done.reverted, ...done.removed]) touched.add(id);
+      left = done.skipped;
+    };
     for (const { inverse, edit } of [...applied].reverse()) {
-      if (edit) {
-        const done = revertNodeEdit(scratch, edit, SERVER, blocked);
-        restored.push(...done.reverted, ...done.removed);
-        for (const s of done.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
-        continue;
-      }
+      if (edit) { if (!edited) revertEdits(); edited = true; continue; }
       const out = restoreRemovedNodes(scratch, inverse, SERVER, { gate });
       if (out.status === "refused") { conflicts.push(...out.conflicts.map((c) => canvasConflict(c.code, c.id, c.detail))); break; }
       if (out.status === "already-restored") alreadyRestored++;
       else { restored.push(...out.restored); reparented.push(...out.reparented); }
     }
+    // once more for what only a restored removal brought back
+    if (edited && !conflicts.length) revertEdits();
+    restored.push(...touched);
+    for (const s of left) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
     const kept = [...skipped.values()].map(keptConflict);
     if (conflicts.length) return { ok: false, conflicts: conflicts.slice(0, 200) };
     if (kept.length && !restored.length && !reparented.length && !alreadyRestored) return { ok: false, conflicts: kept.slice(0, 200) };

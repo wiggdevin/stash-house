@@ -73,4 +73,14 @@ describe("recording agent canvas edits for undo", () => {
     await H.create_frame(ctx, { makeType: "ad" });
     expect(sent.find((c) => c.path === "/agent/undo")!.body.record.inverse.added).toHaveLength(1);
   });
+
+  it("an edit made while the take-back is being confirmed stays on record", async () => {
+    let n = 0, during: (() => Promise<unknown>) | null = null;
+    const { ctx, id, sent } = make(() => jsonRes(200, { ok: true, recorded: true, changeId: ++n }));
+    await H.set_text(ctx, { nodeId: id, text: "One" });
+    (ctx as { flush?: () => Promise<void> }).flush = async () => { const run = during; during = null; await run?.(); };
+    during = () => Promise.resolve(H.set_text(ctx, { nodeId: id, text: "Two" }));
+    await H.undo_run(ctx, {});
+    expect(sent.filter((c) => c.body?.cancel).map((c) => c.body.cancel.changeId)).toEqual([1]);
+  });
 });

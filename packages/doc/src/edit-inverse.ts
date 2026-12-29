@@ -94,79 +94,62 @@ export function nodeEditInverseProblem(value: unknown): string | null {
 }
 
 /**
- * What one run's edits may no longer touch on `doc`: a field whose value is not what the run last left there was
- * written by someone since, even when it equals a value the run held on the way (blue, then green, then red, and a
- * teammate picks green). `inverses` are the run's edits oldest first. A field that already is as it was before the run
- * is blocked without being reported. A node the run added and someone changed since is kept whole.
+ * One run's edits, oldest first, as the single change they amount to, so undo compares the canvas with what the run
+ * last left and nothing it held on the way. A field someone else wrote between two of the run's writes goes back to
+ * their value. A node the run added takes its later writes, unless someone wrote there between: then it no longer
+ * matches and is kept.
  */
-export function supersededEdits(doc: Y.Doc, inverses: readonly NodeEditInverse[]): { blocked: ReadonlySet<string>; skipped: EditSkip[] } {
-  type Chain = { map: MapName; id: string; key: string; first: EditedField; last: EditedField };
-  const chains = new Map<string, Chain>(), added = new Map<string, Json>(), blocked = new Set<string>(), skipped = new Map<string, EditSkip>();
+export function mergeRunEdits(inverses: readonly NodeEditInverse[]): NodeEditInverse {
+  const added = new Map<string, AddedNode>(), edited = new Map<string, { id: string; map: MapName; fields: Map<string, EditedField> }>();
+  const follows = (had: boolean, value: unknown, next: EditedField) => (had ? "before" in next && same(value, next.before) : !("before" in next));
   for (const inverse of inverses) {
-    for (const a of inverse.added) added.set(`${a.map}/${a.id}`, a.after);
-    for (const { id, map, fields } of inverse.edited) for (const f of fields) {
-      const at = `${map}/${id}/${f.key}`, chain = chains.get(at);
-      if (chain) chain.last = f; else chains.set(at, { map, id, key: f.key, first: f, last: f });
+    for (const a of inverse.added) added.set(`${a.map}/${a.id}`, { ...a, after: { ...a.after } });
+    for (const { id, map, fields } of inverse.edited) {
+      const at = `${map}/${id}`, node = added.get(at);
+      if (node) {
+        for (const f of fields) if (follows(Object.hasOwn(node.after, f.key), node.after[f.key], f)) { if ("after" in f) node.after[f.key] = f.after; else delete node.after[f.key]; }
+        continue;
+      }
+      const chains = edited.get(at) ?? { id, map, fields: new Map<string, EditedField>() };
+      edited.set(at, chains);
+      for (const f of fields) {
+        const prior = chains.fields.get(f.key);
+        chains.fields.set(f.key, prior && follows("after" in prior, prior.after, f)
+          ? { key: f.key, ...("before" in prior ? { before: prior.before } : {}), ...("after" in f ? { after: f.after } : {}) } : f);
+      }
     }
   }
-  const now = captureNodes(doc), derived = derivedGroups(doc, inverses);
-  const stale = new Map<string, string[]>(), placement = new Map<string, { off: boolean; kept: string[] }>();
-  for (const [at, { map, id, key, first, last }] of chains) {
-    const json = now.get(`${map}/${id}`)?.json;
-    if (!json || (FIT.has(key) && map === "sections" && derived.has(id))) continue;
-    const holds = (f: EditedField, side: "before" | "after") => (side in f ? Object.hasOwn(json, key) && same(json[key], f[side]) : !Object.hasOwn(json, key));
-    const stands = holds(last, "after");
-    if (PLACEMENT.has(key)) {
-      const p = placement.get(`${map}/${id}`) ?? { off: false, kept: [] };
-      placement.set(`${map}/${id}`, p);
-      if (!stands) p.off = true;
-      if (!holds(first, "before")) p.kept.push(key);
-    }
-    if (stands) continue;
-    blocked.add(at);
-    if (holds(first, "before") && !added.has(`${map}/${id}`)) continue;
-    stale.set(`${map}/${id}`, [...(stale.get(`${map}/${id}`) ?? []), key]);
-  }
-  // placement goes back together or not at all, across the whole run
-  for (const [node, { off, kept }] of placement) {
-    if (!off || !kept.length) continue;
-    for (const [at, { map, id, key }] of chains) if (`${map}/${id}` === node && PLACEMENT.has(key)) blocked.add(at);
-    stale.set(node, [...new Set([...(stale.get(node) ?? []), ...kept])]);
-  }
-  for (const [node, keys] of stale) {
-    const id = node.slice(node.indexOf("/") + 1);
-    if (added.has(node)) blocked.add(node);
-    skipped.set(node, { id, keys, why: "changed" });
-  }
-  return { blocked, skipped: [...skipped.values()] };
+  return { kind: NODE_EDIT_INVERSE_KIND, version: NODE_EDIT_INVERSE_VERSION, added: [...added.values()], edited: [...edited.values()].map((n) => ({ id: n.id, map: n.map, fields: [...n.fields.values()] })) };
 }
 
 /**
  * Puts back what an edit changed, only where the canvas still holds what the edit left: a value someone wrote since
  * stays, and is named in `skipped`. A value that already is what it was before counts as done, so a repeat (or an edit
  * the canvas never received) changes nothing. An added node is removed only while it is as the edit left it and holds
- * nothing but other nodes this revert removes. `blocked` (supersededEdits) is left alone and not reported here.
+ * nothing but other nodes this revert removes.
  */
-export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpOrigin, blocked: ReadonlySet<string> = new Set()): NodeEditRevert {
+export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpOrigin): NodeEditRevert {
   assertOrigin(origin);
   return tx(doc, origin, () => {
     const out: NodeEditRevert = { reverted: [], removed: [], skipped: [] }, groups = new Set<string>();
     const node = (map: MapName, id: string) => { const m = root(doc, map).get(id); return m instanceof Y.Map ? (m as Y.Map<unknown>) : null; };
-    const noteGroup = (map: MapName, id: string) => { const g = map === "sections" ? id : groupAbove(doc, id); if (g) groups.add(g); };
+    // A group someone has sized since the run is theirs: it is neither refitted nor written over.
+    const sized = new Set(inverse.edited.filter((n) => n.map === "sections" && changedSince(doc, n)).map((n) => n.id));
+    const noteGroup = (map: MapName, id: string) => { const g = map === "sections" ? id : groupAbove(doc, id); if (g && !sized.has(g)) groups.add(g); };
     const index = parentIndex(doc);
     // A frame's move takes its locked layers along, so putting the frame back takes them back with it.
-    const carried = carriedChildren(doc, inverse, blocked), derived = derivedGroups(doc, [inverse]);
+    const { carried, stranded } = frameChildrenMoves(doc, inverse), derived = derivedGroups(doc, inverse);
     for (const { id, map, fields } of inverse.edited) {
       const m = node(map, id);
       if (!m) { out.skipped.push({ id, keys: fields.map((f) => f.key), why: "missing" }); continue; }
       const current = m.toJSON() as Json;
       // A box refitted around its members goes back by refitting; one the run sized itself goes back by value.
-      const fitted = map === "sections" && current.autoFitEnabled === true && (index.get(id)?.length ?? 0) > 0 && derived.has(id);
+      const fitted = map === "sections" && current.autoFitEnabled === true && (index.get(id)?.length ?? 0) > 0 && derived.has(id) && !sized.has(id);
       const stands = (f: EditedField, side: "before" | "after") => (side in f ? m.has(f.key) && same(current[f.key], f[side]) : !m.has(f.key));
-      const wanted = fields.filter((f) => !(fitted && FIT.has(f.key)) && !blocked.has(`${map}/${id}/${f.key}`) && !stands(f, "before"));
+      const wanted = fields.filter((f) => !(fitted && FIT.has(f.key)) && !stands(f, "before"));
       const moved = wanted.filter((f) => !stands(f, "after"));
       // One placement value written since holds them all, one that was set back to its earlier value included.
-      const placementHeld = fields.some((f) => PLACEMENT.has(f.key) && !(fitted && FIT.has(f.key)) && !stands(f, "after")) && wanted.some((f) => PLACEMENT.has(f.key));
+      const placementHeld = stranded.has(id) || fields.some((f) => PLACEMENT.has(f.key) && !(fitted && FIT.has(f.key)) && !stands(f, "after")) && wanted.some((f) => PLACEMENT.has(f.key));
       const apply = wanted.filter((f) => !moved.includes(f) && !(placementHeld && PLACEMENT.has(f.key)));
       const held = wanted.filter((f) => !apply.includes(f)).map((f) => f.key);
       if (held.length) out.skipped.push({ id, keys: held, why: "changed" });
@@ -186,7 +169,7 @@ export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpO
       out.reverted.push(id);
     }
     // children before what holds them: a node goes only once nothing is left under it
-    let waiting = inverse.added.filter((a) => node(a.map, a.id) && !blocked.has(`${a.map}/${a.id}`));
+    let waiting = inverse.added.filter((a) => node(a.map, a.id));
     for (let progressed = true; progressed && waiting.length; ) {
       progressed = false;
       const children = parentIndex(doc);
@@ -208,41 +191,49 @@ export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpO
   });
 }
 
-/** Children whose edit is exactly the move their parent's edit made, the parent still where that edit left it. */
-function carriedChildren(doc: Y.Doc, inverse: NodeEditInverse, blocked: ReadonlySet<string>): ReadonlySet<string> {
-  const moves = new Map<string, { dx: number; dy: number }>();
-  for (const { id, map, fields } of inverse.edited) {
-    const m = root(doc, map).get(id);
-    if (!(m instanceof Y.Map)) continue;
-    const by = (key: string): number | null => {
-      const f = fields.find((x) => x.key === key);
-      if (!f) return 0;
-      const held = !blocked.has(`${map}/${id}/${key}`) && same(m.get(key), f.after);
-      return held && typeof f.before === "number" && typeof f.after === "number" ? f.after - f.before : null;
-    };
-    const dx = by("left"), dy = by("top");
-    if (dx !== null && dy !== null && (dx || dy)) moves.set(id, { dx, dy });
-  }
-  const out = new Set<string>();
-  for (const [id, { dx, dy }] of moves) {
-    const parentId: unknown = root(doc, "artboards").get(id) instanceof Y.Map ? (root(doc, "artboards").get(id) as Y.Map<unknown>).get("parentId") : null;
-    const parent = typeof parentId === "string" ? moves.get(parentId) : undefined;
-    const held = typeof parentId === "string" ? root(doc, "artboards").get(parentId) : undefined;
-    if (parent && held instanceof Y.Map && held.get("locked") !== true && Math.abs(parent.dx - dx) < 1e-6 && Math.abs(parent.dy - dy) < 1e-6) out.add(id);
-  }
-  return out;
+/** Someone wrote a place or size since: not what the edit left, and not what was there before either. */
+function changedSince(doc: Y.Doc, { id, map, fields }: EditedNode): boolean {
+  const m = root(doc, map).get(id);
+  if (!(m instanceof Y.Map)) return false;
+  const stands = (f: EditedField, side: "before" | "after") => (side in f ? m.has(f.key) && same(m.get(f.key), f[side]) : !m.has(f.key));
+  const placed = fields.filter((f) => PLACEMENT.has(f.key));
+  return placed.some((f) => !stands(f, "after")) && placed.some((f) => !stands(f, "before"));
 }
 
-/** The groups whose box an edit changed through their members, not directly. */
-function derivedGroups(doc: Y.Doc, inverses: readonly NodeEditInverse[]): ReadonlySet<string> {
-  const out = new Set<string>();
-  for (const inverse of inverses) {
-    for (const { id, fields } of inverse.edited) {
-      const g = groupAbove(doc, id);
-      if (g) out.add(g);
-      for (const f of fields) if (f.key === "parentId") for (const p of [f.before, f.after]) if (typeof p === "string") out.add(p);
-    }
-    for (const { id } of inverse.added) { const g = groupAbove(doc, id); if (g) out.add(g); }
+/**
+ * The layers a frame's move took along (the same edit of left and top). `carried`: the frame goes back, so they do,
+ * locked ones too. `stranded`: the frame stays where someone's later change left it, so they stay with it.
+ */
+function frameChildrenMoves(doc: Y.Doc, inverse: NodeEditInverse): { carried: ReadonlySet<string>; stranded: ReadonlySet<string> } {
+  const moves = new Map<string, { dx: number; dy: number; node: EditedNode }>();
+  for (const node of inverse.edited) {
+    const by = (key: string): number | null => {
+      const f = node.fields.find((x) => x.key === key);
+      return !f ? 0 : typeof f.before === "number" && typeof f.after === "number" ? f.after - f.before : null;
+    };
+    const dx = by("left"), dy = by("top");
+    if (node.map === "artboards" && dx !== null && dy !== null && (dx || dy)) moves.set(node.id, { dx, dy, node });
   }
+  const carried = new Set<string>(), stranded = new Set<string>(), arts = root(doc, "artboards");
+  for (const [id, { dx, dy }] of moves) {
+    const child = arts.get(id), parentId = child instanceof Y.Map ? child.get("parentId") : null;
+    const parent = typeof parentId === "string" ? moves.get(parentId) : undefined;
+    const held = typeof parentId === "string" ? arts.get(parentId) : undefined;
+    if (!parent || !(held instanceof Y.Map) || Math.abs(parent.dx - dx) > 1e-6 || Math.abs(parent.dy - dy) > 1e-6) continue;
+    if (changedSince(doc, parent.node)) stranded.add(id); else if (held.get("locked") !== true) carried.add(id);
+  }
+  return { carried, stranded };
+}
+
+/** The groups whose box an edit changed through their members' place, size or membership. */
+function derivedGroups(doc: Y.Doc, inverse: NodeEditInverse): ReadonlySet<string> {
+  const out = new Set<string>();
+  const note = (id: string) => { const g = groupAbove(doc, id); if (g) out.add(g); };
+  for (const { id, fields } of inverse.edited) {
+    const geometry = fields.filter((f) => PLACEMENT.has(f.key) || f.key === "visible");
+    if (geometry.length) note(id);
+    for (const f of geometry) if (f.key === "parentId") for (const p of [f.before, f.after]) if (typeof p === "string") out.add(p);
+  }
+  for (const { id } of inverse.added) note(id);
   return out;
 }

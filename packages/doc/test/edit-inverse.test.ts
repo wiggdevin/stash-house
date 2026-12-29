@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   captureNodes, createCanvasDoc, createFrame, addText, groupIsFit, groupNodes, moveBy, nodeEditInverse, nodeEditInverseProblem,
-  ops, revertNodeEdit, setBounds, setLocked, setStyle, setText, supersededEdits, SERVER, type NodeEditInverse, type OpOrigin,
+  ops, revertNodeEdit, setBounds, setLocked, setStyle, setText, mergeRunEdits, SERVER, type NodeEditInverse, type OpOrigin,
 } from "../src/index.ts";
 
 const A: OpOrigin = "agent:sol", U = "local-user" as const;
@@ -82,11 +82,7 @@ describe("revertNodeEdit", () => {
 });
 
 describe("undoing a whole run", () => {
-  const revertRun = (d: Y.Doc, run: NodeEditInverse[]) => {
-    const stale = supersededEdits(d, run);
-    const rest = [...run].reverse().flatMap((inverse) => revertNodeEdit(d, inverse, SERVER, stale.blocked).skipped);
-    return [...stale.skipped, ...rest];
-  };
+  const revertRun = (d: Y.Doc, run: NodeEditInverse[]) => revertNodeEdit(d, mergeRunEdits(run), SERVER).skipped;
   const threeColors = () => {
     const t = canvas(), color = () => get(t.d, t.text)!.color as string;
     setStyle(t.d, [t.text], { color: "#0000ff" }, U);
@@ -113,7 +109,7 @@ describe("undoing a whole run", () => {
     const run = [record(t.d, () => { id = addText(t.d, { frameId: t.frame, text: "One", x: 0, y: 0, width: 100, height: 20 }, A); })];
     run.push(record(t.d, () => setText(t.d, id, "Two", A)));
     setText(t.d, id, "One", U);
-    expect(revertRun(t.d, run)).toEqual([{ id, keys: expect.arrayContaining(["text"]), why: "changed" }]);
+    expect(revertRun(t.d, run)).toEqual([{ id, keys: [], why: "changed" }]);
     expect(get(t.d, id)!.text).toBe("One");
   });
 
@@ -148,5 +144,37 @@ describe("undoing a whole run", () => {
     const inverse = record(t.d, () => setBounds(t.d, g, { width: was + 500 }, A));
     expect(revertRun(t.d, [inverse])).toEqual([]);
     expect(get(t.d, g)!.width).toBe(was);
+  });
+
+  it("goes back to what someone wrote between two of its writes, not past it", () => {
+    const t = threeColors();
+    setStyle(t.d, [t.text], { color: "#00ff00" }, U); // the run's first value, chosen again by a person
+    t.run.push(record(t.d, () => setStyle(t.d, [t.text], { color: "#123456" }, A)));
+    expect(revertRun(t.d, t.run)).toEqual([]);
+    expect(t.color()).toBe("#00ff00");
+  });
+
+  it("does not bring back a place the run only passed through", () => {
+    const t = canvas(), was = get(t.d, t.text)!;
+    const run = [record(t.d, () => moveBy(t.d, [t.text], 50, 50, A)), record(t.d, () => moveBy(t.d, [t.text], 0, -50, A))];
+    moveBy(t.d, [t.text], -50, 0, U);
+    revertRun(t.d, run);
+    expect(get(t.d, t.text)).toMatchObject({ left: was.left, top: was.top });
+  });
+
+  it("leaves the layers with a frame someone sized since", () => {
+    const t = canvas(), was = get(t.d, t.text)!;
+    const inverse = record(t.d, () => { moveBy(t.d, [t.frame], 100, 0, A); setBounds(t.d, t.frame, { width: 900 }, A); });
+    setBounds(t.d, t.frame, { width: 1000 }, U);
+    revertRun(t.d, [inverse]);
+    expect(get(t.d, t.text)!.left).toBe(was.left + 100);
+  });
+
+  it("does not write over a group the run sized and someone sized again, when a member's text goes back too", () => {
+    const t = canvas(), g = groupNodes(t.d, [t.frame], "G", U);
+    const run = [record(t.d, () => setBounds(t.d, g, { width: 1600 }, A)), record(t.d, () => setText(t.d, t.text, "After", A))];
+    setBounds(t.d, g, { width: 1200 }, U);
+    revertRun(t.d, run);
+    expect(get(t.d, g)!.width).toBe(1200);
   });
 });
