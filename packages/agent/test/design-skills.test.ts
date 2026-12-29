@@ -355,6 +355,19 @@ describe("skill text", () => {
   it("stays short enough to send with every message", () => {
     for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
   });
+
+  it("teaches scroll and entrance movement, not film making, when motion goes with a website", () => {
+    const page = skillText("motion", null, ["website", "motion"]), film = skillText("motion", null);
+    expect(page).not.toBe(film);
+    expect(page).toContain("Motion for a website or landing page");
+    expect(page).toContain("--sc-p");
+    expect(Buffer.byteLength(page)).toBeLessThan(8_500);
+    expect(page).not.toMatch(/\b(?:tigers?|whales?|envelopes?|wak(?:e|es|ing)|paper-?craft)\b/i);
+    const block = skillBlock(["website", "motion"], new Set<string>(AGENT_TOOL_NAMES));
+    expect(block).toContain("Motion for a website or landing page");
+    expect(block.match(/<design_skill name="motion">/g)).toHaveLength(1);
+    expect(skillBlock(["motion"], new Set<string>(AGENT_TOOL_NAMES))).not.toContain("Motion for a website or landing page");
+  });
 });
 
 describe("get_design_skill", () => {
