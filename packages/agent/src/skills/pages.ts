@@ -17,7 +17,7 @@ Layout
 - One thing is carried from each section to the next: the same picture growing, the ground arriving early, an edge both share. The page is one journey, not a stack.
 - Short steps (one, two, three) sit together in one screen, each with the picture that shows it. Never one line of words per screen.
 - The last section is one screen or less: what is true now, one action that works, the name. Not a link back to the top dressed as an action, and not a giant name in an empty field.
-- Type has range: a display size of 56 to 120px on desktop against 16 to 18px body, tracking-tight on large type, body lines of 45 to 75 characters.
+- Type has range: a display size of 56 to 120px on desktop against 20 to 24px for the line under it and 18 to 20px body (16 to 18 on a phone), tracking-tight on large type, body lines of 45 to 75 characters.
 - Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
 A scroll scene. None or one on a page, and only when what happens between its first and last picture shows something one photo cannot: a thing opening, coming alive, being made, turning round. When a film or a pair of pictures of the subject does that, use it.
