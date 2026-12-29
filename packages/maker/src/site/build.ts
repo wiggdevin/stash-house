@@ -100,7 +100,7 @@ async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMe
 const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
   !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
 
-export const PLAY_FALLBACK_WARNING = "A film could not be converted, so the site uses the original file. Some browsers cannot play it.";
+export const PLAY_FALLBACK_WARNING = "A film could not be checked or converted, so the site uses the original file. Some browsers may not play it.";
 /** Films the visitor plays, in a form every browser can play. A scrubbed film already is. */
 export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
   if (!encodePlay) return resolve;

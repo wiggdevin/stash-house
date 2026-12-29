@@ -58,6 +58,15 @@ describe("targeted style writes", () => {
     expect(await scrub("autoplay loop muted", "")).toEqual(["data-sc-scrub", "muted"]);
     expect(await scrub("data-sc-scrub", null)).toEqual(["controls"]);
   });
+  it("counts a film's size after it is made playable", async () => {
+    await withFixture(`<section><h1>Hi</h1><p>x</p></section>`, async (f) => {
+      const play = join(f.root, "play.mp4"); writeFileSync(play, "small"); writeFileSync(join(f.root, "film.mp4"), "x".repeat(400_000));
+      const ops: SiteWriteOp[] = [{ op: "section", key: "hero", html: `<section><h1>Hi</h1><video controls src="stash:film"></video></section>` }];
+      const at = { ...f.input, ops, maxBytes: 300_000 };
+      await expect(writeSiteChange({ ...at, encodePlay: async () => null })).rejects.toThrow(/byte limit/);
+      expect(await writeSiteChange({ ...at, encodePlay: async () => play })).toMatchObject({ unchanged: false });
+    }, undefined, ["film"], [], { mode: "scroll" });
+  });
   it("replaces decoded classes, refuses ineffective/conflicting/bad/no-op/cap/duplicate ops, allows distinct variants", async () => {
     await withFixture('<section><h1 class="text-5xl &#108;eading-[1.05] url(bad)">Hello</h1><p class="text-5xl">Other</p></section>', async (f) => {
       const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["text-6xl"], remove: ["text-5xl"] }]);

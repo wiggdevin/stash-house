@@ -139,6 +139,8 @@ describe("Move 1: per-run receipt collector & SSE emission", () => {
       ["build_site", { makeId: "m_1", frameId: "f_1" }, true], ["add_card", { nodeId: "n_1" }, true],
       ["set_text", { undoRecorded: false, nodeId: "n_1" }, true], ["set_text", { nodeId: "n_1" }, undefined],
       ["create_component", { artifact: { id: "cmp_1" }, pinned: { nodeId: "n_1" } }, true], ["create_component", { artifact: { id: "cmp_1" } }, undefined],
+      ["place_assets", { canvasId: "c_test", placed: [] }, true], ["place_assets", { canvasId: "c_other", placed: [] }, undefined],
+      ["save_web_asset", { placed: { canvasId: "c_test", nodeId: "n_1" } }, true], ["save_web_asset", { placed: { canvasId: "c_other", nodeId: "n_1" } }, undefined],
       ["read_site", { makeId: "m_1" }, undefined], ["create_board", { id: "b_1" }, undefined],
     ];
     getStore(fixtureScope()).registerCanvas("c_test", "Fixture");

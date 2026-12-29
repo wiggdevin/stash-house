@@ -12,7 +12,6 @@ import {
 } from "@stash/schema";
 import type { AbstractType, Doc } from "yjs";
 import { inCanvasOrder } from "./canvas-order";
-import { revertRunEdits } from "./edit-record";
 import { CanvasWriteRefused, ToolError } from "./errors";
 import { clientAckErrorText, clientAckProblem } from "./client-ack";
 import { cardDrawOf } from "./maker/canvas";
@@ -1354,15 +1353,13 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   // === Undo ===
   async undo_run(ctx, input) {
     if (input.receiptId) return untrusted(await undoReceipt(ctx, input.receiptId));
-    if (!input.runId || input.runId === ctx.config.runId) {
-      const own = await revertRunEdits(ctx);
-      if (own) return untrusted({ undone: own.reverted.length + own.removed.length > 0, runId: ctx.config.runId, ...own });
-    }
     const runId = input.runId;
+    // A reply's receipt is kept when the reply ends, so there is nothing to undo from inside it yet.
+    if (runId && runId === ctx.config.runId) throw new ToolError("undo_run cannot undo this reply while it is still running. Edit the nodes back instead; the person can undo the whole reply from the chat when it ends.");
     if (!runId) {
       const found = await call<{ receipts: Json[] }>(ctx, "/agent/undo?previous=1", { headers: { "x-stash-agent-run": ctx.config.runId } });
       const last = found.receipts[0];
-      if (!last) throw new ToolError("undo_run has nothing to undo: no earlier reply in this chat left an undo receipt, and this reply has made no canvas edit");
+      if (!last) throw new ToolError("undo_run has nothing to undo: no earlier reply in this chat left an undo receipt. This reply's own changes cannot be undone while it is running: edit them back instead");
       if (last.undoneAt) throw new ToolError(`undo_run did nothing: the latest undoable reply in this chat (receipt ${last.id}) is already undone`);
       return untrusted({ ...await undoReceipt(ctx, last.id), receiptId: last.id, runId: last.runId, what: last.summary });
     }
@@ -1421,5 +1418,5 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   create_component: "Create an interactive component/widget artifact (declarative, html or react) and optionally pin it to a canvas.",
   update_component: "Update an existing interactive component/widget artifact's code, CSS, props or interaction model.",
   video_to_component: "Give the link that opens a video item in Motion, the page that rebuilds its motion as an editable component. It makes nothing itself: the person starts the work there.",
-  undo_run: "Undo agent actions. With no arguments: this reply's own canvas edits if it made any, else the latest earlier reply in this chat that left a receipt. A receiptId or runId names one instead. A value someone changed since is kept, and the answer says partial.",
+  undo_run: "Undo agent actions. With no arguments: the latest earlier reply in this chat that left a receipt. A receiptId or runId names one instead. It cannot undo this reply while it is running: edit those nodes back, or the person can undo the reply from the chat. A value someone changed since is kept, and the answer says partial.",
 };

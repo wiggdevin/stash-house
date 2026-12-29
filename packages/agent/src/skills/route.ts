@@ -12,7 +12,8 @@ export interface SkillRequest {
 }
 
 const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5;
-/** What a page does as someone scrolls. Nobody writes this as copy, so it counts in full wherever a message says it. */
+const QUOTED = /"[^"]*"|“[^”]*”/g;
+/** What a page does as someone scrolls. Outside quoted copy it counts in full wherever a message says it. */
 const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
@@ -109,11 +110,12 @@ const BARE_BOTH = (() => {
 function scoreWords(text: string, opening = OPENING): Scores {
   const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), rest = said.slice(opening), out: Scores = {};
   for (const name of DESIGN_SKILL_NAMES) {
-    const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
+    // Copy to put on the page, such as "Scroll down", asks for no movement.
+    const find = (all: string, part = name === "motion" ? all.replace(QUOTED, " ") : all) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
   }
-  if (SCROLLS.test(said)) out.motion = Math.max(out.motion ?? 0, 5);
+  if (SCROLLS.test(said.replace(QUOTED, " "))) out.motion = Math.max(out.motion ?? 0, 5);
   const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said) || BARE_BOTH.test(said);
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;

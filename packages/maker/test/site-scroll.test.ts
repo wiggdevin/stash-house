@@ -224,7 +224,8 @@ describe("scrub encode", () => {
     make("-pix_fmt", "yuv420p10le", "-c:a", "aac", deep); make("-pix_fmt", "yuv420p", "-c:a", "aac", good);
     const film = (await encodePlayVideo(deep, cache))!, streams = execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", film], { encoding: "utf8" });
     expect(streams.trim().split("\n")).toEqual(["h264,yuv420p", "aac"]);
-    expect([await encodePlayVideo(good, cache), await encodePlayVideo(join(root, "none.mp4"), cache)]).toEqual([null, null]);
+    expect(await encodePlayVideo(good, cache)).toBeNull();
+    await expect(encodePlayVideo(join(root, "none.mp4"), cache)).rejects.toThrow(ScrubEncodeError);
   }, 60_000);
 });
 

@@ -46,12 +46,12 @@ export const playEncodeArgs = (input: string, output: string): string[] => [
   "-vf", `scale='trunc(min(${SCRUB_MAX_WIDTH},iw)/2)*2':-2:flags=lanczos,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-profile:v", "high",
   "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-f", "mp4", output,
 ];
-/** A copy of a film every browser can play, or null when the film already is one or cannot be read. */
+/** A copy of a film every browser can play, or null when the film already is one. Throws when that cannot be checked or made. */
 export async function encodePlayVideo(file: string, cacheDir: string, opts: { timeoutMs?: number } = {}): Promise<string | null> {
   const bins = resolveFfmpeg();
-  if (!bins) return null;
+  if (!bins) throw new ScrubEncodeError("ffmpeg is not installed");
   let probe: MediaProbe;
-  try { probe = await probeMedia(bins.ffprobe, file); } catch { return null; }
+  try { probe = await probeMedia(bins.ffprobe, file); } catch { throw new ScrubEncodeError("the film could not be read"); }
   if (!probe.hasVideo || playsEverywhere(probe)) return null;
   const key = `play-${await fileHash(file)}-${PLAY_PRESET}`, video = join(cacheDir, `${key}.mp4`), tmp = join(cacheDir, `.${key}-${process.pid}-${Date.now()}.mp4`);
   if (existsSync(video)) return video;

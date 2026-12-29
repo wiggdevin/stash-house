@@ -136,6 +136,15 @@ describe("undoing a whole run", () => {
     expect(get(t.d, t.text)).toMatchObject({ left: was.left, top: was.top, locked: true });
   });
 
+  it("takes a locked layer back with its frame when the run changed more than its place, and leaves the rest of it", () => {
+    const t = canvas(), was = [t.frame, t.text].map((id) => get(t.d, id)!.left);
+    const run = [record(t.d, () => setText(t.d, t.text, "After", A)), record(t.d, () => moveBy(t.d, [t.frame], 1000, 0, A))];
+    setLocked(t.d, [t.text], true, U);
+    expect(revertRun(t.d, run)).toEqual([{ id: t.text, keys: ["name", "text"], why: "locked" }]);
+    expect([t.frame, t.text].map((id) => get(t.d, id)!.left)).toEqual(was);
+    expect(get(t.d, t.text)).toMatchObject({ text: "After", locked: true });
+  });
+
   it("does not move a node back when someone set one of its two places to the earlier value", () => {
     const t = canvas(), was = get(t.d, t.text)!;
     const inverse = record(t.d, () => moveBy(t.d, [t.text], 30, 40, A));

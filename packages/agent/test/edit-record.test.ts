@@ -1,14 +1,11 @@
-import { addText, createCanvasDoc, createFrame, setText } from "@stash/doc";
+import { addText, createCanvasDoc, createFrame } from "@stash/doc";
 import { describe, expect, it } from "vitest";
-import * as Y from "yjs";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { jsonRes, MAKE_D, makeTestCtx, parseUntrusted, siteMake, siteState, siteVersion } from "./helpers";
+import { jsonRes, MAKE_D, makeTestCtx, siteMake, siteState, siteVersion } from "./helpers";
 
-// An agent's canvas edit goes on its run's receipt, and the run can take it back before that receipt exists.
+// An agent's canvas edit goes on its run's receipt, which the person can undo once the run ends.
 
-const retired = () => jsonRes(200, { ok: true, cancelled: true, durable: true });
-const kept = () => jsonRes(503, { ok: false, cancelled: false, kept: true, durable: true, retryable: true, error: "the change could not be taken back" });
-function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: true, changeId: 1 }), cancel: () => Response = retired) {
+function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: true, changeId: 1 })) {
   const doc = createCanvasDoc(), sent: { path: string; body: any }[] = [];
   const frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, "local-user");
   const id = addText(doc, { frameId: frame, text: "Person wrote this", x: 10, y: 10, width: 400, height: 80 }, "local-user");
@@ -17,7 +14,7 @@ function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: 
     api: async (path, init) => {
       const body = init?.body ? JSON.parse(String(init.body)) : null;
       sent.push({ path, body });
-      return path === "/agent/undo" ? (body?.record ? record() : body?.cancel ? cancel() : jsonRes(200, { ok: true, receipts: [] })) : jsonRes(404, {});
+      return path.split("?")[0] === "/agent/undo" ? (body?.record ? record() : jsonRes(200, { ok: true, receipts: [] })) : jsonRes(404, {});
     },
   });
   const text = () => (doc.getMap("artboards").get(id) as { get(k: string): unknown }).get("text");
@@ -47,60 +44,14 @@ describe("recording agent canvas edits for undo", () => {
     expect(text()).toBe("Agent words");
   });
 
-  it("undo_run with no arguments takes back this reply's edits and retires their records", async () => {
+  it("undo_run leaves this reply's own edits to the person's undo, and says how to change them", async () => {
     const { ctx, id, text, sent } = make();
     await H.set_text(ctx, { nodeId: id, text: "Agent words" });
-    const out = String(await H.undo_run(ctx, {}));
-    expect(out).toContain('"undone":true');
-    expect(text()).toBe("Person wrote this");
-    expect(sent.at(-1)!.body.cancel).toMatchObject({ changeId: 1 });
-  });
-
-  it("undo_run asks again when a record could not be retired at first", async () => {
-    let asked = 0;
-    const { ctx, id, sent } = make(undefined, () => (asked++ ? retired() : kept()));
-    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
-    expect(String(await H.undo_run(ctx, {}))).toContain('"partial":false');
-    expect(sent.filter((c) => c.body?.cancel)).toHaveLength(2);
-  });
-
-  it("undo_run says so while a record it took back is still on the receipt, and only retires it when asked again", async () => {
-    let down = true;
-    const { ctx, doc, id, text, sent } = make(undefined, () => (down ? kept() : retired()));
-    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
-    const first = String(await H.undo_run(ctx, {}));
-    expect(first).toContain('"undone":true');
-    expect(first).toContain('"partial":true');
-    expect(first).toMatch(/could not be cleared/);
-    // the same words, now a person's: asking again retires the record and touches neither them nor an earlier reply
-    setText(doc, id, "Agent words", "local-user");
-    const still = String(await H.undo_run(ctx, {}));
-    expect(still).toContain('"partial":true');
-    down = false;
-    const asked = sent.length, last = String(await H.undo_run(ctx, {}));
-    expect(last).toContain('"partial":false');
+    const asked = sent.length;
+    await expect(H.undo_run(ctx, { runId: ctx.config.runId })).rejects.toThrow(/while it is still running/);
+    await expect(H.undo_run(ctx, {})).rejects.toThrow(/edit them back instead/);
     expect(text()).toBe("Agent words");
-    expect(sent.slice(asked).map((c) => c.body)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 1 } }]);
-  });
-
-  it("undo_run counts a record the run no longer holds as retired", async () => {
-    const { ctx, id } = make(undefined, () => jsonRes(404, { ok: false, cancelled: false, error: "the run holds no such prepared change" }));
-    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
-    expect(String(await H.undo_run(ctx, {}))).toContain('"partial":false');
-  });
-
-  it("undo_run leaves alone what the canvas never received, though someone else holds the same value", async () => {
-    const { ctx, doc, id } = make();
-    const before = Y.encodeStateAsUpdate(doc);
-    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
-    // the sync server refused the write: the reloaded canvas is without it, and a teammate typed the same words
-    const reloaded = createCanvasDoc();
-    Y.applyUpdate(reloaded, before);
-    setText(reloaded, id, "Agent words", "local-user");
-    (ctx as { canvas: Y.Doc }).canvas = reloaded;
-    const out = String(await H.undo_run(ctx, {}));
-    expect(out).toContain('"undone":false');
-    expect((reloaded.getMap("artboards").get(id) as Y.Map<unknown>).get("text")).toBe("Agent words");
+    expect(sent.slice(asked).every((c) => !c.body?.cancel)).toBe(true);
   });
 
   it("a created frame goes on the receipt", async () => {
@@ -109,23 +60,13 @@ describe("recording agent canvas edits for undo", () => {
     expect(sent.find((c) => c.path === "/agent/undo")!.body.record.inverse.added).toHaveLength(1);
   });
 
-  it("an edit made while the take-back is being confirmed stays on record", async () => {
-    let n = 0, during: (() => Promise<unknown>) | null = null;
-    const { ctx, id, sent } = make(() => jsonRes(200, { ok: true, recorded: true, changeId: ++n }));
-    await H.set_text(ctx, { nodeId: id, text: "One" });
-    (ctx as { flush?: () => Promise<void> }).flush = async () => { const run = during; during = null; await run?.(); };
-    during = () => Promise.resolve(H.set_text(ctx, { nodeId: id, text: "Two" }));
-    await H.undo_run(ctx, {});
-    expect(sent.filter((c) => c.body?.cancel).map((c) => c.body.cancel.changeId)).toEqual([1]);
-  });
-
   it("a frame the run made goes off its receipt once a site is built in it", async () => {
     const doc = createCanvasDoc(), sent: any[] = [];
-    let changes = 0, settle = retired;
+    let changes = 0, refuse = 2;
     const { ctx } = makeTestCtx({
       canvas: doc,
       routes: {
-        "POST /agent/undo": (c) => { sent.push(c.body); return c.body.record ? [200, { ok: true, recorded: true, changeId: ++changes }] : [settle().status, {}]; },
+        "POST /agent/undo": (c) => { sent.push(c.body); return c.body.record ? [200, { ok: true, recorded: true, changeId: ++changes }] : [refuse-- > 0 ? 503 : 200, {}]; },
         "POST /makes": (c) => [201, { make: siteMake(c.body.frameId) }],
         [`POST /makes/${MAKE_D}/site/build`]: () => [200, { state: siteState({ rev: 1 }), version: siteVersion(1) }],
       },
@@ -135,10 +76,7 @@ describe("recording agent canvas edits for undo", () => {
     const { frameId } = await H.create_frame(ctx, { makeType: "site", presetId: "site-desktop" } as never) as { frameId: string };
     expect(sent.map((b) => b.record.inverse.added.map((n: { id: string }) => n.id))).toEqual([[other], [frameId]]);
     await H.build_site(ctx, { frameId, title: "Drop", pages } as never);
-    expect(sent.slice(2)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 2 } }]);
-    // this reply can still take back its other frame, and says it kept the site
-    const out = parseUntrusted(await H.undo_run(ctx, {}));
-    expect(out).toMatchObject({ undone: true, partial: true, removed: [other], skipped: [expect.objectContaining({ id: frameId, why: "changed" })] });
-    expect(sent.slice(3)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 1 } }]);
+    // asked again while the server cannot clear it; the other frame's record stays
+    expect(sent.slice(2)).toEqual(Array(3).fill({ cancel: { canvasId: expect.any(String), changeId: 2 } }));
   });
 });

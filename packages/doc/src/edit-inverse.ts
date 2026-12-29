@@ -300,12 +300,14 @@ export function revertNodeEdit(doc: Y.Doc, inverse: RunEdits, origin: OpOrigin):
       const moved = wanted.filter((f) => !stands(f, "after"));
       // One placement value written since holds them all, one that was set back to its earlier value included.
       const placementHeld = stay.has(id) || stranded.has(id) || heldFrames.has(id) || fields.some((f) => PLACEMENT.has(f.key) && !(fitted && FIT.has(f.key)) && !stands(f, "after")) && wanted.some((f) => PLACEMENT.has(f.key));
-      const apply = wanted.filter((f) => !moved.includes(f) && !(placementHeld && PLACEMENT.has(f.key)));
+      let apply = wanted.filter((f) => !moved.includes(f) && !(placementHeld && PLACEMENT.has(f.key)));
       const held = wanted.filter((f) => !apply.includes(f)).map((f) => f.key);
       if (held.length) out.skipped.push({ id, keys: held, why: heldFrames.has(id) ? "dependents" : "changed" });
       if (!apply.length) continue;
       const refuse = (why: EditSkip["why"]) => out.skipped.push({ id, keys: apply.map((f) => f.key), why });
-      const along = carried.has(id) && apply.every((f) => f.key === "left" || f.key === "top");
+      // A locked layer goes back with its frame, but nothing else about it changes.
+      const along = current.locked === true && carried.has(id) && apply.some(isPlace);
+      if (along && !apply.every(isPlace)) { out.skipped.push({ id, keys: apply.filter((f) => !isPlace(f)).map((f) => f.key), why: "locked" }); apply = apply.filter(isPlace); }
       if ((current.locked === true && !along) || containerLockProblem(doc, current.parentId)) { refuse("locked"); continue; }
       const next: Json = { ...current };
       for (const f of apply) { if ("before" in f) next[f.key] = f.before; else delete next[f.key]; }
@@ -341,6 +343,7 @@ export function revertNodeEdit(doc: Y.Doc, inverse: RunEdits, origin: OpOrigin):
   });
 }
 
+const isPlace = (f: EditedField) => f.key === "left" || f.key === "top";
 /** Someone wrote a place or size since: not what the edit left, and not what was there before either. */
 function changedSince(doc: Y.Doc, { id, map, fields }: EditedNode): boolean {
   const m = root(doc, map).get(id);
@@ -380,7 +383,7 @@ function frameChildrenMoves(doc: Y.Doc, inverse: RunEdits, index: ReadonlyMap<st
   const moreToCome = (id: string) => inverse.older?.some((p) => p.added.some((a) => a.id === id) || (!p.stay?.has(id) && p.edited.some((n) => n.id === id && n.fields.some((f) => PLACEMENT.has(f.key)))));
   /** The node's place and size once this revert is done. */
   const next = (id: string): Json => {
-    const now = jsonOf(art(id)!), fields = placed.get(id) ?? [];
+    const now = jsonOf(art(id)!), fields = (placed.get(id) ?? []).filter((f) => now.locked !== true || isPlace(f));
     const goes = !inverse.stay?.has(id) && stands(id, "after") && (now.locked !== true || carried.has(id)) && !fields.some((f) => f.key === "parentId" && typeof f.before === "string" && !art(f.before) && !root(doc, "sections").has(f.before));
     if (goes) for (const f of fields) { if ("before" in f) now[f.key] = f.before; else delete now[f.key]; }
     return now;

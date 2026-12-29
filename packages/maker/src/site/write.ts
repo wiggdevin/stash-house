@@ -716,7 +716,9 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       requireImage(found?.file, key);
       if (swaps.has(key) && (!found || !existsSync(found.file) || !statSync(found.file).isFile())) fail("the requested image file is missing", "bad_value", swaps.get(key)!.index);
       resolved.set(key, found);
-      if (found) { count++; if (!scrubRefs.has(refKey(ref))) bytes += statSync(found.file).size; }
+      // A film may shrink once converted; its size counts after that, below.
+      const converts = found && slot !== "image" && !!input.encodePlay && /\.(mp4|webm|mov|m4v)$/i.test(found.file);
+      if (found) { count++; if (!scrubRefs.has(refKey(ref)) && !converts) bytes += statSync(found.file).size; }
     }
     if (count > SITE_MEDIA_MAX) tooManyMedia();
     if (bytes > max) tooBig();

@@ -159,7 +159,7 @@ describe("what a run may use", () => {
       expect(await point(live, mine, remote("mentioned"))).toBe(200);
     });
 
-    it("nor use it through a new item it makes", async () => {
+    it("nor generate from it through a new item it makes, which is a layer at most", async () => {
       const mine = item(), entries: { itemId: string; createdBy: string | null }[] = [], live = await run(entries, [], []), path = upload(), other = holding(path);
       live.sourceItemIds.add(mine);
       const res = await POST(new Request("http://127.0.0.1:5351/api/items", {
@@ -168,6 +168,9 @@ describe("what a run may use", () => {
       }));
       const made = ((await res.json()) as { item: { id: string } }).item.id;
       for (const id of [other, made]) expect([res.status, await addLayer(live, id), await generate(live, id)]).toEqual([201, 403, false]);
+      // the runner lets the makers draw from what create_item made, on this machine only
+      live.siteSourceItemIds!.add(made);
+      for (const [id, layer] of [[other, 403], [made, 200]] as const) expect([await addLayer(live, id), await generate(live, id)]).toEqual([layer, false]);
       // placed by the run, it is a layer at most, exactly as the item it was copied from would be
       entries.push(...[other, made].map((itemId) => ({ itemId, createdBy: "agent:chat.now" })));
       await live.refreshSources!();

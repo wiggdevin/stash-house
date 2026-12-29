@@ -135,6 +135,10 @@ describe("choosing design skills", () => {
     ["Make a landing page with big blue buttons where the envelope opens as I scroll", ["website", "motion"]],
     [`Make a landing page with big blue buttons. ${"Keep the headline and the pictures as they are. ".repeat(12)} As I scroll, the envelope opens.`, ["website", "motion"]],
     ["Make a landing site for a card company where the whole world comes to life", ["website", "motion"]],
+    // Copy to put on the page asks for no movement, and movement asked for beside it still counts
+    [`Make a landing page with the line "Scroll down" at the top`, ["website"]],
+    ["Make a landing page. The headline is “Watch it come alive as you scroll”", ["website"]],
+    [`Make a landing page that says "Hello" and moves as I scroll`, ["website", "motion"]],
     // Films shown on a page are not a storyboard
     ["Build a landing page with a film in the hero", ["website"]],
     ["Storyboard a film for our landing page", ["website", "storyboard"]],
