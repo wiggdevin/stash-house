@@ -90,7 +90,7 @@ describe("pages with movement that follows the pointer", () => {
   const names = (html: string) => [...html.matchAll(/ (data-sc-(?:tilt|magnet|spotlight)(?:="[^"]*")?)/g)].map((m) => m[1]);
   const ALL = ['data-sc-tilt="8"', 'data-sc-magnet="0.4"', "data-sc-spotlight"];
   const spec = scrollSpec({ pages: [
-    { path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><h2 data-sc-tilt="5">Plain</h2></section>` }] },
+    { path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><h2 data-sc-tilt="5" data-sc-magnet="0.3">Plain</h2></section>` }] },
     { path: "about", title: "About", sections: [{ key: "about", name: "About", html: `<section><h1 data-sc-tilt="6">About</h1></section>` }] },
   ] });
 
@@ -102,12 +102,14 @@ describe("pages with movement that follows the pointer", () => {
     const current = b.current.map((p) => ({ ...p, html: put(p.html) }));
     const id = (page: number, tag: string) => current[page]!.html.match(new RegExp(`<${tag} data-stash-id="([^"]+)"`))![1]!;
     let k = 0;
-    const change = async (ops: Parameters<typeof writeSiteChange>[0]["ops"]) => {
-      const outDir = join(b.root, `next-${k++}`), r = await writeSiteChange({ spec, bindings: b.out.bindings, current, ops, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+    type Base = Pick<Parameters<typeof writeSiteChange>[0], "spec" | "bindings" | "current">;
+    const change = async (ops: Parameters<typeof writeSiteChange>[0]["ops"], base: Base = { spec, bindings: b.out.bindings, current }) => {
+      const outDir = join(b.root, `next-${k++}`), r = await writeSiteChange({ ...base, ops, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
       if (r.unchanged) throw new Error("expected a change");
       const html = ["index", "about"].map((n) => readFileSync(join(outDir, `${n}.html`), "utf8"));
-      verifySiteBase({ spec: r.spec, bindings: r.bindings, current: current.map((p, i) => ({ ...p, html: html[i]! })) });
-      return { warnings: r.warnings, html, kept: html.map(names) };
+      const next: Base = { spec: r.spec, bindings: r.bindings, current: current.map((p, i) => ({ ...p, html: html[i]! })) };
+      verifySiteBase(next);
+      return { warnings: r.warnings, html, kept: html.map(names), next };
     };
     return { ...b, current, id, change, kept: current.map((p) => names(p.html)) };
   }
@@ -140,10 +142,24 @@ describe("pages with movement that follows the pointer", () => {
     const words = await b.change([{ op: "section", key: "words", html: `<section><h2 data-sc-tilt="3">New</h2></section>` }]);
     expect([words.kept, words.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([[ALL, []], true]);
   });
+  it("keep it through one change after another, and when no bindings were stored", async () => {
+    const b = await stored((t) => t !== "Open late"), kept = [['data-sc-tilt="8"', 'data-sc-magnet="0.4"', 'data-sc-tilt="5"'], ['data-sc-tilt="6"']];
+    expect(b.kept).toEqual(kept);
+    const link = await b.change([{ op: "attr", page: "index", stashId: b.id(0, "a"), name: "href", value: "/about" }], { spec, bindings: null, current: b.current });
+    expect([link.html[0]!.includes('href="about.html"'), link.kept]).toEqual([true, kept]);
+    const moved = await b.change([{ op: "move", key: "words", position: { at: "start" } }], link.next);
+    expect(moved.kept).toEqual([[kept[0]![2], kept[0]![0], kept[0]![1]], kept[1]]);
+    const gone = await b.change([{ op: "remove_element", page: "index", stashId: b.id(0, "a") }], moved.next);
+    expect(gone.kept).toEqual([[kept[0]![2], kept[0]![0]], kept[1]]);
+  });
   it("lose it only in a section that is built again", async () => {
     const b = await stored(() => true), outDir = join(b.root, "section");
     const r = await rebuildSiteSection({ spec, key: "words", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
-    expect([names(readFileSync(join(outDir, "index.html"), "utf8")), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([ALL, true]);
+    const html = readFileSync(join(outDir, "index.html"), "utf8");
+    expect([names(html), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([ALL, true]);
+    const next = { spec, bindings: b.out.bindings, current: b.current.map((p, i) => (i ? p : { ...p, html })) };
+    verifySiteBase(next);
+    expect((await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }], next)).kept).toEqual([ALL, ['data-sc-tilt="6"']]);
   });
   it("keep only values the engine can use, and none in a still page", () => {
     const html = `<p data-sc-tilt="90">a</p><p data-sc-tilt="">b</p><p data-sc-magnet="4">c</p><p data-sc-spotlight="x">d</p><p data-sc-tilt="-12">e</p>`;
