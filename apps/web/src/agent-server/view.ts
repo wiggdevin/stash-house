@@ -20,6 +20,7 @@ import { pageSheet, SHEET_SIDE, sheetScale, type PageSheet } from "@/maker/site/
 import { siteReviews } from "@/maker/site/review";
 import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
+import { longPageOf, longPageSheet, type LongPage } from "./long-page";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
 import { resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
@@ -36,7 +37,7 @@ const VIEW_MAX_INPUT_BYTES = 60 * 1024 * 1024, VIEW_FRAME_CALL_MS = 40_000, SIPS
 const NOT_SEEN = "you did not see it", SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
 const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
-interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
+interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
 interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
 interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string }[]; }
@@ -177,9 +178,14 @@ function acceptJpeg(
   return { width: info.width, height: info.height, mimeType: info.mime as "image/jpeg" | "image/png", data: Buffer.from(img).toString("base64"), bytes: bytes + img.byteLength };
 }
 
+/** Room one long page may always use, so a full call skips it to the next call rather than showing it unreadably small. */
+const LONG_PAGE_MIN_BYTES = 180_000;
+const NOT_LONG = "stops works only on a long picture, which this is not. View it in another call without stops";
+
+/** `shrink` is for tests: a caller that brings its own gets exactly that for every still, long pages included. */
 export async function viewItems(
-  storeScope: StoreScope, run: LiveRun, items: readonly { itemId: string; part?: string | null; motion?: MotionWindow }[],
-  shrink: (file: string, signal?: AbortSignal) => Promise<Uint8Array> = downscale, signal?: AbortSignal,
+  storeScope: StoreScope, run: LiveRun, items: readonly { itemId: string; part?: string | null; motion?: MotionWindow; stops?: number[] }[],
+  shrink?: (file: string, signal?: AbortSignal) => Promise<Uint8Array>, signal?: AbortSignal,
 ): Promise<ViewResult> {
   const authority = () => process.env.STASH_AUTH_MODE !== "google" || !!liveAgentRun(getIdentityStore(), run.runId);
   if (!authority()) throw new RequestScopeError(403);
@@ -187,7 +193,7 @@ export async function viewItems(
   countView(run);
   const out: ViewResult = { images: [], skipped: [] }, store = scopedStore(storeScope), deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
   let bytes = 0;
-  for (const it of items.slice(0, VIEW_MAX_ITEMS)) {
+  for (const [n, it] of items.slice(0, VIEW_MAX_ITEMS).entries()) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
     const part = it.part ?? null, skip = (reason: string) => out.skipped.push({ itemId: it.itemId, part, reason });
@@ -197,9 +203,10 @@ export async function viewItems(
     let tempDir: string | null = null;
     try {
       const video = resolveVideoMedia(item, part, store);
+      if (video && it.stops) { skip(NOT_LONG); continue; }
       const sampled = video?.kind === "local" ? await sampleMotion(video.file, it.motion, stop).catch(() => null) : null;
       assertActive(run, stop);
-      let jpeg: Uint8Array, motion: MotionEvidence | undefined;
+      let jpeg: Uint8Array | undefined, motion: MotionEvidence | undefined, longPage: ViewedImage["longPage"];
       if (sampled) ({ jpeg, motion } = sampled);
       else if (it.motion) {
         skip(video?.kind === "local" ? "sampling this window failed or returned no frames. Retry a shorter window inside the clip" : "this window has no accessible local source. Motion was not inspected");
@@ -226,7 +233,24 @@ export async function viewItems(
             tempDir = grabbed.dir; imageFile = grabbed.framePath;
           }
         }
-        jpeg = await shrink(imageFile, stop);
+        const page = shrink || motion ? null : await longPageOf(imageFile, VIEW_MAX_SIDE, VIEW_MAX_INPUT_BYTES);
+        assertActive(run, stop);
+        if (it.stops && !page) { skip(NOT_LONG); continue; }
+        if (page) {
+          const shownStops = it.stops && [...new Set(it.stops)].sort((a, b) => a - b);
+          if (shownStops && shownStops.at(-1)! > page.stops) { skip(`this page has ${page.stops} stops. Ask for 1 to ${page.stops} in another call`); continue; }
+          // An even share of what is left, so one page never takes the room of the others in the call.
+          const share = Math.floor((VIEW_MAX_BYTES - bytes) / (Math.min(items.length, VIEW_MAX_ITEMS) - n));
+          try {
+            jpeg = await longPageSheet(imageFile, page, { side: VIEW_MAX_SIDE, maxBytes: Math.max(LONG_PAGE_MIN_BYTES, share) }, shownStops, stop);
+            longPage = { ...page, ...(shownStops ? { shownStops } : {}) };
+          } catch (e) {
+            if (stop.aborted) throw e;
+            if (shownStops) { skip("this part of the page could not be read"); continue; }
+            console.warn("[agent] a long page could not be put on a sheet; showing it whole and small");
+          }
+        }
+        jpeg ??= await (shrink ?? downscale)(imageFile, stop);
       }
       assertActive(run, stop);
       if (!authority()) throw new RequestScopeError(403);
@@ -234,7 +258,7 @@ export async function viewItems(
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
       if (accepted === "cap") { skip("the byte cap for one call is reached; view it in another call"); continue; }
       bytes = accepted.bytes;
-      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
+      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), ...(longPage ? { longPage } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e) || (e instanceof AgentHttpError && e.status === 501)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");

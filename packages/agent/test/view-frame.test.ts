@@ -145,6 +145,21 @@ describe("view_items & get_board", () => {
     expect(read.partialMotion).toMatchObject([{ coverage: "still" }, { coverage: "window" }, { itemId: "tail", coverage: "partial", resumeAtMs: 12 }]);
     expect(read.note).toContain("incomplete motion");
 
+    // A long page: the agent hears that it is one, how many stops it has and how to ask for one.
+    const page = { width: 1366, height: 13623, stops: 12, columns: 3 };
+    const cPage = viewCtx(null, [], { "POST /agent/view": ({ body }) => [200, {
+      images: body.items.flatMap(({ itemId, stops }: { itemId: string; stops?: number[] }) => (stops?.[0] === 99 ? [] : [{ itemId, part: null, title: "Page", width: 999, height: 1024, mimeType: "image/jpeg", data: JPEG, longPage: { ...page, ...(stops ? { shownStops: stops } : {}) } }])),
+      skipped: body.items.filter((i: { stops?: number[] }) => i.stops?.[0] === 99).map(({ itemId }: { itemId: string }) => ({ itemId, part: null, reason: "this page has 12 stops. Ask for 1 to 12 in another call" })),
+    }] });
+    const whole = (await H.view_items(cPage.ctx, { items: [{ itemId: "a" }] })) as ImageResult, close = (await H.view_items(cPage.ctx, { items: [{ itemId: "a", stops: [2] }] })) as ImageResult;
+    expect(whole.meta).toMatchObject({ shown: [{ itemId: "a", longPage: page }], note: expect.stringMatching(/longPage is a very tall picture.*call view_items again with stops/) });
+    expect(cPage.calls[1]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [2] }] });
+    expect(close.meta).toMatchObject({ shown: [{ itemId: "a", longPage: { ...page, shownStops: [2] } }], note: expect.not.stringContaining("longPage") });
+    expect(out.meta).toMatchObject({ note: expect.not.stringContaining("longPage") });
+    // Asking for a stop the page does not have is not a failed item: it can still be viewed.
+    await H.view_items(cPage.ctx, { items: [{ itemId: "b", stops: [99] }] });
+    expect(cPage.ctx.budget.tried?.has("b")).toBe(false);
+
     c1.ctx.budget.views = MAX_VIEW_CALLS;
     await expect(H.view_items(c1.ctx, { items: [{ itemId: "a" }] })).rejects.toThrow(/at most/);
 

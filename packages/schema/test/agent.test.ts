@@ -103,6 +103,9 @@ describe("tools, events, stored events and frame scope", () => {
     bad(AGENT_TOOL_INPUTS.view_items, { items: [] });
     ok(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", part: "assets[1]" }] });
     bad(AGENT_TOOL_INPUTS.view_items, { items: Array.from({ length: 7 }, () => ({ itemId: "a" })) });
+    ok(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops: [3] }, { itemId: "a", part: "assets[1]", stops: [4, 1, 2, 3] }] });
+    for (const stops of [[], [0], [-1], [1.5], [201], ["1"], [1, 2, 3, 4, 5], 3]) bad(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops }] });
+    bad(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops: [1], motion: { startMs: 0, endMs: 100 } }] });
     bad(AGENT_TOOL_INPUTS.get_board, { boardId: "b1", limit: 51 });
   });
 

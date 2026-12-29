@@ -1,0 +1,58 @@
+import { stat } from "node:fs/promises";
+import sharp from "sharp";
+import { PICTURE_STOPS_MAX } from "@stash/schema";
+import { laySheet, sheetGrid, sheetJpeg } from "@/maker/site/page-sheet";
+
+/** Taller than this for its width is a page, not a screen: the tallest common phone screenshots are 20:9 (2.22). */
+const LONG_RATIO = 2.25;
+/** Up to this much taller than a view, the ordinary view still keeps two thirds of full size, and its text stays readable. */
+const LONG_HEIGHT = 1.5;
+const MAX_PIXELS = 100_000_000, SECONDS = 15;
+
+/** A page cut into `stops` equal screens, top to bottom. `columns` is how many go side by side on the sheet of all of them. */
+export interface LongPage { width: number; height: number; stops: number; columns: number }
+
+/** The cut that makes the pictures on the whole sheet widest. No screen is taller than a closer look can show near full size. */
+export function cutPage(width: number, height: number, side: number): LongPage | null {
+  if (height <= width * LONG_RATIO || height <= side * LONG_HEIGHT) return null;
+  const least = Math.ceil(height / Math.max(width, side));
+  if (least * 2 > PICTURE_STOPS_MAX) return null;
+  let best = { stops: 0, columns: 0, width: 0 };
+  for (let stops = least; stops <= least * 2; stops++) {
+    const grid = sheetGrid(stops, { width, height: height / stops }, 1, side);
+    if (grid.width > best.width) best = { stops, columns: grid.columns, width: grid.width };
+  }
+  return best.width ? { width, height, stops: best.stops, columns: best.columns } : null;
+}
+
+const open = (file: string) => sharp(file, { limitInputPixels: MAX_PIXELS }).timeout({ seconds: SECONDS }).autoOrient();
+/** sharp cannot be stopped part way, so an ended run stops waiting for it; its own time limit ends the work. */
+const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T> => (!signal ? work
+  : Promise.race([work, new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener("abort", () => reject(signal.reason), { once: true }); })]));
+
+/** How a stored picture is cut when it is a long page, or null for any other picture or one this cannot read. */
+export async function longPageOf(file: string, side: number, maxInputBytes: number): Promise<LongPage | null> {
+  try {
+    if ((await stat(file)).size > maxInputBytes) return null;
+    const { width, height } = (await sharp(file, { limitInputPixels: MAX_PIXELS }).metadata()).autoOrient;
+    return width * height <= MAX_PIXELS ? cutPage(width, height, side) : null;
+  } catch { return null; }
+}
+
+/** The whole page on one sheet, or with `wanted` only those stops, in page order and much larger. Always a new JPEG. */
+export async function longPageSheet(file: string, page: LongPage, size: { side: number; maxBytes: number }, wanted?: readonly number[], signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  const shown = wanted ?? Array.from({ length: page.stops }, (_, i) => i + 1), first = shown[0]! - 1, last = shown.at(-1)!;
+  const edge = (stop: number) => Math.round((stop * page.height) / page.stops);
+  const { columns, width } = sheetGrid(shown.length, { width: page.width, height: page.height / page.stops }, 1, size.side);
+  const height = Math.max(1, Math.floor((width * page.height) / page.stops / page.width));
+  const work = async () => {
+    // One pass over the page however many stops there are; each is then a run of whole rows.
+    const strip = await open(file).extract({ left: 0, top: edge(first), width: page.width, height: edge(last) - edge(first) })
+      .resize(width, height * (last - first), { fit: "fill" }).flatten({ background: "#ffffff" }).toColourspace("srgb").raw().toBuffer();
+    const bytes = width * height * 3;
+    const pictures = shown.map((stop) => ({ input: strip.subarray((stop - 1 - first) * bytes, (stop - first) * bytes), raw: { width, height, channels: 3 as const } }));
+    return sheetJpeg(await laySheet(pictures, { columns, width, height }), size.maxBytes);
+  };
+  return new Uint8Array(await unlessStopped(work(), signal));
+}
