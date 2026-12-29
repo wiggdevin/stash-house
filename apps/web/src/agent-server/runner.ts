@@ -28,7 +28,8 @@ import { killGroup, type Driver, type DriverInput, type DriverRun, type Sink } f
 import { admissionRefusal, fencedTools, FRAME_SETTLING_MESSAGE, holdFrameUntilGroupGone, resumeRefusal } from "./fence";
 import { panelKind, panelRules, PanelStream, panelSummary, panelTools } from "./genui";
 import { buildInspiration, readCanvasEntries, type Inspiration } from "./inspiration";
-import { makeMark, readLastBuilt, SITE_MAKE_TOOLS, type LastBuilt } from "./last-built";
+import { makeMark, SITE_MAKE_TOOLS } from "@/lib/make-mark";
+import { readLastBuilt, type LastBuilt } from "./last-built";
 import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
 import { RECENT_LOOKS_RULE, recentLooks, type RecentLooks } from "./recent-looks";

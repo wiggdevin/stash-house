@@ -24,6 +24,8 @@ import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
+import { pageOffer } from "./page-pictures";
+import { PutInPage } from "./PutInPage";
 import { ResearchResults } from "./ResearchResults";
 import { researchOf } from "./research-results";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
@@ -249,7 +251,7 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const [results, setResults] = useState(() => new Map<GenEstimate, GenerationResults>()), settled = useCallback((estimate: GenEstimate, result: GenerationResults) => setResults((prev) => new Map(prev).set(estimate, result)), []);
   const cards = turn.parts.flatMap((p) => (p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : [])), jobs = cards.flatMap((e) => results.get(e) ?? []);
   const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration), skills = skillsText(turn.skills);
-  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
+  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : [])), offer = pageOffer(turn);
   const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
   return (
     <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
@@ -264,7 +266,8 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
           <div className="grid gap-stack">{group.map((step) => <Part key={step.callId} part={step} live={false} hideCards />)}</div>
         </details>
       ) : p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />)}
-      {frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
+      {frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : offer && offer.keys.length >= 2 ? <RunAllRow page keys={offer.keys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
+      {offer && <PutInPage offer={offer} results={results} className={cn(CARD_BOX, "flex items-center justify-end gap-2")} />}
       {turn.status !== "running" && turn.receipt && <ReceiptBar receipt={turn.receipt} canvasId={canvasId} onUndone={onUndoReceipt} />}
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" && <span className="sr-only">Thinking…</span>}
       {turn.error && <p data-testid="agent-turn-error" role={turn.status === "error" ? "alert" : undefined} className={cn("text-xs", turn.status === "error" ? "text-destructive" : "text-muted-foreground")}>{turn.error}</p>}
@@ -335,7 +338,7 @@ function ReceiptBar({ receipt, canvasId, onUndone }: { receipt: TurnReceipt; can
   );
 }
 
-function RunAllRow({ keys, completed, summary, children }: { keys: string[]; completed: GenerationResults[] | null; summary: ReactNode; children: ReactNode }) {
+function RunAllRow({ keys, page = false, completed, summary, children }: { keys: string[]; page?: boolean; completed: GenerationResults[] | null; summary: ReactNode; children: ReactNode }) {
   const id = `run:${keys[0]}`, { cards, state } = useRunAll(id, keys), running = state.phase === "running", offer = !running && cards.length >= 2;
   if ((!offer && state.phase === "idle") || (!offer && !running && completed?.some((r) => r.fixes.length || r.retries.length))) return summary;
   const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
@@ -344,7 +347,7 @@ function RunAllRow({ keys, completed, summary, children }: { keys: string[]; com
       {state.phase === "running" ? <div className="flex items-center gap-2"><Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /><p role="status" className="min-w-0 flex-1 truncate text-gray-200">{state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}</p>{!state.stopping && state.waiting > 0 && <Button size="sm" type="button" data-testid="agent-run-all-stop" onClick={() => stopRunAll(id)} variant="secondary">Stop</Button>}</div>
         : state.phase === "refused" ? <p role="status" data-testid="agent-run-all-refused" className="text-destructive">{state.message}</p>
         : state.phase === "done" ? <p role="status" data-testid="agent-run-all-summary" className="text-gray-200">{state.summary}</p> : null}
-      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards)} variant="primary">Run all · {plural(credits, "credit")}</Button></div>}
+      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}{page && " for the page"}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards, { page })} variant="primary">Run all · {page && "about "}{plural(credits, "credit")}</Button></div>}
       {children}
     </div>
   );
@@ -401,10 +404,10 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
   useEffect(() => {
     const original = jobs.get(estimate);
     if (!original || !onSettled) return;
-    const result: GenerationResults = { original, fixes: [], retries: [] };
+    const result: GenerationResults = { original, fixes: [], retries: [], good: history.good };
     for (const c of history.cards) { const j = jobs.get(c.estimate); if (j?.status === "success") (c.action === "fix" ? result.fixes : result.retries).push(j); }
     onSettled(estimate, result);
-  }, [estimate, jobs, history.cards, onSettled]);
+  }, [estimate, jobs, history, onSettled]);
   if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.</div>;
   const controls = { settle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
   return (
@@ -436,7 +439,7 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
     void startKey({ key: runEst.approvalKey, req: runReq, estimate: runEst }).then((s) => { if (s.state === "unused" && s.changed) void gen.reprice(runReq, cardKey); });
   };
   const offers = idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
-  const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas?.frameId && !!key;
+  const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas && !!key;
   useEffect(() => { if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null); }, [cardKey, canRun, runReq, shown, key]);
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
   const finished = job && (job.status === "success" || job.status === "failure") && job.outcome !== "unknown" && rec?.state !== "unconfirmed" ? job : null;

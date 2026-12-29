@@ -1,12 +1,10 @@
 import { getStore, MakeStore } from "@stash/data";
 import { getFrame, listFrames } from "@stash/doc";
 import type { ChatMessage, StoreScope } from "@stash/schema";
+import { MAKE_MARK, SITE_MAKE_TOOLS } from "@/lib/make-mark";
 import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
 
 export interface LastBuilt { frameId: string; makeId: string; makeType: string; rev: number; title: string; }
-export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section", "change_site", "duplicate_site"]);
-export const MAKE_MARK = /, make ([A-Za-z0-9_-]{1,100})$/;
-export const makeMark = (makeId: unknown): string => (typeof makeId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(makeId) ? `, make ${makeId}` : "");
 
 export function lastMakeIdOf(messages: readonly ChatMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
