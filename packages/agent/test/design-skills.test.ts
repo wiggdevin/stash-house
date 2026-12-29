@@ -24,6 +24,8 @@ const CASES: Case[] = [
   ["build an app landing page", "website"],
   ["build a mobile app landing page", "website"],
   ["build an iPhone app landing page", "website"],
+  ["Build a mobile app landing-page", "website"],
+  ["a homepage for our mobile app", "website"],
   ["design our mobile app's website", "website"],
   ["design a mobile app with a landing screen", "app"],
   ["one-pager for a jazz festival", "website"],

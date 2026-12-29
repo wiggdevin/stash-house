@@ -19,7 +19,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [5, /\bapps?\b/],
   ],
   website: [
-    [6, /\b(?:web ?sites?|web ?pages?|web design|landing ?pages?|home ?pages?|micro ?sites?|one[- ]pagers?|portfolio (?:site|page)|(?:mobile?|phone) (?:web ?)?sites?)\b/],
+    [6, /\b(?:web ?sites?|web[ -]?pages?|web design|landing[ -]?pages?|home[ -]?pages?|micro ?sites?|one[- ]pagers?|portfolio (?:site|page)|(?:mobile?|phone) (?:web ?)?sites?)\b/],
     [5, /\b(?:sites?|portfolio)\b/], [3, /\b(?:hero|nav ?bar|navigation|header|footer|headline|cta|call to action|sections?|pages?)\b/],
   ],
   brand: [
@@ -92,7 +92,7 @@ function scoreWords(text: string): Scores {
     if (n > 0) out[name] = n;
   }
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
-  if (out.website === 6 && (out.app === 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:page|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  if (out.website === 6 && (out.app === 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   return out;
 }
 

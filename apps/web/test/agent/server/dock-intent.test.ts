@@ -8,7 +8,7 @@ import { FAKE, ndjson, parseBlock, post, readRuns, startSyncHttp, systemArg, tem
 
 const dir = tempStore("dock-intent");
 fixtureScope("intent-empty", "intent-rules", "longerr");
-const { createFrame, listFrames, placeItem, remove } = await import("@stash/doc");
+const { createFrame, listFrames, placeItem, remove, resizeFrame, showSitePages } = await import("@stash/doc");
 const { getStore, MakeStore } = await import("@stash/data");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
@@ -163,6 +163,13 @@ describe("lastBuilt follow-ups & recent search_library site sources", () => {
     await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [other] })).rest();
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
     await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [built!.id] })).rest();
+    expect(parseBlock(runs().at(-1)!.stdin).lastBuilt).toMatchObject({ frameId: built!.id });
+    // A page view of a website is another selection; a screen of a phone app is the app.
+    const about = await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => showSitePages(doc, built!.id, [{ path: "about", title: "About" }], "local-user")[0]!);
+    await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [about] })).rest();
+    expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
+    await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => resizeFrame(doc, built!.id, { presetId: "site-iphone" }, "local-user"));
+    await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [about] })).rest();
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt).toMatchObject({ frameId: built!.id });
     await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => remove(doc, [built!.id], "local-user"));
     await ndjson(await send("ok", CANVAS, { conversationId })).rest();

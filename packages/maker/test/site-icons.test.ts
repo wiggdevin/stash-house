@@ -24,6 +24,7 @@ describe("iPhone icons in site builds", () => {
     expect(icon.css).toContain(`url("media/${IOS_ICON_MEDIA}")`); expect(icon.css).toMatch(/\.ios-icon \{/); expect(icon.css).toContain("MIT License, Copyright (c) 2016 Vladimir Kharlampidi");
     expect(existsSync(join(icon.mediaDir, IOS_ICON_MEDIA))).toBe(true);
     expect(icon.html).toMatch(/<i [^>]*class="ios-icon text-\[22px\]"[^>]*aria-hidden="true">house_fill<\/i>/);
+    expect((await build("box", `<section><div class="[&>i]:ios-icon"><p>Home</p></div></section>`)).html).not.toMatch(/<div[^>]*aria-hidden/);
     expect(newPlaceholderHits(icon.html, null).count).toBe(0);
   });
 
