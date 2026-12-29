@@ -26,6 +26,7 @@ const unknownRoutes: string[] = [];
 const make = (tail: string) => new RegExp(`^/api/makes/([^/]+)${tail}$`);
 const route = apiRouter([
   idRoute(/^\/api\/items\/([^/]+)$/, await import("@/app/api/items/[id]/route")),
+  plainRoute(/^\/api\/agent\/undo$/, await import("@/app/api/agent/undo/route")),
   plainRoute(/^\/api\/makes$/, await import("@/app/api/makes/route")),
   paramRoute(make("/brand-kit"), "makeId", await import("@/app/api/makes/[makeId]/brand-kit/route")),
   paramRoute(make("/clip"), "makeId", await import("@/app/api/makes/[makeId]/clip/route")),

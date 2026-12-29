@@ -158,7 +158,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, parts: replay ? [...closeText(parts), panel] : upsertPart(parts, (p) => p.kind === "panel", panel) };
     }
     case "client_command": return turn;
-    case "receipt": return { ...turn, receipt: { receiptId: e.receiptId, summary: e.summary, undoable: e.undoable, changeCount: e.changeCount } };
+    case "receipt": return { ...turn, receipt: { receiptId: e.receiptId, summary: e.summary, undoable: e.undoable, changeCount: e.changeCount, ...(e.undone ? { undone: true } : {}) } };
     case "done": {
       const closed = closeText(parts), withAnswer = closed.some((p) => p.kind === "text" && p.text.trim()) || !e.answer.trim() ? closed : [...closed, { kind: "text" as const, text: e.answer, open: false }];
       return { ...turn, status: "done", parts: settleTools(withAnswer, "ok") };

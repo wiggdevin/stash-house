@@ -383,7 +383,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
     return `placed ${placed} on ${cid}${alreadyPlaced > 0 ? `, ${alreadyPlaced} already there` : ""}${failed > 0 ? ` (${failed} failed)` : ""}`;
   },
   manage_chrome: "toolbar chrome updated",
-  undo_run: (d) => (d.undone ? "undone" : "nothing undone"),
+  undo_run: (d) => (d.undone ? (d.partial ? "partly undone" : "undone") : "nothing undone"),
   manage_picks: (d) => `${arrLen(d.picks)} picks`,
   create_board: "board created",
   update_board: "board updated",
@@ -707,7 +707,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       });
       if (!receipt) return true;
       live.journal?.receipt(receipt.id, receipt.changes.length);
-      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
+      // Named when every change is to one canvas: that canvas's own Undo may then take the run.
+      const canvases = new Set(receipt.changes.map((c) => ("kind" in c && c.kind === "canvas" && "canvasId" in c ? String(c.canvasId) : null))), [canvas] = canvases;
+      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length, ...(canvases.size === 1 && canvas ? { canvas } : {}) });
       return true;
     } catch {
       log("receipt recording failed");
