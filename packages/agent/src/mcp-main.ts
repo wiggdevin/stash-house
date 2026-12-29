@@ -25,7 +25,7 @@ export function registeredTools(config: ToolContext["config"]): AgentToolName[] 
     && (config.mode === "google" ? !!run?.has(n) && googleToolAllowed(n) : !run || run.has(n)),
   );
 }
-const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
+const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS * 3;
 export function explainErrors(transport: Transport, names: string[], canvas: boolean, access?: ConnectionAccess, unrun?: (name: string, message: string) => void) {
   const send = transport.send.bind(transport);
   transport.send = (message, options) => {

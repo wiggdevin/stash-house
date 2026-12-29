@@ -1,5 +1,5 @@
 import {
-  AGENT_MODEL_REGISTRY, AGENT_PROVIDER_LABELS, PAID_RUN_OFF_MESSAGE,
+  AGENT_MODEL_REGISTRY, AGENT_PROVIDER_LABELS, DESIGN_SKILLS, PAID_RUN_OFF_MESSAGE, type DesignSkill,
   type AgentContext, type AgentFocusScope, type AgentInspiration, type AgentProvider, type AgentToolName,
   type ChatEvent, type ChatMessage, type GenErrorCode, type GenEstimate, type GenEstimateRequest, type GenJob,
   type MotionRenderRef, type ResearchResultItem, type ToolResultItem, sanitizeResearchPayload,
@@ -15,7 +15,7 @@ export type TurnPart =
 export interface ResearchPart { results: ResearchResultItem[]; warnings: string[] }
 export interface TurnReceipt { receiptId: string; summary: string; undoable: boolean; changeCount: number; undone?: boolean; undoSummary?: string; }
 export interface UserTurn { files?: File[]; id: string; role: "user"; text: string; context: AgentContext | null; }
-export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; error: string | null; cutOff?: boolean; interruptedFrameId?: string; receipt?: TurnReceipt; }
+export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; skills?: string[]; error: string | null; cutOff?: boolean; interruptedFrameId?: string; receipt?: TurnReceipt; }
 export type Turn = UserTurn | AssistantTurn;
 
 const OTHER_TOOL = "(other tool)";
@@ -26,7 +26,7 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
   list_boards: "List boards", get_canvas: "Read canvas", get_selection: "Read selection", get_card: "Read card",
   place_item: "Place item", move_nodes: "Move layers", resize_node: "Resize node", explode_node: "Explode node",
   create_section: "Create section", update_section: "Update group", get_reference: "Read note",
-  get_canvas_history: "Read chat history", get_app_guide: "Read app guide", set_reference: "Pin note",
+  get_canvas_history: "Read chat history", get_app_guide: "Read app guide", get_design_skill: "Read design skill", set_reference: "Pin note",
   remove_nodes: "Remove layers", estimate_generation: "Estimate generation", generate_image: "Generate image",
   remix_image: "Remix image", get_generation: "Check generation", view_items: "View items", view_frame: "Look at frames",
   get_board: "Read board", create_frame: "Create frame", add_text: "Add text", add_layer: "Add layer",
@@ -108,6 +108,10 @@ export function inspirationText(i: AgentInspiration | null | undefined): string 
   if (i.source === "canvas") return `Using ${i.total} ${i.total === 1 ? "item" : "items"} on this canvas`;
   return i.source === "board" ? `Using board ${i.boardTitle || "this board"} (${i.total})` : `Using ${i.total} selected`;
 }
+export function skillsText(skills: readonly string[] | undefined): string | null {
+  const names = (skills ?? []).flatMap((s) => (Object.hasOwn(DESIGN_SKILLS, s) ? [DESIGN_SKILLS[s as DesignSkill]] : []));
+  return names.length ? `${names.length === 1 ? "Skill" : "Skills"}: ${names.join(", ")}` : null;
+}
 export function modelLabel(turn: Pick<AssistantTurn, "model" | "provider"> & { parts?: readonly TurnPart[] }): string | null {
   if (!turn.model || turn.parts?.some((p) => p.kind === "panel" && p.libraryId === trayLibraryId)) return null;
   const entry = AGENT_MODEL_REGISTRY.find((m) => m.id === turn.model), provider = turn.provider ?? entry?.provider ?? null;
@@ -138,7 +142,7 @@ export const applyEvent = (turn: AssistantTurn, e: ChatEvent): AssistantTurn => 
 function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): AssistantTurn {
   const { parts } = turn, last = parts.at(-1);
   switch (e.type) {
-    case "start": return { ...turn, runId: e.runId, conversationId: replay ? turn.conversationId : e.conversationId, model: e.model, provider: e.provider ?? null, inspiration: e.inspiration ?? null };
+    case "start": return { ...turn, runId: e.runId, conversationId: replay ? turn.conversationId : e.conversationId, model: e.model, provider: e.provider ?? null, inspiration: e.inspiration ?? null, ...(e.skills?.length ? { skills: e.skills } : {}) };
     case "tools": return turn;
     case "text_delta":
     case "text": {
@@ -172,7 +176,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
 
 const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
   "search_library", "get_item", "list_boards", "get_canvas", "get_selection", "get_card", "get_reference", "estimate_generation",
-  "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site", "search_web_references", "get_canvas_history", "get_app_guide", "report_friction", "list_canvases", "research_web",
+  "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site", "search_web_references", "get_canvas_history", "get_app_guide", "get_design_skill", "report_friction", "list_canvases", "research_web",
   "list_components", "get_component", "video_to_component",
 ]);
 const NO_CHANGE = /^(?:removed 0,|card unchanged$|row already gone$)/;

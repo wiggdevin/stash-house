@@ -5,7 +5,7 @@ import {
   LayerNodeSchema, MULTI_FRAME_MAKE_TYPES, MotionDurationSchema, MotionFpsSchema, NodeAnimSchema,
   STYLE_KEYS, ShapeNodeSchema, ShotPatchSchema, StylePatchSchema, SwatchNodeSchema, TextNodeSchema,
   WORLD_LIMIT, framePreset, isNativeNodeType,
-  type CanvasItemNode, type FrameNode, type ItemKind, type LayerNode, type MakeType, type MediaRef,
+  type AppDevice, type CanvasItemNode, type FrameNode, type ItemKind, type LayerNode, type MakeType, type MediaRef,
   type NativeNode, type NodeAnim, type PickRole, type ShapeNode, type ShotPatch, type StylePatch,
   type SwatchNode, type TextNode,
 } from "@stash/schema";
@@ -26,6 +26,7 @@ function resolvePreset(makeType: MakeType, presetId?: string) {
 export interface CreateFrameInput {
   id?: string; makeType: MakeType; presetId?: string; width?: number; height?: number; name?: string;
   background?: string | null; x: number; y: number; parentId?: string | null; page?: number; makeId?: string | null; sitePage?: string;
+  /** The device drawn around it; a preset brings its own. */ device?: AppDevice;
 }
 export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigin): string {
   const preset = resolvePreset(input.makeType, input.presetId), width = input.width ?? preset?.width, height = input.height ?? preset?.height;
@@ -36,7 +37,7 @@ export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigi
     const frame: FrameNode = FrameNodeSchema.parse({
       ...basePlaced(doc, { id: input.id, name: input.name ?? preset?.label ?? "Frame", parentId: input.parentId ?? null, left: input.x, top: input.y, width, height }),
       type: "frame", makeType: input.makeType, presetId: preset?.id ?? "custom", background: input.background ?? FRAME_NEW_FILL, makeId: input.makeId ?? null, page: input.page ?? 0,
-      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}), ...(preset?.device ? { device: preset.device } : {}), ...stamp(origin),
+      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}), ...(input.device ?? preset?.device ? { device: input.device ?? preset?.device } : {}), ...stamp(origin),
     });
     put(doc, "artboards", frame as Json & { id: string }); touch(doc);
     return frame.id;
@@ -133,7 +134,7 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
     return spot;
   });
   return tx(doc, origin, () => {
-    const ids = missing.map((p, i) => createFrame(doc, { makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height, name: p.title.slice(0, 200), background: owner.background, x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path }, origin));
+    const ids = missing.map((p, i) => createFrame(doc, { makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height, name: p.title.slice(0, 200), background: owner.background, x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path, device: owner.device }, origin));
     refitGroupsOf(doc, ids);
     return ids;
   });

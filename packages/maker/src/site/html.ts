@@ -25,11 +25,11 @@ export const elementText = (el: HtmlElement): string | null => el.childNodes.som
 
 const CLASS_TOKEN = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']{1,160}$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
 export const safeClassToken = (token: string): boolean => CLASS_TOKEN.test(token) && !CLASS_FORBIDDEN.test(token);
-export function safeClassTokens(value: string, max = 120): { kept: string[]; dropped: number } {
+export function safeClassTokens(value: string, max = 120): { kept: string[]; dropped: number; first?: string } {
   const kept: string[] = [];
-  let dropped = 0;
-  for (const t of value.split(/\s+/)) if (t) { if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t); else dropped++; }
-  return { kept, dropped };
+  let dropped = 0, first: string | undefined;
+  for (const t of value.split(/\s+/)) if (t) { if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t); else { dropped++; if (!safeClassToken(t)) first ??= t.replace(/[^\w\-:[\]().,%#/]/g, "").slice(0, 60); } }
+  return { kept, dropped, ...(first ? { first } : {}) };
 }
 export function idAllocator(pageIndex: number, start = 0): () => string {
   let n = start;

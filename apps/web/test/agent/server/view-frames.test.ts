@@ -3,6 +3,8 @@ import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatRequest, FrameNode } from "@stash/schema";
+import { SITE_REVIEW_VIEWS } from "@stash/schema";
+import { siteReviews } from "@/maker/site/review";
 import { post, tempStore } from "./helpers";
 
 const dir = tempStore("view-frames");
@@ -202,6 +204,51 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
 });
 
 describe("POST /api/agent/view { frames }, site read grants & peer sites", () => {
+  it("shows each screen of a phone app at the version the run wrote or may read, up to three in one call", async () => {
+    const makes = new MakeStore(getStore(scope)), id = makes.ensure({ canvasId: "c1", frameId: "home", makeType: "site", title: "App" }).id;
+    makes.update(id, {}, { bumpRev: true });
+    const screen = (f: string, page?: string, extra: Partial<FrameNode> = {}) => frame(f, { makeType: "site", makeId: id, device: "iphone", width: 390, height: 844, ...(page ? { sitePage: page } : {}), ...extra } as Partial<FrameNode>);
+    const all: Record<string, ReturnType<typeof frame>> = { home: screen("home"), camera: screen("camera", "camera"), cards: screen("cards", "cards"), site: screen("site", "about", { device: undefined }), odd: screen("odd", "../x") };
+    const urls: string[] = [], deps = { read: async (_c: string, f: string) => all[f]!, render: async (q: { url: string }) => (urls.push(q.url), ok()), mediaBytes: () => 0 };
+    const snap = { frames: [{ id: "home", name: "Home", makeType: "site", makeId: id, createdBy: null, device: "iphone" }, { id: "camera", name: "Camera", makeType: "site", makeId: id, createdBy: null, device: "iphone" }], items: [] } as unknown as CanvasSnap;
+    const grants = siteReadGrants(scope, "c1", snap, [], ["camera"]);
+    expect([...grants]).toEqual([["home", { makeId: id, rev: 1 }]]);
+    const run = mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), out = await viewFrames(run, ["home", "camera", "cards"], ORIGIN, deps);
+    expect([out.skipped, out.images.map((i) => i.frameId), run.views]).toEqual([[], ["home", "camera", "cards"], 1]);
+    expect(urls).toEqual(["index", "camera", "cards"].map((p) => `${ORIGIN}/makes/site/${id}/1/${p}.html`));
+
+    urls.length = 0;
+    const no = async (r: LiveRun, f: string) => (await viewFrames(r, [f], ORIGIN, deps)).images.length;
+    // The app's own frame is gone, or holds another site: its screens no longer show.
+    const home = all.home!;
+    for (const changed of [undefined, frame("home", { makeType: "site", makeId: `m_${"9".repeat(32)}`, device: "iphone" } as Partial<FrameNode>)]) {
+      all.home = changed!;
+      expect(await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera")).toBe(0);
+    }
+    all.home = home;
+    expect(urls).toEqual([]);
+    expect([await no(mkRun(), "camera"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "site"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "odd")]).toEqual([0, 0, 0]);
+    makes.update(id, {}, { bumpRev: true });
+    expect([await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera"), urls]).toEqual([0, []]);
+  });
+
+  it("keeps the last looks for sites and app screens the run built, not for anything else", async () => {
+    const makes = new MakeStore(getStore(scope)), id = makes.ensure({ canvasId: "c1", frameId: "built", makeType: "site", title: "Built" }).id;
+    makes.update(id, {}, { bumpRev: true });
+    const part = (f: string, page?: string) => frame(f, { makeType: "site", makeId: id, device: "iphone", width: 390, height: 844, ...(page ? { sitePage: page } : {}) } as Partial<FrameNode>);
+    const all: Record<string, ReturnType<typeof frame>> = { built: part("built"), scan: part("scan", "scan"), more: part("more", "more"), ad: frame("ad") };
+    const deps = { read: async (_c: string, f: string) => all[f] ?? null, render: async () => ok(), mediaBytes: () => 0 };
+    const run = mkRun("canvas:c1", ["view_frame"], { siteReads: new Map([["built", { makeId: id, rev: 1 }]]) });
+    run.views = VIEW_MAX_CALLS;
+    // Reading an app is not building it.
+    await expect(viewFrames(run, ["built"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+    siteReviews(run).frames.set("built", { makeId: id, rev: 1 });
+    for (const ids of [["ad"], ["scan", "ad"], ["gone"]]) await expect(viewFrames(run, ids, ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+    expect(siteReviews(run).used).toBe(0);
+    for (let i = 0; i < SITE_REVIEW_VIEWS; i++) expect((await viewFrames(run, ["built", "scan", "more"], ORIGIN, deps)).images.map((x) => x.frameId)).toEqual(["built", "scan", "more"]);
+    await expect(viewFrames(run, ["scan"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+  });
+
   it("renders live canvas frames, skips non-motion timed views, and enforces 403/400/429 denials before reading", async () => {
     addRun();
     const res = await call({ frames: ["f1", "other-canvas-frame"] });

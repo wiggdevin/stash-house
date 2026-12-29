@@ -22,7 +22,7 @@ export type LoopRequest = z.infer<typeof LoopRequestSchema>;
 
 export const SEAT_RUN_TOOLS: readonly AgentToolName[] = [
   "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_card", "get_reference", "get_canvas_history",
-  "view_items", "view_frame", "build_site", "read_site", "change_site", "edit_site", "rebuild_site_section", "report_friction",
+  "get_design_skill", "view_items", "view_frame", "build_site", "read_site", "change_site", "edit_site", "rebuild_site_section", "report_friction",
 ];
 export const SEAT_WRITE_TOOLS: readonly AgentToolName[] = ["build_site", "change_site", "edit_site", "rebuild_site_section"];
 

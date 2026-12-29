@@ -4,7 +4,7 @@ import { uuidv7 } from "@stash/doc";
 import { commitMakeVersion, getMakeVersion, getStore, listMakeVersions, MakeRevConflict, makePath, MakeStore, type Store } from "@stash/data";
 import {
   boundFontsOnDisk, BoundMediaMissing, buildSite, canonicalSiteSpec, copyScrollRuntime, cssMatchesBase, cssMediaNames,
-  encodeScrubVideo, exportSite, isScrollSiteDir, mediaBindingKey, newPlaceholderHits, pageFile, pageMediaNames, plainFile,
+  encodeScrubVideo, exportSite, IOS_ICON_MEDIA, isScrollSiteDir, mediaBindingKey, newPlaceholderHits, pageFile, pageMediaNames, plainFile,
   readSiteBase, readStoredScrollRuntime, ScrollRuntimeError, ScrubEncodeError, scrubVideoRefs, SITE_NEEDS_REBUILD,
   SiteBuildError, SiteCssError, SiteExportError, SiteWriteError, verifySiteBase, writeSiteChange,
   type SiteBindings, type SiteBuildInput, type SiteBuildOutput, type SiteMediaUse, type SiteWriteOp,
@@ -436,7 +436,7 @@ function duplicatePlan(makeId: string, rev: number, pages: readonly { file: stri
   }
   for (const m of fonts) media.delete(m);
   if (media.size > SITE_MEDIA_MAX) throw tooLarge(`the site uses more than ${SITE_MEDIA_MAX} media files`);
-  if (fonts.size > SITE_FONT_FILES_MAX) throw tooLarge(`the site uses more than ${SITE_FONT_FILES_MAX} font files`);
+  if ([...fonts].filter((m) => m !== IOS_ICON_MEDIA).length > SITE_FONT_FILES_MAX) throw tooLarge(`the site uses more than ${SITE_FONT_FILES_MAX} font files`);
   if (scroll) { try { add([...readStoredScrollRuntime().values()].reduce((n, b) => n + b.byteLength, 0)); } catch (e) { if (e instanceof ScrollRuntimeError) throw new SiteHttpError(500, e.message); throw e; } }
   const mediaDir = siteMediaDir(makeId);
   if (media.size + fonts.size && !plainDir(mediaDir)) throw refuse("the media folder is missing");
