@@ -112,3 +112,17 @@ it.skipIf(!resolveChromium())("names words that lie on each other or vanish when
   await f.write(stage("absolute left-10 top-10", "absolute left-10 top-96", "motion-reduce:h-auto!"));
   expect(await seen()).toEqual(['With motion off, "First of two" is cut away and cannot be seen.', 'With motion off, "Second of two" is cut away and cannot be seen.']);
 }, 60000);
+
+it.skipIf(!resolveChromium())("lets the lines of a tight heading stand close, and still names lines whose letters collide", async () => {
+  const f = setup();
+  const heading = (leading: string, second: string, more = "") => `<h2 class="text-[160px] ${leading} ${more}"><span class="block">It is in the</span><span class="block">${second}</span></h2>`;
+  const seen = async () => ((await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, whole: true } }))) as ImageResult & { meta: { shown: { site: { motionOff?: string[] } }[] } }).meta.shown[0]!.site.motionOff;
+  await f.write(heading("leading-[0.75]", "house"));
+  expect(await seen()).toBeUndefined();
+  await f.write(heading("leading-[0.75]", "house", "uppercase"));
+  expect(await seen()).toBeUndefined();
+  await f.write(heading("leading-[0.75]", "house", "scale-50"));
+  expect(await seen()).toBeUndefined();
+  await f.write(heading("leading-[0.4]", "house"));
+  expect(await seen()).toEqual(['With motion off, "It is in the" lies on "house".']);
+}, 60000);
