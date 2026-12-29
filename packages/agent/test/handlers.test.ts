@@ -74,6 +74,38 @@ describe("library tools", () => {
     await expect(H.search_library(ctxFor({ routes: { "GET /items": () => [500, { error: "boom" }] } }).ctx, { similarTo: "lib-1" })).rejects.toThrow(/^boom$/);
   });
 
+  it("get_item reads a long doc in parts, and lists where each heading starts", async () => {
+    const code = "```sh\n# not a heading\n```\n";
+    const md = `# Notes\n${"a".repeat(25_000)}\n${code}## Prompt\n\`\`\`\`text\n${code}## Choreography\nThe can turns once.\n\`\`\`\`\n## Links\nNone.\n`, at = md.indexOf("## Choreography");
+    const ctx = () => ctxFor({ routes: { "GET /items/lib-1": () => [200, { item: libItem }], "GET /items/lib-1/doc": () => [200, { markdown: md }] } }).ctx;
+    const first = parse(await H.get_item(ctx(), { itemId: "lib-1", includeDoc: true }));
+    expect(first.doc).toBe(md.slice(0, 20_000));
+    expect(first).toMatchObject({ docLength: md.length, docNext: 20_000, docHeadings: ["# Notes", "## Prompt", "## Choreography", "## Links"].map((text) => ({ at: md.indexOf(text), text })) });
+    const jump = parse(await H.get_item(ctx(), { itemId: "lib-1", docFrom: at }));
+    expect(jump).toMatchObject({ doc: md.slice(at), docLength: md.length, docNext: null });
+    expect(jump).not.toHaveProperty("docHeadings");
+    expect(first.doc + parse(await H.get_item(ctx(), { itemId: "lib-1", docFrom: first.docNext })).doc).toBe(md);
+    await expect(H.get_item(ctx(), { itemId: "lib-1", docFrom: md.length })).rejects.toThrow(new ToolError(`docFrom is past the end: this doc has ${md.length} characters`));
+  });
+
+  it("get_item reads awkward docs: Windows line ends, a character across the cut, a doc cut by the library, a part that fails", async () => {
+    const get = (doc: () => [number, unknown], input: Record<string, unknown>) => H.get_item(ctxFor({ routes: { "GET /items/lib-1": () => [200, { item: libItem }], "GET /items/lib-1/doc": doc } }).ctx, { itemId: "lib-1", ...input } as never).then(parse);
+    const md = `# One\r\n\`\`\`js\r\n# code\r\n\`\`\`\r\n##  Two\r\n${"\`".repeat(190_000)}\u2028\r\n`, started = performance.now();
+    expect((await get(() => [200, { markdown: md, truncated: true }], { includeDoc: true })).docHeadings).toEqual([{ at: 0, text: "# One" }, { at: md.indexOf("##  Two"), text: "##  Two" }]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(await get(() => [200, { markdown: md, truncated: true }], { docFrom: 190_000 })).toMatchObject({ docNext: null, docNote: expect.stringContaining("longer") });
+
+    const split = `${"a".repeat(19_999)}😀b`, first = await get(() => [200, { markdown: split }], { includeDoc: true });
+    expect(first).toMatchObject({ doc: "a".repeat(19_999), docNext: 19_999 });
+    expect(first).not.toHaveProperty("docNote");
+    expect((await get(() => [200, { markdown: split }], { docFrom: first.docNext })).doc).toBe("😀b");
+
+    const down = (): [number, unknown] => [500, { error: "boom" }];
+    expect((await get(down, { includeDoc: true })).doc).toBeNull();
+    await expect(get(down, { docFrom: 20_000 })).rejects.toThrow("boom");
+    expect([20_000, -1, 1.5].map((docFrom) => AGENT_TOOL_INPUTS.get_item.safeParse({ itemId: "lib-1", docFrom }).success)).toEqual([true, false, false]);
+  });
+
   it("get_item strips paths/remote URLs, clips long fields; get_canvas_history, list_boards, mediaOut", async () => {
     const { ctx } = ctxFor();
     const out = parse(await H.get_item(ctx, { itemId: "lib-1", includeDoc: true }));
