@@ -1,4 +1,4 @@
-import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, remove, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, removeOwnNodes, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError } from "../errors";
@@ -95,27 +95,37 @@ function changedScreens(ops: readonly SiteWriteOp[], pages: readonly { path: str
     return [only ? { path: only.path, html: o.html } : { path: o.key, html: o.html, part: true }];
   });
 }
-type ShownApp = { screenFrameIds?: string[]; removedScreens?: string[] };
-/** Gives a phone app's frame its iPhone look and shows every screen beside it, and only those. The frames, home first; nothing for a site. */
+type ShownApp = { screenFrameIds?: string[]; removedScreens?: string[]; leftScreens?: string[] };
+/**
+ * Gives a phone app's frame its iPhone look and shows every screen beside it. The frames, home first; nothing for a site.
+ * A screen's own frame follows the rules of any other node: it is removed only when this agent made it and the run has
+ * removals left, and resized only when the run may edit it. The others stay as they are and are named in `leftScreens`.
+ */
 function showApp(ctx: ToolContext, doc: Doc, ownerId: string, makeId: string, app: boolean, pages: readonly { path: string; title: string }[]): ShownApp {
   const owner = getFrame(doc, ownerId);
   if (!owner || owner.makeId !== makeId || (!app && owner.device !== "iphone")) return {};
   if (owner.locked && owner.device !== "iphone") throw new ToolError(`frame ${ownerId} was locked meanwhile`);
   const views = () => listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === makeId), shown = () => new Map(views().map((f) => [f.sitePage!, f.id]));
   // A screen the app no longer has would only say that its page is gone.
-  const gone = views().filter((f) => !f.locked && !pages.some((p) => p.path === f.sitePage)), other = views().filter((f) => f.device !== "iphone" && !gone.includes(f));
+  const gone = views().filter((f) => !pages.some((p) => p.path === f.sitePage)), other = views().filter((f) => f.device !== "iphone" && !gone.includes(f));
+  const drop = gone.filter((f) => f.createdBy === origin(ctx)).slice(0, Math.max(0, ctx.config.maxRemovals - ctx.budget.removals)).map((f) => f.id), fit = other.filter((f) => !editRefusal(ctx, doc, f.id));
   const missing = pages.filter((p) => p.path !== "index" && !shown().has(p.path)).length;
   takeMakerBudget(ctx, "nodes", missing);
   try {
     runWithCanvasCap(ctx, doc, (t) => t.transact(() => {
       if (owner.device !== "iphone") resizeFrame(t, ownerId, { presetId: APP_PRESET }, origin(ctx));
-      if (gone.length) remove(t, gone.map((f) => f.id), origin(ctx));
-      for (const f of other) resizeFrame(t, f.id, { presetId: APP_PRESET }, origin(ctx));
+      if (drop.length) removeOwnNodes(t, drop, origin(ctx));
+      for (const f of fit) resizeFrame(t, f.id, { presetId: APP_PRESET }, origin(ctx));
       showSitePages(t, ownerId, pages, origin(ctx));
     }, origin(ctx)));
   } catch (e) { refundMakerBudget(ctx, "nodes", missing); throw e; }
-  const now = shown();
-  return { screenFrameIds: [ownerId, ...pages.flatMap((p) => { const id = p.path === "index" ? undefined : now.get(p.path); return id ? [id] : []; })], ...(gone.length ? { removedScreens: gone.map((f) => f.sitePage!) } : {}) };
+  finally { ctx.budget.removals += drop.filter((id) => !getFrame(doc, id)).length; }
+  const now = shown(), removed = gone.filter((f) => !getFrame(doc, f.id));
+  const left = [
+    ...gone.filter((f) => !removed.includes(f)).map((f) => `frame ${f.id} shows screen "${f.sitePage}", which the app no longer has; it was left for the user to delete`),
+    ...other.filter((f) => !fit.includes(f)).map((f) => `frame ${f.id} shows screen "${f.sitePage}" without the iPhone look; it is not yours to resize unless the user selects it`),
+  ];
+  return { screenFrameIds: [ownerId, ...pages.flatMap((p) => { const id = p.path === "index" ? undefined : now.get(p.path); return id ? [id] : []; })], ...(removed.length ? { removedScreens: removed.map((f) => f.sitePage!) } : {}), ...(left.length ? { leftScreens: left } : {}) };
 }
 async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Promise<void> {
   const { doc, canvasId } = canvasOf(ctx), state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);

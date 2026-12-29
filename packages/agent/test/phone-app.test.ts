@@ -63,6 +63,38 @@ describe("building a phone app", () => {
     expect(listFrames(doc)).toHaveLength(4);
   });
 
+  describe("when a screen goes away", () => {
+    const home = screens.slice(0, 1), ME = "agent:chat";
+    const again = (a: ReturnType<typeof app>, extra: Parameters<typeof makeTestCtx>[0] = {}) =>
+      build(a.doc, { frameId: a.owner, app: true, pages: pages.slice(0, 1) }, { selected: [a.owner], routes: routes(a.owner, home), ...extra });
+
+    it("removes the frames it made for it, and counts them", async () => {
+      const a = app(ME), { out, ctx } = await again(a, { selected: [] });
+      expect([out.removedScreens, out.leftScreens, listFrames(a.doc).length, ctx.budget.removals]).toEqual([["camera", "cards"], undefined, 1, 2]);
+    });
+
+    it("leaves the frames someone else made, autonomous or not, and says so", async () => {
+      for (const ownerAutonomy of [false, true]) {
+        const a = app(), { out, ctx } = await again(a, { ownerAutonomy });
+        expect([out.removedScreens, out.leftScreens.length, listFrames(a.doc).length, ctx.budget.removals]).toEqual([undefined, 2, 3, 0]);
+        expect(out.leftScreens.join()).toContain(`frame ${a.cards} shows screen "cards", which the app no longer has`);
+      }
+    });
+
+    it("removes no more than the run may", async () => {
+      const a = app(ME), { out, ctx } = await again(a, { selected: [], maxRemovals: 1 });
+      expect([out.removedScreens, out.leftScreens.length, listFrames(a.doc).length, ctx.budget.removals]).toEqual([["camera"], 1, 2, 1]);
+    });
+  });
+
+  it("gives the iPhone look only to screens it may edit", async () => {
+    const a = app(LOCAL, "site-desktop"), before = getFrame(a.doc, a.cards)!;
+    const { out } = await build(a.doc, { frameId: a.owner, app: true }, { selected: [a.owner, a.camera], routes: routes(a.owner) });
+    expect([getFrame(a.doc, a.owner), getFrame(a.doc, a.camera)]).toMatchObject([phone, phone]);
+    expect(getFrame(a.doc, a.cards)).toEqual(before);
+    expect(out.leftScreens).toEqual([expect.stringContaining(`frame ${a.cards} shows screen "cards" without the iPhone look`)]);
+  });
+
   it("keeps the build and warns when the other screens cannot be shown", async () => {
     const doc = createCanvasDoc(), c = makeTestCtx({ canvas: doc, routes: routes() });
     c.ctx.budget.maker = { nodes: MAKER_RUN_CAPS.nodes - 1 };
