@@ -4,7 +4,7 @@ import { REFERENCE_DIGEST_LINE, type AgentFocusScope, type AgentInspiration, typ
 import type * as Y from "yjs";
 import { findBoard, findSummary, listItems } from "@/library/server/catalog";
 import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
-import { realItems, realSourceSet } from "./placeholders";
+import { realItems, realSourceSet, cropChain } from "./placeholders";
 
 export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS = 24, DIGEST_MAX_FRAME_CHARS = 6000;
 const DIGEST_MAX_ROWS = 40, DIGEST_MAX_FRAMES = 8, BOARD_ALLOWED_MAX = 1000, CANVAS_READ_DEFAULT = 200, CANVAS_READ_MAX = 500;
@@ -86,7 +86,7 @@ export function canvasEntries(doc: Y.Doc): CanvasEntry[] {
   return [
     ...listItemNodes(doc).filter((n) => !n.genStatus || n.genStatus === "success").map((n) => ({ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n), ...groupOf(n.parentId) })),
     ...listFrames(doc).flatMap((f, fi, frames) => frameChildren(doc, f.id).flatMap((n, i) =>
-      n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
+      n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: (n.itemBy as string | undefined) ?? n.createdBy ?? null, ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
   ];
 }
 
@@ -212,9 +212,16 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
         if (!e.createdBy?.startsWith("agent:") || selected.has(e.nodeId)) set.add(e.itemId);
         else agents.push(e.itemId);
       }
-      for (const id of agents) {
-        const item = store.getItem(id), g = item?.provenance.generation;
-        if (g?.canvasId === canvasId && item!.updatedAt === item!.createdAt && g.sourceItemIds.every((s) => set.has(s))) set.add(id);
+      // Repeated until nothing new is admitted: the canvas lists a picture and what it was generated from in any order.
+      for (let more = true; more; ) {
+        more = false;
+        for (const id of agents) {
+          const item = store.getItem(id), g = item?.provenance.generation;
+          if (set.has(id) || g?.canvasId !== canvasId || item!.updatedAt !== item!.createdAt) continue;
+          if (!g.sourceItemIds.every((s) => cropChain(storeScope, s).some((x) => set.has(x)))) continue;
+          set.add(id);
+          more ||= set.has(id);
+        }
       }
     };
     const refresh = async (set: Set<string>, local: Set<string> = onCanvas) => admit(asRead(await o.readCanvas(canvasId)).entries, set, local);

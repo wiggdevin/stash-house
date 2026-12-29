@@ -115,7 +115,7 @@ const finite = (v: number, what: string) => {
   if (Math.abs(v) > WORLD_LIMIT) throw new Error(`${what} must be within ±${WORLD_LIMIT}`);
   return v;
 };
-const AGENT_KEYS = ["createdBy", "genJobId", "genStatus", "genError"] as const;
+const AGENT_KEYS = ["createdBy", "itemBy", "genJobId", "genStatus", "genError"] as const;
 const withoutAgentKeys = <T extends Record<string, unknown>>(n: T): T => { for (const k of AGENT_KEYS) delete n[k]; return n; };
 
 export interface PlaceItemInput {

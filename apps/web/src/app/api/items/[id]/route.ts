@@ -27,6 +27,16 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
   return Response.json(insight ? { item, insight } : { item });
 });
 
+/** Stored or remote media the patch brings to the item that another item already holds. */
+function takesMedia(store: Store, id: string, before: unknown, after: unknown): boolean {
+  const refs = (v: unknown): string[] => {
+    if (!v || typeof v !== "object") return [];
+    const { root, path, url } = v as Record<string, unknown>;
+    return typeof root === "string" ? [String(path ?? url)] : Object.values(v).flatMap(refs);
+  };
+  const had = new Set(refs(before)), holders = store.prepare("SELECT id FROM items WHERE workspace_id=:workspace AND instr(json, ?) > 0");
+  return refs(after).some((ref) => !had.has(ref) && holders.all(ref).some((row) => row.id !== id));
+}
 /**
  * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never
  * replaced, even one equal to the page title) are marked; a field set to a value again is unmarked.
@@ -51,6 +61,9 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p, store));
   if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
   const agent = agentRunIdOf(req) !== null;
+  // A run's right to use an item is by id, so it may not move another item's media behind that id.
+  if (agent && takesMedia(store, id, existing.payload, next.payload))
+    return Response.json({ error: "that media belongs to another item; a run may not move it to this one" }, { status: 403 });
   try {
     // An agent's edit commits only with its change, whose hold keeps the old uploads for undo.
     // A run's edit records the item row before and after it (a typed update_item), so its undo refuses when a person

@@ -9,7 +9,7 @@ import { openCanvasPeerGrant, openJobCanvasPeerGrant, withCanvasPeer } from "./c
 import { agentServerConfig, paidRunAllowed } from "./config";
 import { choiceFor, estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
-import { isPlaceholderItem } from "./placeholders";
+import { isPlaceholderItem, cropChain } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
 import type { GenChoice } from "./providers/options";
 import { providerCopies, resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
@@ -41,14 +41,9 @@ export function refusePlaceholders(run: LiveRun, itemIds: readonly string[]): vo
 
 /** `ok` for the item, or for the item it was cropped from: a crop shows nothing its original does not, and cannot be edited. */
 function allowedOrCropOf(run: LiveRun, itemId: string, ok: (id: string) => boolean): boolean {
-  let id: string | undefined = itemId;
-  for (let depth = 0; id && depth < 20; depth++) {
-    if (run.storeScope && isPlaceholderItem(run.storeScope, id)) return false;
-    if (ok(id)) return true;
-    const from: StashItem["provenance"] | undefined = run.storeScope ? getStore(run.storeScope).getItem(id)?.provenance : undefined;
-    id = from?.origin === "derived" ? from.derivedFrom?.itemId : undefined;
-  }
-  return false;
+  const chain = run.storeScope ? cropChain(run.storeScope, itemId) : [itemId];
+  if (run.storeScope && chain.some((id) => isPlaceholderItem(run.storeScope, id))) return false;
+  return chain.some(ok);
 }
 
 async function checkSources(run: LiveRun, sources: readonly { itemId: string }[], ok: (id: string) => boolean): Promise<void> {

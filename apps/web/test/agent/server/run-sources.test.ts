@@ -14,13 +14,14 @@ mkdirSync(library);
 writeFileSync(join(library, "library.json"), JSON.stringify({ version: 1, generated: "", boards: [], items: [] }));
 process.env.STASH_DATA_HOME = library;
 
-const { buildUserItem, getStore } = await import("@stash/data");
+const { buildUserItem, getStore, saveUpload } = await import("@stash/data");
 const { StashItemSchema } = await import("@stash/schema");
 const { buildInspiration } = await import("@/agent-server/inspiration");
 const { checkLocalUse, checkRunSources } = await import("@/agent-server/jobs");
 const { agentGlobals } = await import("@/agent-server/state");
 const { realSourceSet } = await import("@/agent-server/placeholders");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
+const { PATCH } = await import("@/app/api/items/[id]/route");
 
 const scope = fixtureScope(), store = getStore(scope);
 let n = 0;
@@ -38,8 +39,8 @@ const saved = (canvasId: string, from: string[]) => item({ madeFrom: from.map((i
 /** A run as the runner sets it up: the message's context, then the canvas as read when a check first misses. */
 async function run(entries: { itemId: string; createdBy: string | null }[], itemIds: string[] = []) {
   const req = { scope: { type: "canvas", canvasId: "c" }, message: "m", context: { surface: "canvas", selectedNodeIds: [], itemIds } } as ChatRequest;
-  const nodes = entries.map((e, i) => ({ nodeId: `n${i}`, ...e }));
-  const ins = await buildInspiration(scope, req, { agentOrigin: "agent:chat.now", readCanvas: async () => nodes });
+  const nodes = () => entries.map((e, i) => ({ nodeId: `n${i}`, ...e }));
+  const ins = await buildInspiration(scope, req, { agentOrigin: "agent:chat.now", readCanvas: async () => nodes() });
   const live = {
     runId: `r_${(++n).toString(16).padStart(32, "0")}`, scope: "canvas:c", storeScope: scope, sourceItemIds: realSourceSet(scope, ins.allowed),
     siteSourceItemIds: new Set<string>(), localItemIds: ins.onCanvas,
@@ -88,13 +89,40 @@ describe("what a run may use", () => {
     expect([await addLayer(live, made), await generate(live, made)]).toEqual([200, false]);
   });
 
+  it("follows a chain of generations in any canvas order, through a crop", async () => {
+    const mine = item(), first = generated([crop(mine)], "c"), second = generated([first], "c"), third = generated([second], "c");
+    const agent = (itemId: string) => ({ itemId, createdBy: "agent:chat.now" });
+    const live = await run([agent(third), agent(second), agent(first), { itemId: mine, createdBy: "local-user" }]);
+    expect(await generate(live, third)).toBe(true);
+  });
+
+  it("reads a card placed after the run started", async () => {
+    const entries: { itemId: string; createdBy: string | null }[] = [], live = await run(entries), late = item();
+    await live.refreshSources!();
+    entries.push({ itemId: late, createdBy: "agent:chat.now" });
+    const layer = await addLayer(live, late);
+    expect([layer, await generate(live, late)]).toEqual([200, false]);
+  });
+
+  it("does not let a run move another item's media behind an id it may use", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmMIQAAAABJRU5ErkJggg==", "base64");
+    const upload = () => saveUpload(png, store).path;
+    const mine = item(), live = await run([], [mine]), other = upload(), fresh = upload();
+    store.putItem({ ...store.getItem(item())!, payload: { media: { root: "store", path: other }, width: 10, height: 10 } } as StashItem);
+    const patch = async (body: unknown) => (await PATCH(new Request(`http://127.0.0.1:5351/api/items/${mine}`, {
+      method: "PATCH", headers: { host: "127.0.0.1:5351", "content-type": "application/json", "x-stash-agent-run": live.runId }, body: JSON.stringify(body),
+    }), { params: Promise.resolve({ id: mine }) })).status;
+    const to = (path: string) => patch({ payload: { media: { root: "store", path }, width: 10, height: 10 } });
+    expect([await to(other), await to(fresh)]).toEqual([403, 200]);
+  });
+
   it("uses a make saved from this canvas as a layer only", async () => {
     const live = await run([]), here = saved("c", [item()]), there = saved("d", []);
     expect([await addLayer(live, here), await generate(live, here), await addLayer(live, there)]).toEqual([200, false, 403]);
   });
 
   it("refuses placeholders and their crops", async () => {
-    const mock = generated([], "c", "mock"), child = crop(mock), live = await run([{ itemId: mock, createdBy: "agent:chat.now" }]);
+    const mock = generated([], "c", "mock"), child = crop(mock), live = await run([mock, child].map((itemId) => ({ itemId, createdBy: "agent:chat.now" })));
     for (const id of [mock, child]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([403, false]);
     await expect(checkLocalUse(live, [{ itemId: mock }])).rejects.toThrow(/placeholder/);
   });

@@ -104,7 +104,7 @@ describe("set_text, replace_image specifics, races and mode fences", () => {
     const c = canvas(OTHER), before = map(c.doc, c.l)!.toJSON();
     const out = String(await H.replace_image(ctxFor(c.doc, [c.l]).ctx, { nodeId: c.l, itemId: B.id }));
     const after = map(c.doc, c.l)!.toJSON();
-    expect({ ...after, itemId: before.itemId, media: before.media, part: before.part, itemKind: before.itemKind, mediaKind: before.mediaKind }).toEqual(before);
+    expect({ ...after, itemId: before.itemId, media: before.media, part: before.part, itemKind: before.itemKind, mediaKind: before.mediaKind }).toEqual({ ...before, itemBy: "agent:chat" });
     expect(after).toMatchObject({ itemId: B.id, media: media(B) });
     expect(out).toContain(`"before":{"itemId":"${A.id}"`);
     expect(out).toContain(`"after":{"itemId":"${B.id}"`);
