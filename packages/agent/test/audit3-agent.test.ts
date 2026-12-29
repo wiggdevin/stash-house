@@ -264,7 +264,7 @@ describe("audit3 miscellaneous fixes", () => {
     const dir = mkdtempSync(join(tmpdir(), "stash-receipts-w3-")), conf = join(dir, ".gemini", "config");
     mkdirSync(conf, { recursive: true });
     const file = join(conf, `views-${randomUUID()}.sha256`);
-    writeFileSync(file, hash.repeat(MAX_VIEW_CALLS * 6), { mode: 0o600 });
+    writeFileSync(file, hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS * 2), { mode: 0o600 });
     const prev = process.env.STASH_AGY_VIEWS;
     process.env.STASH_AGY_VIEWS = file;
     try {
@@ -272,7 +272,7 @@ describe("audit3 miscellaneous fixes", () => {
       const rf = createFrame(cRec.doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
       await withMcpClient(cRec.ctx, async (client) => {
         for (let i = 0; i < SITE_REVIEW_VIEWS; i++) expect((await client.callTool({ name: "view_frame", arguments: { frameIds: [rf] } })).isError).toBeFalsy();
-        expect(readFileSync(file, "utf8")).toBe(hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS));
+        expect(readFileSync(file, "utf8")).toBe(hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS * 3));
         expect((await client.callTool({ name: "view_frame", arguments: { frameIds: [rf] } })).isError).toBe(true);
       });
     } finally {

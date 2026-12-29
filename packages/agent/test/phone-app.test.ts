@@ -3,7 +3,7 @@ import { MAKER_RUN_CAPS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { appProblems } from "../src/maker/app-check";
-import { handlers as site } from "../src/maker/site";
+import { builtHere, handlers as site } from "../src/maker/site";
 import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteMake, siteState, siteVersion, type RouteFn } from "./helpers";
 
 const screens = [["index", "Home"], ["camera", "Camera"], ["cards", "Cards"]].map(([path, title]) => ({ path: path!, title: title!, file: `${path}.html` }));
@@ -37,6 +37,12 @@ describe("building a phone app", () => {
     expect(frames[1].left - frames[0].left).toBeGreaterThan(390);
     expect(frames[2].left - frames[1].left).toBeGreaterThan(390);
     expect(ctx.budget.maker?.nodes).toBe(3);
+  });
+
+  it("counts the app and its screens as built here, and nothing else", async () => {
+    const doc = createCanvasDoc(), other = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 9000, y: 0, name: "Ad" }, LOCAL), { out, ctx } = await build(doc, { app: true });
+    expect([...out.screenFrameIds, other].map((id: string) => builtHere(ctx, id))).toEqual([true, true, true, false]);
+    expect(builtHere({ ...ctx, budget: { generations: 0, removals: 0 } }, out.frameId)).toBe(false);
   });
 
   it("leaves an ordinary site as it was: one desktop frame", async () => {

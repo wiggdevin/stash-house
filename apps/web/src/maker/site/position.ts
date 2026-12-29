@@ -1,7 +1,9 @@
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import type { SiteFrameView } from "@stash/schema";
 
-export type SiteFacts = { viewport: number; scrollWidth: number; overflow?: string; progress: number | null; travel: number | null; note?: string; counts: string[] };
+export type SiteFacts = { viewport: number; scrollWidth: number; overflow?: string; progress: number | null; travel: number | null; note?: string; counts: string[];
+  /** Whole-page sheet: pictures on it, page height in screens, and stops that are mostly empty. */
+  stops?: number; screensTall?: number; empty?: { stop: number; percent: number }[] };
 
 export async function positionSite(page: PageLike, view: SiteFrameView): Promise<SiteFacts> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");

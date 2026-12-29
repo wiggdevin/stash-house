@@ -177,10 +177,10 @@ describe("view_items & get_board", () => {
         expect((await call()).isError).toBeFalsy();
         expect((await call()).isError).toBeFalsy();
         expect(readFileSync(file, "utf8")).toBe(hash.repeat(2));
-        writeFileSync(file, hash.repeat(49));
+        writeFileSync(file, hash.repeat(65));
         expect((await call()).isError).toBeFalsy();
         expect((await call()).isError).toBe(true);
-        expect(readFileSync(file, "utf8")).toBe(hash.repeat(50));
+        expect(readFileSync(file, "utf8")).toBe(hash.repeat(66));
       });
     } finally {
       if (prev === undefined) delete process.env.STASH_AGY_VIEWS; else process.env.STASH_AGY_VIEWS = prev;

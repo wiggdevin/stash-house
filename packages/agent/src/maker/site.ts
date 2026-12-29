@@ -473,6 +473,14 @@ function siteMakeOf(ctx: ToolContext, frameId: string, checkEdit: boolean): stri
   if (!f || f.id !== frameId || f.makeType !== "site" || isSitePageView(f) || !MakeIdSchema.safeParse(f.makeId).success) return null;
   return checkEdit && siteEditRefusal(ctx, ctx.canvas, frameId) ? null : f.makeId!;
 }
+/** Whether this run built what the frame shows: a site's or app's own frame, or one of the app's screens. */
+export function builtHere(ctx: ToolContext, frameId: string): boolean {
+  const built = ctx.budget.reviewSites, own = built?.get(frameId);
+  if (own) return boundSiteMake(ctx, frameId) === own;
+  const f = ctx.canvas ? getFrame(ctx.canvas, frameId) : null;
+  if (!built || !f || !isSitePageView(f)) return false;
+  return [...built].some(([owner, makeId]) => makeId === f.makeId && boundSiteMake(ctx, owner) === makeId);
+}
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
 const readableSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, false);
 async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean): Promise<SiteState | null> {
