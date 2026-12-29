@@ -150,6 +150,8 @@ describe("choosing design skills", () => {
     ["Make a storyboard for a 30 second sneaker film", ["storyboard"]],
     ["Make brand guidelines for a law firm", ["brand"]],
     ["Make a landing page for a hospital", ["website"]],
+    [`Make a landing page with a "parallax" effect on the hero`, ["website", "motion"]],
+    [`Make a landing page. ${"Keep it calm. ".repeat(26)}The headline is "Motion is everything we make and motion is all we love"`, ["website"]],
     // Films shown on a page are not a storyboard
     ["Build a landing page with a film in the hero", ["website"]],
     ["Storyboard a film for our landing page", ["website", "storyboard"]],

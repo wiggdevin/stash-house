@@ -226,6 +226,9 @@ describe("scrub encode", () => {
     expect(streams.trim().split("\n")).toEqual(["h264,yuv420p", "aac"]);
     expect(await encodePlayVideo(good, cache)).toBeNull();
     await expect(encodePlayVideo(join(root, "none.mp4"), cache)).rejects.toThrow(ScrubEncodeError);
+    const sound = join(root, "sound.mp4");
+    execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", sound], { timeout: 60_000, killSignal: "SIGKILL" });
+    await expect(encodePlayVideo(sound, cache)).rejects.toThrow("no picture");
   }, 60_000);
 });
 

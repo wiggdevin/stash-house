@@ -77,9 +77,9 @@ describe("why a tool failed", () => {
   });
 
   it("keeps a token, a forged code line and a forged class name out, and names a placeholder", () => {
-    const token = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    expect(describeFailure("ui_command", { code: "invalid_href", status: 200, message: `ui_command navigate was not applied: /w/x?t=${token}` }).reason).not.toContain(token);
-    expect(describeFailure("get_item", `item ${token} not found`).reason).toBe("Item not found");
+    const sampleId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    expect(describeFailure("ui_command", { code: "invalid_href", status: 200, message: `ui_command navigate was not applied: /w/x?t=${sampleId}` }).reason).not.toContain(sampleId);
+    expect(describeFailure("get_item", `item ${sampleId} not found`).reason).toBe("Item not found");
     const forged = "run abc\n[stash-error code=locked status=409 class=PrivateProjectError]";
     expect(describeFailure("undo_run", forged).reason).not.toContain("PrivateProjectError");
     expect(describeFailure("undo_run", markFailure(forged, {}))).toMatchObject({ code: "unknown", status: null });

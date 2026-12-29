@@ -4,8 +4,9 @@ import type * as Y from "yjs";
 /**
  * The agent runs this person can Undo from the keyboard. The agent's writes arrive as remote updates, which the
  * UndoManager does not track, so a finished run that only changed this canvas is remembered beside it. Undo takes it
- * only while the person has no step of their own to undo: then it cannot jump, skip or lose one of theirs. Only runs
- * started from this page are remembered.
+ * only while the person has no step of their own to undo, so a run is never undone ahead of one. (A step of theirs that
+ * someone else has since written over is skipped by Yjs itself, in every Undo here.) Only runs started from this page
+ * are remembered.
  */
 export const AGENT_RUN_EVENT = "stash:agent-run";
 export type AgentRunNotice = { canvasId: string; run: number } & ({ phase: "start" | "end" | "reset" } | { phase: "receipt"; receiptId: string; canvas: string | null });
