@@ -17,10 +17,10 @@ import {
   ComponentStore, PickStore, ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, mergeBoardsWithChange, moveSaveWithChange,
   readBoardRow, readBoardSaveRows, readCanvasPickRows, readSaveRow, removeSavesWithChange, revertAgentChange, updateBoardWithChange, updatePicksWithChange,
 } from "@stash/data";
-import { addLayer, addText, canvasDocName, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { addLayer, addText, canvasDocName, captureNodes, createCanvasDoc, nodeEditInverse, setText, type NodeEditInverse, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, pickRowKey, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
-import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
+import { agentGlobals, agentStore, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
 import { receiptCanvasGrant } from "@/app/api/agent/undo/canvas";
 import * as authConfig from "@/lib/auth/config";
@@ -2597,4 +2597,102 @@ describe("a refused resume reads the stored canvases before its store transactio
       expect(store().getItem(id)).toBeNull();
     });
   }
+});
+
+describe("undoing an agent's edits to existing nodes", () => {
+  type Node = Record<string, unknown>;
+  const layerOf = (id: string) => nodes().artboards[id] as Node;
+  /** A frame holding one text layer a person wrote. */
+  const textLayer = () => editDoc((d) => {
+    const frame = createFrame(d, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, "local-user");
+    return addText(d, { frameId: frame, text: "Person wrote this", x: 10, y: 10, width: 400, height: 80 }, "local-user");
+  });
+  /** The agent's write, as recordedEdit captures it: the values before and after, and the clock it ended at. */
+  function editAsAgent(write: (d: Y.Doc) => void): { inverse: NodeEditInverse; clocks: Record<string, number> } {
+    return editDoc((d) => {
+      const before = captureNodes(d);
+      write(d);
+      return { inverse: nodeEditInverse(before, captureNodes(d))!, clocks: { [String(d.clientID)]: clockOf(d) } };
+    });
+  }
+  const recordEdit = async (runId: string, edit: { inverse: unknown; clocks?: Record<string, number> }) => {
+    const res = await undoRoute.POST(req("/api/agent/undo", { record: { action: "edit_nodes", canvasId: CANVAS, ...edit, label: "Changed 1 layer" } }, runHeader(runId)));
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const editRun = async (write: (d: Y.Doc) => void) => {
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await recordEdit(runId, editAsAgent(write))).body).toMatchObject({ recorded: true });
+    return flush(run);
+  };
+
+  it("puts the text back, by receipt id and by run id", async () => {
+    for (const by of ["receiptId", "runId"] as const) {
+      const id = textLayer();
+      const receipt = await editRun((d) => { setText(d, id, "The agent's words", AGENT); });
+      expect(layerOf(id).text).toBe("The agent's words");
+      const out = await undo({ [by]: by === "receiptId" ? receipt.id : receipt.runId });
+      expect(out.body).toMatchObject({ ok: true, undone: true });
+      expect(out.body.partial).toBeUndefined();
+      expect(layerOf(id).text).toBe("Person wrote this");
+    }
+  });
+
+  it("keeps what someone changed since and says the undo was partial", async () => {
+    const first = textLayer(), second = textLayer();
+    const receipt = await editRun((d) => {
+      setText(d, first, "Agent one", AGENT);
+      setText(d, second, "Agent two", AGENT);
+    });
+    editDoc((d) => { setText(d, second, "Person again", "local-user"); });
+    const out = await undo({ receiptId: receipt.id });
+    expect(out.body).toMatchObject({ ok: true, undone: true, partial: true });
+    expect(out.body.summary).toMatch(/^Partly undid/);
+    expect([layerOf(first).text, layerOf(second).text]).toEqual(["Person wrote this", "Person again"]);
+  });
+
+  it("undoes nothing when every value has been changed since", async () => {
+    const id = textLayer();
+    const receipt = await editRun((d) => { setText(d, id, "Agent", AGENT); });
+    editDoc((d) => { setText(d, id, "Person again", "local-user"); });
+    const out = await undo({ receiptId: receipt.id });
+    expect(out.body.undone).toBe(false);
+    expect(layerOf(id).text).toBe("Person again");
+    expect(receipts().get(receipt.id)!.undoneAt).toBeNull();
+  });
+
+  it("survives a process that dies before the reply ends: recovery's receipt still undoes the edit", async () => {
+    const id = textLayer(), runId = nextRunId();
+    journaledRunFor(runId);
+    expect((await recordEdit(runId, editAsAgent((d) => { setText(d, id, "Agent", AGENT); }))).body).toMatchObject({ recorded: true });
+    const restarted = crashAndRestart(dir);
+    try {
+      expect(recoverInterruptedRuns().recovered).toContain(runId);
+      expect((await undo({ receiptId: receiptIdFor(runId) })).body).toMatchObject({ ok: true, undone: true });
+      expect(layerOf(id).text).toBe("Person wrote this");
+    } finally { restarted.restore(); }
+  });
+
+  it("refuses an edit record without clocks, or a malformed one", async () => {
+    const id = textLayer();
+    const runId = nextRunId();
+    liveRunFor(runId);
+    const edit = editAsAgent((d) => { setText(d, id, "Agent", AGENT); });
+    expect((await recordEdit(runId, { inverse: edit.inverse })).status).toBe(400);
+    expect((await recordEdit(runId, { inverse: { ...edit.inverse, version: 2 }, clocks: edit.clocks })).status).toBe(400);
+  });
+
+  it("previous=1 names the latest earlier reply's receipt in the calling run's conversation", async () => {
+    const id = textLayer();
+    const receipt = await editRun((d) => { setText(d, id, "Agent", AGENT); });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const conversations = agentStore(run.storeScope);
+    run.conversationId = conversations.createConversation(run.scope, "t").id;
+    const ask = async () => {
+      const res = await undoRoute.GET(new Request(`${BASE}/api/agent/undo?previous=1`, { headers: runHeader(runId) }));
+      return (await res.json()) as { receipts: AgentReceipt[] };
+    };
+    expect((await ask()).receipts).toEqual([]);
+    conversations.appendMessage({ conversationId: run.conversationId, role: "assistant", text: "", context: null, events: [{ type: "receipt", receiptId: receipt.id, summary: "s", undoable: true, changeCount: 1 }] });
+    expect((await ask()).receipts.map((r) => r.id)).toEqual([receipt.id]);
+  });
 });

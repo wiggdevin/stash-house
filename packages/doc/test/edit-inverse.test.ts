@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  captureNodes, createCanvasDoc, createFrame, addText, groupIsFit, groupNodes, moveBy, nodeEditInverse, nodeEditInverseProblem,
+  ops, revertNodeEdit, setLocked, setStyle, setText, SERVER, type NodeEditInverse, type OpOrigin,
+} from "../src/index.ts";
+
+const A: OpOrigin = "agent:sol", U = "local-user" as const;
+const get = (d: Y.Doc, id: string) => ((d.getMap("artboards").get(id) ?? d.getMap("sections").get(id)) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, any> | undefined;
+function canvas() {
+  const d = createCanvasDoc();
+  const frame = createFrame(d, { makeType: "ad", x: 0, y: 0, width: 800, height: 600 }, U);
+  const text = addText(d, { frameId: frame, text: "Before", x: 10, y: 10, width: 200, height: 40 }, U);
+  return { d, frame, text };
+}
+function record(d: Y.Doc, write: () => unknown): NodeEditInverse {
+  const before = captureNodes(d);
+  write();
+  const inverse = nodeEditInverse(before, captureNodes(d))!;
+  expect(nodeEditInverseProblem(JSON.parse(JSON.stringify(inverse)))).toBeNull();
+  return JSON.parse(JSON.stringify(inverse)) as NodeEditInverse;
+}
+
+describe("revertNodeEdit", () => {
+  it("puts an agent's text edit back, auto name included, and a repeat changes nothing", () => {
+    const t = canvas(), was = get(t.d, t.text)!;
+    const inverse = record(t.d, () => setText(t.d, t.text, "After", A));
+    expect(revertNodeEdit(t.d, inverse, SERVER)).toEqual({ reverted: [t.text], removed: [], skipped: [] });
+    expect(get(t.d, t.text)).toEqual(was);
+    expect(revertNodeEdit(t.d, inverse, SERVER)).toEqual({ reverted: [], removed: [], skipped: [] });
+  });
+
+  it("keeps a value someone wrote since and reverts the rest", () => {
+    const t = canvas(), size = get(t.d, t.text)!.fontSize;
+    const inverse = record(t.d, () => { setStyle(t.d, [t.text], { fontSize: 99, color: "#ff0000" }, A); });
+    setStyle(t.d, [t.text], { color: "#00ff00" }, U);
+    expect(revertNodeEdit(t.d, inverse, SERVER).skipped).toEqual([{ id: t.text, keys: ["color"], why: "changed" }]);
+    expect(get(t.d, t.text)).toMatchObject({ fontSize: size, color: "#00ff00" });
+  });
+
+  it("does not move half way: a node someone moved since keeps its place", () => {
+    const t = canvas();
+    const inverse = record(t.d, () => moveBy(t.d, [t.text], 30, 40, A));
+    const x = get(t.d, t.text)!.left as number;
+    moveBy(t.d, [t.text], 0, 5, U); // only top changes
+    const out = revertNodeEdit(t.d, inverse, SERVER);
+    expect(out.reverted).toEqual([]);
+    expect(out.skipped).toEqual([{ id: t.text, keys: expect.arrayContaining(["left", "top"]), why: "changed" }]);
+    expect(get(t.d, t.text)!.left).toBe(x);
+  });
+
+  it("removes a node the agent added, unless someone changed it since", () => {
+    const t = canvas();
+    let id = "";
+    const inverse = record(t.d, () => { id = addText(t.d, { frameId: t.frame, text: "New", x: 0, y: 0, width: 100, height: 20 }, A); });
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(t.d));
+    setText(copy, id, "Mine now", U);
+    expect(revertNodeEdit(copy, inverse, SERVER).skipped).toEqual([{ id, keys: [], why: "changed" }]);
+    expect(revertNodeEdit(t.d, inverse, SERVER).removed).toEqual([id]);
+    expect(get(t.d, id)).toBeUndefined();
+  });
+
+  it("leaves a locked node alone", () => {
+    const t = canvas();
+    const inverse = record(t.d, () => setText(t.d, t.text, "After", A));
+    setLocked(t.d, [t.text], true, U);
+    expect(revertNodeEdit(t.d, inverse, SERVER).skipped[0]).toMatchObject({ why: "locked" });
+    expect(get(t.d, t.text)!.text).toBe("After");
+  });
+
+  it("refits an auto-fit group after moving its member back", () => {
+    const d = createCanvasDoc();
+    const ids = [0, 1000].map((x, i) => ops.placeItem(d, { itemId: "n" + i, itemKind: "image", x, y: 0 }, U));
+    const g = groupNodes(d, ids, "G", U), width = get(d, g)!.width;
+    const inverse = record(d, () => moveBy(d, [ids[1]!], 500, 0, A));
+    expect(get(d, g)!.width).not.toBe(width);
+    revertNodeEdit(d, inverse, SERVER);
+    expect(get(d, g)!.width).toBe(width);
+    expect(groupIsFit(d, g)).toBe(true);
+  });
+});

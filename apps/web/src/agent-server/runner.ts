@@ -383,7 +383,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
     return `placed ${placed} on ${cid}${alreadyPlaced > 0 ? `, ${alreadyPlaced} already there` : ""}${failed > 0 ? ` (${failed} failed)` : ""}`;
   },
   manage_chrome: "toolbar chrome updated",
-  undo_run: (d) => (d.undone ? "undone" : "nothing undone"),
+  undo_run: (d) => (d.undone ? (d.partial ? "partly undone" : "undone") : "nothing undone"),
   manage_picks: (d) => `${arrLen(d.picks)} picks`,
   create_board: "board created",
   update_board: "board updated",

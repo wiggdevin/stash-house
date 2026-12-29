@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { appGuide } from "./app-guide";
 import { inCanvasOrder } from "./canvas-order";
+import { recordedEdit } from "./edit-record";
 import type { ResearchMemory } from "./research-provenance";
 import type { AgentMcpConfig } from "./config";
 import { CanvasWriteRefused, ToolError } from "./errors";
@@ -734,8 +735,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
       const picked = new Set(ctx.config.context.selectedNodeIds);
       assertEditable(ctx, doc, outsideMoveTargets(doc, input.nodeIds.filter((id) => !picked.has(id)), false), true);
     }
-    moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx));
-    return flushed(ctx, { moved: input.nodeIds }, doc);
+    const { note } = await recordedEdit(ctx, doc, (n) => `Moved ${n} node${n === 1 ? "" : "s"}`, () => moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx)));
+    return flushed(ctx, { moved: input.nodeIds, ...note }, doc);
   },
   async resize_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -743,8 +744,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
       const pid = artGet(doc, input.nodeId, "parentId");
       assertEditable(ctx, doc, typeof pid === "string" && !root(doc, "sections").has(pid) ? [input.nodeId, pid] : [input.nodeId], false);
     } else assertEditable(ctx, doc, [input.nodeId], true);
-    resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx));
-    return flushed(ctx, { resized: input.nodeId }, doc);
+    const { note } = await recordedEdit(ctx, doc, () => "Resized a node", () => resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx)));
+    return flushed(ctx, { resized: input.nodeId, ...note }, doc);
   },
   async explode_node(ctx, input) {
     const doc = needCanvas(ctx);

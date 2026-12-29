@@ -241,9 +241,9 @@ describe("maker canvas tools", () => {
     for (const style of [{ fontItemId: "img-1", fontFamily: "Inter" }, { fontItemId: "" }]) {
       expect([(await updatesDuring(cf.doc, () => H.add_text(cf.ctx, { frameId: ff, text: "x", style }))).unchanged, (await updatesDuring(cf.doc, () => H.set_style(cf.ctx, { nodeIds: [frameChildren(cf.doc, ff)[0]!.id], style }))).unchanged]).toEqual([true, true]);
     }
-    const nid = frameChildren(cf.doc, ff)[0]!.id, bCalls = cf.calls.length;
+    const nid = frameChildren(cf.doc, ff)[0]!.id, bCalls = cf.calls.filter((c) => c !== "/agent/undo").length;
     await H.set_style(cf.ctx, { nodeIds: [nid], style: { fontItemId: null, fontFamily: "Inter Variable" } });
-    expect([frameChildren(cf.doc, ff)[0], cf.calls.length]).toEqual([expect.objectContaining({ fontItemId: null, fontFamily: "Inter Variable" }), bCalls]);
+    expect([frameChildren(cf.doc, ff)[0], cf.calls.filter((c) => c !== "/agent/undo").length]).toEqual([expect.objectContaining({ fontItemId: null, fontFamily: "Inter Variable" }), bCalls]);
 
     const cb = makeCtx(), fb2 = await agentFrame(cb.ctx);
     await H.apply_palette(cb.ctx, { frameId: fb2, swatches: ["#000000", "#ffffff"], addSwatches: true });

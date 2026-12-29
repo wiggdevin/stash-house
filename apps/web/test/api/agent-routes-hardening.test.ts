@@ -770,6 +770,7 @@ describe("API route hardening, receipt recording, and undo", () => {
       expect(event?.type).toBe("receipt");
       if (event?.type === "receipt") {
         expect(event.undoable).toBe(false);
+        expect(event.undone).toBe(true);
       }
     });
   });

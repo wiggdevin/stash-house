@@ -16,7 +16,7 @@ import { readAuthConfig } from "@/lib/auth/config";
 import { requestContext, RequestScopeError } from "@/lib/auth/context";
 import { readJson } from "@/library/server/http";
 import {
-  cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasRestoreGate, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange,
+  cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasRestoreGate, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange, previousRunReceipt,
   parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema, receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas,
   type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
@@ -38,6 +38,7 @@ const ListQuerySchema = z.object({
   scope: z.string().trim().min(1).max(120).optional(),
   runId: z.string().trim().min(1).max(120).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  previous: z.literal("1").optional(),
 });
 
 const UndoBodySchema = z.strictObject({
@@ -479,10 +480,13 @@ interface CanvasUndo {
 /** A fresh canvas undo whose store transaction committed: what it reverted, its plan, and its pending record. */
 interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true }; pending: UndoPending | null }
 const planSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
-  ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored, notApplied: plan.notApplied.slice(0, 2000) });
+  ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored, notApplied: plan.notApplied.slice(0, 2000), ...(plan.skipped.length ? { skipped: plan.skipped } : {}) });
 const pendingSummary = (p: UndoPending, canvasId: string) => ({ canvasId, restored: p.restored, reparented: p.reparented, alreadyRestored: 0 });
-const undoneAnswer = (u: CanvasUndo, restored: unknown[], canvas: Record<string, unknown>) =>
-  answer(200, "undone", { ok: true, undone: true, summary: `Undid: ${u.receipt.summary}`, restored, canvas });
+const undoneAnswer = (u: CanvasUndo, restored: unknown[], canvas: Record<string, unknown>) => {
+  const skipped = (canvas.skipped as UndoConflict[] | undefined) ?? [];
+  const summary = skipped.length ? `Partly undid: ${u.receipt.summary} (kept what changed since on ${new Set(skipped.map((s) => s.id)).size} node(s))` : `Undid: ${u.receipt.summary}`;
+  return answer(200, "undone", { ok: true, undone: true, summary, restored, canvas, ...(skipped.length ? { partial: true, conflicts: skipped } : {}) });
+};
 
 /**
  * A receipt with canvas changes. Its undo either finishes whole or stays resumable; it is never marked undone half
@@ -928,6 +932,7 @@ export const GET = apiRoute(path, "GET", (req) => {
   const query = parseQuery(req, ListQuerySchema);
   if (!query.ok) return query.res;
   const store = new ReceiptStore(storeOf(req));
+  if (query.data.previous) return previousRunReceipt(req, store);
   const limit = query.data.limit ?? 50;
   let list = query.data.runId ? store.listByRun(query.data.runId) : store.list(query.data.scope, limit);
   if (query.data.runId) {

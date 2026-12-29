@@ -421,6 +421,6 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     bad(WORKSPACE_AGENT_TOOL_INPUTS.manage_chrome, { action: "reorder_tools" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.update_component, { artifactId: "cmp_1" });
     bad(WORKSPACE_AGENT_TOOL_INPUTS.video_to_component, { itemId: "v1", runtime: "react" });
-    bad(WORKSPACE_AGENT_TOOL_INPUTS.undo_run, {});
+    expect(WORKSPACE_AGENT_TOOL_INPUTS.undo_run.safeParse({}).success).toBe(true); // the chat's latest undoable reply
   });
 });

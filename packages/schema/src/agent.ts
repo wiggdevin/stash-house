@@ -322,7 +322,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema,
     origin: ClientCommandOriginSchema.optional(), expiresInMs: z.number().int().min(1).max(120_000).optional(), issuedAt: z.iso.datetime().optional(),
   }),
-  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
+  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative(), undone: z.literal(true).optional() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
 
