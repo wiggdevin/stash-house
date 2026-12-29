@@ -26,7 +26,7 @@ export function realSourceSet(storeScope: StoreScope, ids: Iterable<string> = []
   return set;
 }
 
-export function recentSourceSet(storeScope: StoreScope, ids: Iterable<string> = [], max = 200): Set<string> {
+export function recentSourceSet(storeScope: StoreScope, ids: Iterable<string> = [], max = 1000): Set<string> {
   const set = realSourceSet(storeScope), add = set.add.bind(set);
   set.add = (id: string) => { set.delete(id); add(id); while (set.size > max) set.delete(set.values().next().value as string); return set; };
   for (const id of ids) set.add(id);
