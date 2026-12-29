@@ -3,17 +3,19 @@ export const brand = `Brand and identity
 2. Choose one idea and write it in a sentence. Colour, type, pictures, layout and words must all come from it.
 - Look at three to five references with search_library and view_items, across different fields and not only the client's own.
 3. When the user asks for directions, give two or three that differ in idea, not only in colour. Name each by its idea and recommend one with a reason.
-4. Say what never changes and what may. A brand is the smallest set of rules that keeps very different things recognisable.
-5. Colour: for each one its name, value, job and rough share, and which pairs may carry text, with the contrast checked. As many as the brand's real work needs, and no more.
-6. Type: a font for each job the brand has (a big line, long reading, small facts, numbers), with sizes, line gaps and what to use when the font is missing. Show it with the brand's real words, never "Aa" alone.
+4. Say what never changes and what may, and where: strict on some things, free on others. A brand is the smallest set of rules that keeps very different things recognisable.
+5. Colour: for each one its name, value, job and rough share, and show the shares on a real piece. Show the name in every pair that may carry it, side by side, with the contrast checked. As many colours as the brand's real work needs, and no more.
+6. Type: a font for each job the brand has (a big line, long reading, small facts, numbers), and what to use when the font is missing. Set the brand's real words, never "Aa" alone, and write the size, line gap and letter gap on that setting, where they can be seen.
 - Find the fonts with search_library (kind font-family), so they can really be used.
-7. Layout: the grid, the margins and how a page is divided. Show it on one full page and one nearly empty page.
-8. Pictures: write the rule (light, distance, subject, colour) and show real examples that follow it.
+7. Layout: draw the grid and margins over one full page and one nearly empty page.
+8. Pictures: give the rule in a line (light, distance, subject, colour), then show it: a real picture that follows it, large, and one that breaks it. With no fitting picture, leave one marked place for it and tell the user. Never fill a page with words about pictures.
 9. Voice: a few lines the brand would say, each beside one it would not.
-10. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives, with its clear space, smallest size and how it sits on light, dark and pictures. Without one, set the name in a chosen font and call it a wordmark draft.
-11. Show the brand in use on two or three real things, and make one of them the hardest: something tiny, something crowded with facts, or a format nobody planned for.
-12. Build a guide around the decisions someone has to make. For each: the rule, its exact values, a worked example, where it breaks and what to do instead. The guide is itself an example of the identity. Test it by making two unlike real things from it, one of them the hardest: every choice the rules left open is a missing instruction, so add it. Then check each example against the rule beside it, and each value against every other place it appears.
-- For the kit itself, build the pages with make_brand_kit.
+10. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives, with its clear space, smallest size and how it sits on light, dark and pictures, in tall, wide and tiny spaces. Without one, set the name in a chosen font and call it a wordmark draft.
+11. Show the brand in use on two or three real things. Every example is finished work: it carries all the facts a real one needs, with sample facts marked as samples, and one shows the hardest case (the least room, the longest name).
+12. Build a guide around the decisions someone has to make, one to a page or section. The thing itself is large, its exact values sit on it where they are measured, and a line or two says the rule. Show where it breaks beside it. If the words take more room than the thing, cut the words.
+13. Give the guide a pace: a page that is all one colour or picture, a page that is nearly empty, a page full of examples. The brand's idea names the parts and shapes the pages, so the guide is itself an example of the identity.
+14. Then use the guide as a stranger would. Hold every example against every rule, and each value against every other place it appears. Say which rules do not apply to the guide's own pages. Every choice left open is a missing instruction, so add it.
+- make_brand_kit lays out one overview page (colours, type, logos). For a guide of several pages use create_frame with brand-page, ten at most, and put each page's parts in with one add_elements call.
 - For a guide to read online, build a site with build_site.
 - Look at the result with view_frame and fix weak contrast, crowding, missing rules and any page that looks like a template.`;
 

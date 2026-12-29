@@ -265,6 +265,13 @@ describe("skill text", () => {
     expect(skillText("website", null)).toContain('data-sc-clip-map="travel"');
   });
 
+  it("sends a guide of several pages to frames, as make_brand_kit lays out only one", () => {
+    const text = skillText("brand", null);
+    expect(text).toContain("make_brand_kit lays out one overview page");
+    expect(text).toContain("For a guide of several pages use create_frame with brand-page");
+    expect(text).not.toContain("build the pages with make_brand_kit");
+  });
+
   it("stays short enough to send with every message", () => {
     for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
   });
