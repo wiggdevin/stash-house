@@ -1,6 +1,6 @@
 // @vitest-environment node
 import sharp from "sharp";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
 import { type PageLike, resolveChromium } from "@stash/maker/export";
@@ -225,8 +225,9 @@ it.skipIf(!resolveChromium())("names words a box closes over on one side, though
 it.skipIf(!resolveChromium())("sees words whose own element has no box, unless they are hidden", async () => {
   const f = setup();
   const under = (words: string, word: string) => `<div class="relative h-40 text-6xl">${words}<p class="absolute left-0 top-0">${word} lies across</p></div>`;
-  await f.write(under('<p class="contents">Title</p><p class="contents invisible">Hidden</p>', "This") + under('<div class="contents overflow-hidden"><p>Wrapped</p></div>', "That"));
-  expect(await motionOff(f)).toEqual(['With motion off, "Title" lies on "This lies across".', 'With motion off, "Wrapped" lies on "That lies across".']);
+  await f.write(under('<p class="contents">Title</p><p class="contents invisible">Hidden</p>', "This") + under('<div class="contents overflow-hidden"><p>Wrapped</p></div>', "That")
+    + under('<div class="invisible"><span class="contents visible">Shown again</span></div>', "It"));
+  expect(await motionOff(f)).toEqual(['With motion off, "Title" lies on "This lies across".', 'With motion off, "Wrapped" lies on "That lies across".', 'With motion off, "Shown again" lies on "It lies across".']);
 }, 60000);
 
 it.skipIf(!resolveChromium())("finds words on the words they are nested in, and lets a heading with a coloured span be", async () => {
@@ -265,6 +266,34 @@ it.skipIf(!resolveChromium())("keeps the sheet when the motion-off check fails, 
     const { bytes, facts } = await pageSheet(broken, { width: 1440, height: 900 });
     expect([(await sharp(bytes).metadata()).format, facts.motionOff]).toEqual(["jpeg", [unfinished]]);
   });
+}, 60000);
+
+it("does not wait for a page that no longer answers, and lets it fail later in silence", async () => {
+  const evaluate = async () => 0;
+  const check = (emulateMedia: () => Promise<void>) => motionOffProblems({ evaluate, emulateMedia } as unknown as PageLike, 2000, 20);
+  expect(await check(() => new Promise(() => {}))).toEqual([unfinished]);
+  // a rejection nobody handles would fail the run
+  expect(await check(() => new Promise((_, fail) => setTimeout(fail, 40, new Error("gone"))))).toEqual([unfinished]);
+  await new Promise((done) => setTimeout(done, 60));
+}, 5000);
+
+it.skipIf(!resolveChromium())("shows a finished sheet though the page dies right after it, but not once the view is out of time or the run is over", async () => {
+  let shots = 0, atLast = () => {};
+  // this page has one stop, so its second picture is the one the renderer takes after the sheet
+  const f = setup({ atShot: async (tab) => { if (++shots === 2) { atLast(); await tab.close(); } } });
+  await f.write("<p>Page</p>");
+  const look = async (site: object = { whole: true }) => { shots = "whole" in site ? 0 : 1; return (await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 1440, ...site } }))) as ImageResult; };
+  const seen = await look();
+  expect(seen.meta).toMatchObject({ skipped: [], shown: [{ site: { stops: 1 } }] });
+  expect((await sharp(Buffer.from(seen.images[0]!.data, "base64")).metadata()).width).toBe(1440 + 24);
+  // a view that is not a sheet has nothing to show without that picture
+  expect((await look({})).meta).toMatchObject({ shown: [], skipped: [{ reason: expect.stringContaining("could not be rendered") }] });
+  const deadline = new AbortController(), timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  atLast = () => deadline.abort();
+  try { expect((await look()).meta).toMatchObject({ shown: [], skipped: [{ reason: expect.stringContaining("ran out of time") }] }); } finally { timeout.mockRestore(); }
+  atLast = () => { f.run.closed = true; };
+  await expect(look()).rejects.toThrow();
+  expect(shots).toBe(2);
 }, 60000);
 
 it.skipIf(!resolveChromium())("says so when a page has too much to compare, even with nothing found", async () => {

@@ -7,6 +7,8 @@ const MOTION_OFF_MAX = 8;
 const PAIRS_MAX = 2_000_000;
 /** Longest the check looks at a page. The sheet before it may have taken half the time one render has. */
 const TIME_MAX_MS = 2000;
+/** Longest the whole check is waited for, also on a page that no longer answers and so cannot watch its own time. */
+const WAIT_MAX_MS = 4000;
 /** Said whenever the check fails or stops early, so that a page it did not finish never passes for a clean one. */
 export const MOTION_OFF_UNFINISHED = "The motion-off check could not be finished, so there may be problems it does not name.";
 
@@ -14,7 +16,14 @@ export const MOTION_OFF_UNFINISHED = "The motion-off check could not be finished
  * What a visitor who turned motion off cannot read on this page: words that lie on other words, and words whose box
  * has closed over them. Scenes that take turns on one screen all show at once with motion off, so this is where they pile up.
  */
-export async function motionOffProblems(page: PageLike, timeMax = TIME_MAX_MS): Promise<string[]> {
+export async function motionOffProblems(page: PageLike, timeMax = TIME_MAX_MS, waitMax = WAIT_MAX_MS): Promise<string[]> {
+  let timer: NodeJS.Timeout | undefined;
+  // the race also takes in a check that fails after it was given up on
+  try { return await Promise.race([check(page, timeMax), new Promise<string[]>((done) => { timer = setTimeout(done, waitMax, [MOTION_OFF_UNFINISHED]); })]); }
+  finally { clearTimeout(timer); }
+}
+
+async function check(page: PageLike, timeMax: number): Promise<string[]> {
   if (!page.evaluate || !page.emulateMedia) return [];
   await page.emulateMedia({ reducedMotion: "reduce" });
   try {
@@ -59,7 +68,7 @@ export async function motionOffProblems(page: PageLike, timeMax = TIME_MAX_MS): 
         const own = node.parentElement, text = (node.nodeValue ?? "").replace(/\s+/g, " ").trim();
         if (!text || !own || own.closest("script,style,[popover],.ios-icon")) continue;
         const el = boxed(own), style = getComputedStyle(own);
-        if (!el || style.visibility !== "visible" || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        if (!el || style.visibility !== "visible" || !el.checkVisibility({ opacityProperty: true })) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         const view = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
