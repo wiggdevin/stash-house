@@ -6,9 +6,9 @@ import { addText, createFrame, setFrameMake } from "@stash/doc";
 import { tempStore } from "../server/helpers";
 
 const dir = tempStore("connect-natural");
-const view = vi.hoisted(() => ({ frames: [] as unknown[][], items: [] as unknown[], runs: [] as unknown[], fail: null as Error | null }));
+const view = vi.hoisted(() => ({ frames: [] as unknown[][], items: [] as unknown[], runs: [] as unknown[], fail: null as Error | null, answer: { images: [] as object[], skipped: [] as object[] } }));
 vi.mock("@/agent-server/view", () => ({
-  viewItems: async (...args: unknown[]) => { view.items.push(args[2]); return { images: [], skipped: [] }; },
+  viewItems: async (...args: unknown[]) => { view.items.push(args[2]); return view.answer; },
   viewFrames: async (...args: unknown[]) => { view.frames.push(args); view.runs.push(args[0]); if (view.fail) throw view.fail; return { images: [], skipped: [] }; },
 }));
 let doc: Doc;
@@ -55,7 +55,7 @@ function accessFor(token: string) {
 }
 
 beforeEach(() => {
-  doc = new Doc(); resetBrokerForTests(); view.frames.length = 0; view.items.length = 0; view.runs.length = 0; view.fail = null;
+  doc = new Doc(); resetBrokerForTests(); view.frames.length = 0; view.items.length = 0; view.runs.length = 0; view.fail = null; view.answer = { images: [], skipped: [] };
   vi.stubEnv("STASH_ENABLE_BYOA", "1"); vi.stubEnv("STASH_WEB_PORT", "5580"); vi.stubEnv("STASH_SYNC_PORT", "5581");
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "missing" }, { status: 404 })));
 });
@@ -151,6 +151,25 @@ describe("Connect natural ergonomics, caps, views & ownership", () => {
     expect(await message(lbTok, "build_site", site)).toMatch(/lifetime siteBuilds.*0 views.*0 siteBuilds/i);
     const infoTxt = (await result(lbTok, "get_connection")).text;
     expect(JSON.parse(infoTxt.slice(infoTxt.indexOf("{")))).toMatchObject({ lifetime: { views: { max: 32, left: 0 }, siteBuilds: { max: 8, left: 0 }, calls: { max: 300, left: 257 } }, limits: { views: { left: 8 }, siteBuilds: { left: 4 } } });
+  });
+
+  it("counts the pairing's lifetime views before it suggests another look, also after the minute has reset", async () => {
+    view.answer = {
+      images: [{ itemId: "page", part: null, title: "Page", width: 10, height: 10, mimeType: "image/jpeg", data: "/9j/2Q==", longPage: { width: 390, height: 8000, stops: 8, columns: 4 } }],
+      skipped: [{ itemId: "other", part: null, reason: "this page has 8 stops", again: "Ask for 1 to 8 in another call" }],
+    };
+    const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now), { token } = pair("mcp", false, true);
+    accessFor(token).c.spent.views = 30;
+    const look = async () => { const { text } = await result(token, "view_items", { items: [{ itemId: "page" }] }); return { text, meta: JSON.parse(text.slice(text.indexOf("{"))) as { viewsLeft: number } }; };
+    const before = await look();
+    expect(before.meta.viewsLeft).toBe(1);
+    expect(before.text).toMatch(/call view_items again with stops.*Ask for 1 to 8 in another call/s);
+    clock.mockReturnValue(now + 60_000);
+    const last = await look();
+    expect(last.meta).toMatchObject({ viewsLeft: 0, skipped: [{ itemId: "other", reason: "this page has 8 stops" }] });
+    expect(last.text).not.toMatch(/again|another call/);
+    clock.mockReturnValue(now + 120_000);
+    expect(await message(token, "view_items", { items: [{ itemId: "page" }] })).toMatch(/lifetime views.*0 views.*8 siteBuilds/i);
   });
 
   it("enforces site/make ownership, read-only selection errors, view refunds, scroll forwarding, and search hints", async () => {

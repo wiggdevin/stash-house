@@ -38,9 +38,9 @@ const NOT_SEEN = "you did not see it", SITE_PREVIEW = `a live preview this rende
 const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
 interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
-interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string }[]; }
+interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string; again?: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
-interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string }[]; }
+interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string; again?: string }[]; }
 interface FrameViewDeps { read?: (canvasId: string, frameId: string) => Promise<FrameSnapshot | null>; render?: typeof renderPage; mediaBytes?: (run: LiveRun, snap: FrameSnapshot) => number; }
 
 const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -181,7 +181,11 @@ function acceptJpeg(
 /** Room one long page may always use, so a full call skips it to the next call rather than showing it unreadably small. */
 const LONG_PAGE_MIN_BYTES = 180_000;
 const CLIP_KINDS: ReadonlySet<string> = new Set(["video", "motion", "gif"]);
-const NOT_LONG = "stops works only on a long picture, which this is not. View it in another call without stops";
+/** A reason with the words that send the agent back for another look. Only the agent package says them, and only while such a look is left. */
+type Hinted = readonly [reason: string, again?: string];
+const AGAIN = "View it in another call", LATE: Hinted = ["this view ran out of time", "Retry in another call"], FULL = "the byte cap for one call is reached";
+const NOT_LONG: Hinted = ["stops works only on a long picture, which this is not", `${AGAIN} without stops`];
+const marked = (reason: string, again?: string) => ({ reason, ...(again ? { again } : {}) });
 
 /** `shrink` is for tests: a caller that brings its own gets exactly that for every still, long pages included. */
 export async function viewItems(
@@ -197,8 +201,8 @@ export async function viewItems(
   for (const [n, it] of items.slice(0, VIEW_MAX_ITEMS).entries()) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
-    const part = it.part ?? null, skip = (reason: string) => out.skipped.push({ itemId: it.itemId, part, reason });
-    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    const part = it.part ?? null, skip = (...why: Hinted) => out.skipped.push({ itemId: it.itemId, part, ...marked(...why) });
+    if (deadline.aborted) { skip(...LATE); continue; }
     const item = findItem(it.itemId, store);
     if (!item) { skip("item not found"); continue; }
     let tempDir: string | null = null;
@@ -206,21 +210,21 @@ export async function viewItems(
       const video = resolveVideoMedia(item, part, store);
       // The declared kind counts too, so a clip whose file is missing is still a clip. A clip's cover is its poster, never a page.
       const clip = !!video || CLIP_KINDS.has((part ? assetAt(item, part)?.kind : item.kind) ?? ""), poster = clip || (part === "cover" && CLIP_KINDS.has(item.kind));
-      if (poster && it.stops) { skip(NOT_LONG); continue; }
+      if (poster && it.stops) { skip(...NOT_LONG); continue; }
       const sampled = video?.kind === "local" ? await sampleMotion(video.file, it.motion, stop).catch(() => null) : null;
       assertActive(run, stop);
       let jpeg: Uint8Array | undefined, motion: MotionEvidence | undefined, longPage: ViewedImage["longPage"];
       if (sampled) ({ jpeg, motion } = sampled);
       else if (it.motion) {
-        skip(video?.kind === "local" ? "sampling this window failed or returned no frames. Retry a shorter window inside the clip" : "this window has no accessible local source. Motion was not inspected");
+        if (video?.kind === "local") skip("sampling this window failed or returned no frames", "Retry a shorter window inside the clip");
+        else skip("this window has no accessible local source. Motion was not inspected");
         continue;
       } else {
         if (clip) {
           motion = {
             kind: "still",
-            reason: video?.kind === "local" ? "motion sampling failed or found only one frame (size, time or decode limit). Only a still was returned. Try a shorter motion window"
-              : video?.kind === "remote" ? "remote motion was not fetched. Only the local still was returned"
-              : "the local motion source could not be resolved. Only a still was returned",
+            ...(video?.kind === "local" ? marked("motion sampling failed or found only one frame (size, time or decode limit). Only a still was returned", "Try a shorter motion window")
+              : marked(video?.kind === "remote" ? "remote motion was not fetched. Only the local still was returned" : "the local motion source could not be resolved. Only a still was returned")),
           };
         }
         let imageFile: string;
@@ -238,10 +242,10 @@ export async function viewItems(
         }
         const page = shrink || poster ? null : await longPageOf(imageFile, VIEW_MAX_SIDE, VIEW_MAX_INPUT_BYTES);
         assertActive(run, stop);
-        if (it.stops && !page) { skip(NOT_LONG); continue; }
+        if (it.stops && !page) { skip(...NOT_LONG); continue; }
         if (page) {
           const shownStops = it.stops && [...new Set(it.stops)].sort((a, b) => a - b);
-          if (shownStops && shownStops.at(-1)! > page.stops) { skip(`this page has ${page.stops} stops. Ask for 1 to ${page.stops} in another call`); continue; }
+          if (shownStops && shownStops.at(-1)! > page.stops) { skip(`this page has ${page.stops} stops`, `Ask for 1 to ${page.stops} in another call`); continue; }
           // An even share of what is left, so one page never takes the room of the others in the call.
           const share = Math.floor((VIEW_MAX_BYTES - bytes) / (Math.min(items.length, VIEW_MAX_ITEMS) - n));
           try {
@@ -260,21 +264,22 @@ export async function viewItems(
       if (!authority()) throw new RequestScopeError(403);
       const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
-      if (accepted === "cap") { skip("the byte cap for one call is reached; view it in another call"); continue; }
+      if (accepted === "cap") { skip(FULL, AGAIN); continue; }
       bytes = accepted.bytes;
       out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), ...(longPage ? { longPage } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e) || (e instanceof AgentHttpError && e.status === 501)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
       if (!authority()) throw new RequestScopeError(403);
-      skip(deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+      if (deadline.aborted) skip(...LATE); else skip(e instanceof AgentHttpError ? e.message : "the image could not be read");
     } finally { if (tempDir) await rmDir(tempDir); }
   }
   return out;
 }
 
 interface ViewedAttachment { attachment: number; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
-interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; delivery: string; }
+/** `looksLeft` is this run's own allowance for attachments, which only the server counts. */
+interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string; again?: string }[]; delivery: string; looksLeft: number; }
 
 /**
  * The images the user attached to this run's message, by position (1-based), downscaled like items. Only the run they
@@ -293,16 +298,16 @@ export async function viewAttachments(
   if (!held?.handles.length) throw new AgentHttpError(404, "no images are attached to this message");
   if (held.views >= VIEW_MAX_ATTACHMENT_CALLS) throw new AgentHttpError(429, `this run may view its attached images at most ${VIEW_MAX_ATTACHMENT_CALLS} times`);
   held.views++;
-  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "" }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
+  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "", looksLeft: 0 }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
   const scope = { workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId };
   let bytes = 0;
   for (const n of [...new Set(positions)]) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
-    const skip = (reason: string) => out.skipped.push({ attachment: n, reason });
+    const skip = (...why: Hinted) => out.skipped.push({ attachment: n, ...marked(...why) });
     const handle = held.handles[n - 1];
     if (!handle) { skip(`there is no attachment ${n}; this message has ${held.handles.length}`); continue; }
-    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    if (deadline.aborted) { skip(...LATE); continue; }
     try {
       const { file } = readRunAttachment(scope, handle, run.runId);
       const jpeg = await shrink(file, stop);
@@ -310,18 +315,19 @@ export async function viewAttachments(
       if (!authority()) throw new RequestScopeError(403);
       const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
-      if (accepted === "cap") { skip(`the byte cap for one call is reached; call view_items with attachments: [${n}]`); continue; }
+      if (accepted === "cap") { skip(FULL, `Call view_items with attachments: [${n}]`); continue; }
       bytes = accepted.bytes;
       out.images.push({ attachment: n, width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
-      skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again"
-        : deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+      if (deadline.aborted && !(e instanceof EphemeralExpired)) skip(...LATE);
+      else skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again" : e instanceof AgentHttpError ? e.message : "the image could not be read");
     }
   }
   // Recorded only after the whole call, so a call that fails half way records nothing it did not return.
   out.delivery = `dv_${randomBytes(16).toString("hex")}`;
+  out.looksLeft = VIEW_MAX_ATTACHMENT_CALLS - held.views;
   held.deliveries.set(out.delivery, {
     positions: out.images.map((i) => i.attachment),
     hashes: out.images.map((i) => createHash("sha256").update(Buffer.from(i.data, "base64")).digest("hex")),
@@ -395,8 +401,8 @@ export async function viewFrames(
   let bytes = 0;
   for (const frameId of [...new Set(frameIds)].slice(0, VIEW_MAX_FRAMES)) {
     assertActive(run, signal);
-    const skip = (reason: string) => out.skipped.push({ frameId, reason });
-    if (deadline.aborted) { skip(`this call ran out of time before this frame, so ${NOT_SEEN}; view it in another call`); continue; }
+    const skip = (...why: Hinted) => out.skipped.push({ frameId, ...marked(...why) });
+    if (deadline.aborted) { skip(`this call ran out of time before this frame, so ${NOT_SEEN}`, AGAIN); continue; }
     let snap: FrameSnapshot | null;
     try { snap = await (deps.read ?? readFrame)(canvasId, frameId); }
     catch { assertActive(run, signal); skip(`the canvas could not be read for this frame, so ${NOT_SEEN}`); continue; }
@@ -448,15 +454,15 @@ export async function viewFrames(
     } catch (e) {
       assertActive(run, signal);
       if (e instanceof ExportUnavailableError) throw new AgentHttpError(503, "no headless browser on this machine to render frames");
-      skip(e instanceof ExportBusyError || e instanceof SnapshotLimitError ? `the renderer is busy, so ${NOT_SEEN}; try again in a moment`
-        : deadline.aborted ? `the render ran out of time, so ${NOT_SEEN}`
+      if (e instanceof ExportBusyError || e instanceof SnapshotLimitError) skip(`the renderer is busy, so ${NOT_SEEN}`, "Try again in a moment");
+      else skip(deadline.aborted ? `the render ran out of time, so ${NOT_SEEN}`
         : e instanceof ExportLimitError ? `it could not be rendered (${e.message.slice(0, 120)}), so ${NOT_SEEN}` : `it could not be rendered, so ${NOT_SEEN}`);
       continue;
     }
     assertActive(run, signal);
     const accepted = acceptJpeg(jpeg, bytes, (whole ? SHEET_SIDE : VIEW_MAX_SIDE) + 1);
     if (accepted === "invalid") { skip(`the render came back empty or invalid, so ${NOT_SEEN}`); continue; }
-    if (accepted === "cap") { skip(`the byte cap for one call is reached, so ${NOT_SEEN}; view it in another call`); continue; }
+    if (accepted === "cap") { skip(`${FULL}, so ${NOT_SEEN}`, AGAIN); continue; }
     bytes = accepted.bytes;
     out.images.push({ frameId, ...(facts ? { site: facts } : {}), ...(timesMs ? { frameTimesMs: timesMs } : {}), name: snap.frame.name, width: accepted.width, height: accepted.height, mimeType: "image/jpeg", data: accepted.data });
   }

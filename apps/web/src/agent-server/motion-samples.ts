@@ -7,7 +7,7 @@ export const VIEW_VIDEO_MAX_PIXELS = 16_777_216, VIEW_VIDEO_FORMAT_WHITELIST = "
 const LIMIT = 1800, PIXELS = 32 * 18;
 
 export type MotionEvidence =
-  | { kind: "still"; reason: string }
+  | { kind: "still"; reason: string; again?: string }
   | { kind: "sampled"; columns: number; frameTimesMs: number[]; analyzedFrames: number; largestChangesMs: number[]; lastFrameMs: number; coverage: "clip" | "window" | "partial"; resumeAtMs?: number };
 export type MotionSample = { jpeg: Buffer; motion: Extract<MotionEvidence, { kind: "sampled" }> };
 type MotionSampleResult = ({ ok: true } & MotionSample) | { ok: false; reason: "unavailable" | "too_large" | "window_empty" | "failed" };

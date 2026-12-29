@@ -23,6 +23,7 @@ type LiveRun = import("@/agent-server/state").LiveRun;
 
 const scope = fixtureScope(), GAP = 12, RUN = "r_" + "e".repeat(32);
 const run = (extra: Partial<LiveRun> = {}) => ({ runId: RUN, views: 0, storeScope: scope, tools: new Set(["view_items"]), ...extra }) as unknown as LiveRun;
+const NOT_LONG = ["stops works only on a long picture, which this is not", "View it in another call without stops"];
 /** The plain view needs sips or ffmpeg. The sheet of a long page needs neither. */
 const converter = process.platform === "darwin" || !!resolveFfmpeg();
 const realTmp = process.env.TMPDIR;
@@ -82,7 +83,7 @@ describe("long pages in view_items", () => {
     const id = await page(1366, 9374), plain = await page(1000, 700);
     const clip = getStore(scope).putItem(buildUserItem({ kind: "video", title: "Clip", payload: { media: { root: "remote", url: "https://cdn.example.test/clip.mp4" } } })).id;
     const out = await viewItems(scope, run(), [{ itemId: id, stops: [1, 8] }, { itemId: plain, stops: [1] }, { itemId: clip, stops: [1] }, { itemId: id, stops: [7] }]);
-    expect(out.skipped.map((s) => s.reason)).toEqual(["this page has 7 stops. Ask for 1 to 7 in another call", expect.stringMatching(/only on a long picture.*another call without stops/), expect.stringMatching(/only on a long picture/)]);
+    expect(out.skipped.map((s) => [s.reason, s.again])).toEqual([["this page has 7 stops", "Ask for 1 to 7 in another call"], NOT_LONG, NOT_LONG]);
     expect(out.images.map((i) => i.longPage?.shownStops)).toEqual([[7]]);
   });
 
@@ -96,7 +97,7 @@ describe("long pages in view_items", () => {
 
     const posters = [null, "cover", "assets[0]", "assets[1]"], close = await viewItems(scope, run(), posters.map((part) => ({ itemId: clip, part, stops: [1] })));
     expect(close.images).toEqual([]);
-    expect(close.skipped).toEqual(posters.map((part) => ({ itemId: clip, part, reason: expect.stringMatching(/only on a long picture/) })));
+    expect(close.skipped).toEqual(posters.map((part) => ({ itemId: clip, part, reason: NOT_LONG[0], again: NOT_LONG[1] })));
     // A picture among the clip's assets, and the cover of an item that is no clip, are still pages.
     const pages = await viewItems(scope, run(), [{ itemId: clip, part: "assets[2]" }, { itemId: still, part: "cover", stops: [1] }]);
     expect(pages.images.map((i) => i.longPage?.height)).toEqual([8000, 8000]);
@@ -123,12 +124,25 @@ describe("long pages in view_items", () => {
     for (const i of out.images) expect(i.height).toBeGreaterThan(500);
   });
 
-  it("always sends a new JPEG without the original's metadata, turned the way it is meant to be seen", async () => {
-    // Stored on its side with an orientation tag, as a camera would.
-    const id = save(await ramp(600, 3000).rotate(-90).jpeg().withExif({ IFD0: { ImageDescription: "private-note" } }).withMetadata({ orientation: 6 }).toBuffer(), 600, 3000);
-    const image = (await viewItems(scope, run(), [{ itemId: id }])).images[0]!, { stops, columns } = image.longPage!;
+  it("shows a long picture stored turned as an ordinary one, right way up", async () => {
+    // Stored on its side with an orientation tag, as a camera would. Cutting it would mean turning the whole of it for every stop.
+    const id = save(await ramp(600, 3000).rotate(-90).jpeg().withMetadata({ orientation: 6 }).toBuffer(), 600, 3000);
+    expect(await longPageOf(fileOf(id), VIEW_MAX_SIDE, 1e9)).toBeNull();
+    expect((await viewItems(scope, run(), [{ itemId: id, stops: [1] }])).skipped).toEqual([{ itemId: id, part: null, reason: NOT_LONG[0], again: NOT_LONG[1] }]);
+    if (!converter) return;
+    const image = (await viewItems(scope, run(), [{ itemId: id }])).images[0]!;
+    expect(image).not.toHaveProperty("longPage");
+    expect(bytesOf(image).equals(Buffer.from(await downscale(fileOf(id))))).toBe(true);
+    // ffmpeg turns the picture itself; sips keeps the tag that says how to turn it. Read as the tag says, both stand up.
+    const { data, info } = await sharp(bytesOf(image)).autoOrient().raw().toBuffer({ resolveWithObject: true });
+    expect(info.height).toBeGreaterThan(info.width * 4);
+    expect(data[info.channels * info.width * 2]!).toBeLessThan(data[info.channels * info.width * (info.height - 3)]!);
+  });
+
+  it("always sends a new JPEG without the original's metadata", async () => {
+    const id = save(await ramp(600, 3000).jpeg().withExif({ IFD0: { ImageDescription: "private-note" } }).toBuffer(), 600, 3000);
+    const image = (await viewItems(scope, run(), [{ itemId: id }])).images[0]!;
     expect(image.longPage).toMatchObject({ width: 600, height: 3000 });
-    expect(await depth(image, columns, Math.ceil(stops / columns), 0)).toBeLessThan(await depth(image, columns, Math.ceil(stops / columns), stops - 1));
     expect((await sharp(bytesOf(image)).metadata()).exif).toBeUndefined();
     expect(bytesOf(image).includes("private-note")).toBe(false);
   });

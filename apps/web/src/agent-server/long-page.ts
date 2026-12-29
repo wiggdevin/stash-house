@@ -25,7 +25,7 @@ export function cutPage(width: number, height: number, side: number): LongPage |
   return best.width ? { width, height, stops: best.stops, columns: best.columns } : null;
 }
 
-const open = (file: string) => sharp(file, { limitInputPixels: MAX_PIXELS }).timeout({ seconds: SECONDS }).autoOrient();
+const open = (file: string) => sharp(file, { limitInputPixels: MAX_PIXELS }).timeout({ seconds: SECONDS });
 /** sharp cannot be stopped part way, so an ended run stops waiting for it; its own time limit ends the work. */
 const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T> => (!signal ? work
   : Promise.race([work, new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener("abort", () => reject(signal.reason), { once: true }); })]));
@@ -34,8 +34,9 @@ const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T> =>
 export async function longPageOf(file: string, side: number, maxInputBytes: number): Promise<LongPage | null> {
   try {
     if ((await stat(file)).size > maxInputBytes) return null;
-    const { width, height } = (await sharp(file, { limitInputPixels: MAX_PIXELS }).metadata()).autoOrient;
-    return width * height <= MAX_PIXELS ? cutPage(width, height, side) : null;
+    const { width, height, orientation = 1 } = await sharp(file, { limitInputPixels: MAX_PIXELS }).metadata();
+    // A picture stored turned would be decoded and turned whole again for every stop, so it stays an ordinary view.
+    return orientation === 1 && width * height <= MAX_PIXELS ? cutPage(width, height, side) : null;
   } catch { return null; }
 }
 
