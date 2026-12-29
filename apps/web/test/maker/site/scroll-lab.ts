@@ -181,6 +181,7 @@ export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = 
   };
   const rev = () => new MakeStore(getStore(storeScope)).get(makeId)!.rev;
   const html = () => readFileSync(join(makePath(makeId, "site/r" + rev()).abs, "index.html"), "utf8");
+  const css = () => readFileSync(join(makePath(makeId, "site/r" + rev()).abs, "styles.css"), "utf8");
   const write = (html = hero) =>
     T.build_site(
       ctx,
@@ -206,5 +207,5 @@ export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = 
     ctx.budget = { generations: 0, removals: 0, views: 8 };
     return run;
   }
-  return { ctx, run, frameId, makeId, write, read, html, edit, open, render, rev, restart };
+  return { ctx, run, frameId, makeId, write, read, html, css, edit, open, render, rev, restart };
 }

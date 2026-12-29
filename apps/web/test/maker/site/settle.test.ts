@@ -125,15 +125,17 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     expect(films[0]!.later).toBeGreaterThan(films[0]!.at);
   }, 30_000);
 
-  it("leaves an endless loop turning", async () => {
+  it("leaves an endless loop turning, and ends one that turns once", async () => {
     const loops: { state: string; moved: boolean }[][] = [];
     const f = setup({ atShot: async (tab) => loops.push(await tab.evaluate(async () => {
-      const turning = document.getAnimations().filter((a) => a.effect!.getComputedTiming().endTime === Infinity), before = turning.map((a) => Number(a.currentTime));
+      const turning = document.getAnimations().filter((a) => a instanceof CSSAnimation), before = turning.map((a) => Number(a.currentTime));
       await new Promise((done) => setTimeout(done, 100));
       return turning.map((a, i) => ({ state: a.playState, moved: Number(a.currentTime) > before[i]! }));
     })) });
-    await f.write(`<div class="size-20 bg-black animate-spin"></div><div class="${slow}">Arrives</div>`);
+    await f.write(`<div class="size-20 bg-black animate-spin"></div><div class="size-20 bg-black animate-[spin_2.4s_linear_1]"></div>`);
     await look(f);
+    expect(f.css()).toContain("spin 2.4s linear 1");
+    // the one that turns once is over, so only the endless one is still listed
     expect(loops).toEqual([[{ state: "running", moved: true }]]);
   }, 30_000);
 
