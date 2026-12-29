@@ -191,7 +191,7 @@ export const AGENT_TOOL_INPUTS = {
     for (const key of ["q", "kind", "kinds", "type", "sources", "colors", "tab", "sort", "match", "board", "favorite", "cursor"] as const)
       if (v[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: `similarTo combines only with limit; remove ${key}` });
   }),
-  get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional() }),
+  get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional(), docFrom: z.number().int().min(0).max(100_000_000).optional() }),
   list_boards: z.strictObject({}),
   get_canvas: z.strictObject({
     canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(),
