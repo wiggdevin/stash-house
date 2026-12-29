@@ -168,6 +168,17 @@ describe("canvas scroll frames, plan scroll roles, and agent mode", () => {
     for (const a of ['data-sc-act="scrub"', 'data-sc-act="pin"', "data-sc-scrub", 'data-sc-kinetic="lines"', "data-sc-in", 'data-sc-cue="0.12"']) expect(html).toContain(a);
   });
 
+  it("names the classes the runtime's stylesheet overrides on a picture or a film, on a page with scroll scenes only", async () => {
+    const html = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><img src="stash:v_1" alt="" class="hidden md:block w-[60vw] max-w-none"><video src="stash:v_1" class="motion-reduce:hidden max-w-full"></video><img src="stash:v_1" alt="" class="hidden! motion-reduce:block!"><p class="hidden md:block max-w-md">Words</p></div></section>`;
+    const warned = async (mode: "static" | "scroll") => {
+      const id = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: `f_lost_${mode}`, makeType: "site", title: "Lost" }).id;
+      const spec = { ...scrollSpec(mode), pages: [{ path: "index", title: "Home", sections: [{ name: "Scene", html }] }] };
+      return (await buildSiteRev(fixtureScope(), id, spec, { deps })).version.warnings.filter((w) => w.includes("on a picture or a film does nothing"));
+    };
+    expect(await warned("scroll")).toEqual([expect.stringMatching(/^page "index": hidden, max-w-none, motion-reduce:hidden on a picture .* such as hidden!, or put it on an element around the picture$/)]);
+    expect(await warned("static")).toEqual([]);
+  });
+
   it("stores plan scroll roles out-of-band with digest guard, supports inline roles, and gates scroll rules/mode", () => {
     const OldPlanSchema = SitePlanSchema.extend({ sections: z.array(SitePlanSectionSchema.omit({ scrollRole: true })) });
     const sec = (key: string, scrollRole?: "scrub" | "pin" | "flow") => ({ key, type: "hero" as const, name: key, brief: "", refs: [], ...(scrollRole ? { scrollRole } : {}) });

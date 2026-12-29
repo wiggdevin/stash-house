@@ -251,6 +251,17 @@ describe("choosing design skills", () => {
     ["Make a landing page with parallax and a pair of Instagram ads", ["website", "ad", "motion"]],
     ["Make a landing page with parallax and a batch of Instagram ads", ["website", "ad", "motion"]],
     ["Landing page with motion for a logo generator", ["website", "brand", "motion"], { frames: [site] }],
+    // Plain words for a page that moves
+    ["Make a website with movement", ["website", "motion"]],
+    ["Build a moving website for our bakery", ["website", "motion"]],
+    ["Make a website that moves", ["website", "motion"]],
+    ["Make a super sleek modern landing page with lots of incredible movement. We also need a logo.", ["website", "brand", "motion"]],
+    // A movement of people, a watch's movement and a removals firm ask for none
+    ["Make a website for a moving company", ["website"]],
+    ["Build a landing page about the labour movement", ["website"]],
+    ["Make a website that explains moving house", ["website"]],
+    ["Make a page about a watch with a Swiss movement", ["website"]],
+    ["Make a website with no movement", ["website"]],
     // The third place is for something to make, not for a detail of the page
     ["Make a landing page with parallax, big buttons and a slider", ["website", "motion"]],
     // Without movement asked for, nothing changes
@@ -354,6 +365,19 @@ describe("skill text", () => {
 
   it("stays short enough to send with every message", () => {
     for (const name of DESIGN_SKILL_NAMES) expect(Buffer.byteLength(skillText(name, null)), name).toBeLessThan(8_500);
+  });
+
+  it("teaches scroll and entrance movement, not film making, when motion goes with a website", () => {
+    const page = skillText("motion", null, ["website", "motion"]), film = skillText("motion", null);
+    expect(page).not.toBe(film);
+    expect(page).toContain("Motion for a website or landing page");
+    expect(page).toContain("--sc-p");
+    expect(Buffer.byteLength(page)).toBeLessThan(8_500);
+    expect(page).not.toMatch(/\b(?:tigers?|whales?|envelopes?|wak(?:e|es|ing)|paper-?craft)\b/i);
+    const block = skillBlock(["website", "motion"], new Set<string>(AGENT_TOOL_NAMES));
+    expect(block).toContain("Motion for a website or landing page");
+    expect(block.match(/<design_skill name="motion">/g)).toHaveLength(1);
+    expect(skillBlock(["motion"], new Set<string>(AGENT_TOOL_NAMES))).not.toContain("Motion for a website or landing page");
   });
 });
 

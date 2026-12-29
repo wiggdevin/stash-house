@@ -30,6 +30,10 @@ const FILM_TOO = new RegExp(String.raw`\bstory ?boards?,? (?:and|plus|then|also)
 const OF_FILMS = new RegExp(String.raw`\b(?:ads?|adverts?|campaigns?|posts?|carousels?|banners?) of (?:[\w'-]+ ){0,3}?${FILM.source}`);
 /** A brand guide that is one page to read online. */
 const GUIDE_PAGE = /\bbrand[- ](?:guidelines?|guides?|books?|manuals?) (?:web ?)?(?:page|site)\b/;
+/** A page that is to move, in plain words: "a moving website", "a site that moves", "a landing page with lots of movement". Not a page about a movement, or for people who are moving house. */
+const A_PAGE = String.raw`(?:web ?sites?|micro ?sites?|sites?|(?:(?:web|landing|home)[ -]?)?pages?|one[- ]pagers?)`;
+const LOTS = String.raw`(?:(?:an?|lots?|plenty|tons?|some|more|full|of|real|really|big|bold|incredible|great|beautiful|amazing|cool|smooth|subtle|constant|scroll|page|sleek|modern|so|much|and) ){0,5}`;
+const PAGE_MOVES = new RegExp(String.raw`\bmoving ${A_PAGE}\b|\b${A_PAGE} (?:that|which|where) (?:(?:everything|it|all|things|each|every|section|scene|screen|really|always|just|constantly) ){0,3}mov(?:es?|ing)\b(?=[.,;:!?]|$| (?:and|but|with|when|while|as|like|a lot|smoothly|beautifully)\b)|\b${A_PAGE}\b[^.!?;:]{0,40}?\b(?:with|has|have|full of|needs?|wants?) ${LOTS}movement\b(?! (?:class|classes|studio|school|therapy|coach|practice|director))`);
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
@@ -50,7 +54,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
   ],
   motion: [
-    [6, FILM], [5, SCROLLS],
+    [6, FILM], [5, SCROLLS], [5, PAGE_MOVES],
     [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll(?:ing)? (?:effects?|animations?|interactions?|stor(?:y|ies)|telling)|smooth(?:er|ly)? scroll(?:ing)?|micro-?interactions?|title sequence)\b/],
     [4, /\b(?:dynamic|(?:comes?|coming|bring(?:s|ing)?|springs?) (?:[\w']+ ){0,3}?(?:alive|to life))\b/],
     [3, /\b(?:loops?|moving|movement)\b/],
