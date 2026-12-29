@@ -1,0 +1,161 @@
+// @vitest-environment node
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import { describe, expect, it } from "vitest";
+import { AGENT_TOOL_INPUTS } from "@stash/schema";
+import type { ImageResult } from "@stash/agent/tools";
+import { resolveFfmpeg } from "@stash/maker/clip";
+import { resolveChromium } from "@stash/maker/export";
+import type { SiteFacts } from "@/maker/site/position";
+import { getStore, MakeStore, setup, T, useFilm } from "./scroll-lab";
+import { siteSave } from "@/library/server/export/make-save-payloads";
+import { FileJournal } from "@/library/server/export/file-journal";
+
+type Lab = ReturnType<typeof setup>;
+async function look(f: Lab, site?: object) {
+  const got = (await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], ...(site ? { site } : {}) }))) as ImageResult & { meta: { shown: { site?: SiteFacts }[]; skipped: unknown[] } };
+  expect(got.meta.skipped).toEqual([]);
+  return { jpeg: Buffer.from(got.images[0]!.data, "base64"), site: got.meta.shown[0]!.site };
+}
+/** How light a patch of the picture is, 0 black to 255 white. Places are shares of its width and height. */
+async function light(picture: Buffer, x = 0.25, y = 0.25) {
+  const { width, height } = await sharp(picture).metadata();
+  const patch = await sharp(picture).extract({ left: Math.round(width! * x), top: Math.round(height! * y), width: 40, height: 40 }).greyscale().toBuffer();
+  return (await sharp(patch).stats()).channels[0]!.mean;
+}
+/** Black once it has arrived, on a white page, so anything lighter is an entrance caught on its way. */
+const slow = "bg-black starting:opacity-0 transition-opacity duration-[2400ms]";
+const pin = (inside: string) => `<section data-sc-act="pin" data-sc-span="3"><div data-sc-stage class="sc-stage">${inside}</div></section>`;
+
+describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest", () => {
+  it("shows a slow entrance arrived in the plain first picture", async () => {
+    const f = setup();
+    await f.write(`<div class="h-[1200px] ${slow}"></div>`);
+    const { jpeg, site } = await look(f);
+    expect([await light(jpeg) < 4, site]).toEqual([true, undefined]);
+  }, 30_000);
+
+  it("shows a slow entrance arrived in a scene at a scroll position", async () => {
+    const f = setup();
+    await f.write(pin(`<div class="absolute inset-0 ${slow}"></div>`));
+    const { jpeg, site } = await look(f, { act: 0, progress: 0.5, width: 1440 });
+    expect([await light(jpeg) < 4, site!.progress]).toEqual([true, 0.5]);
+  }, 30_000);
+
+  it("shows a slow entrance arrived at the last stop of a whole-page sheet", async () => {
+    const f = setup();
+    await f.write(`<div class="h-[1700px] ${slow}"></div>`);
+    const { jpeg, site } = await look(f, { width: 1440, whole: true });
+    expect(site!.stops).toBe(2);
+    // two stops lie one above the other
+    expect([await light(jpeg, 0.25, 0.25) < 4, await light(jpeg, 0.25, 0.75) < 4]).toEqual([true, true]);
+  }, 30_000);
+
+  it("scrolls to where a scene is once an entrance above it has grown to its full height", async () => {
+    const places: number[] = [];
+    const f = setup({ atShot: async (tab) => places.push(await tab.evaluate(() => scrollY)) });
+    await f.write(`<div class="h-[1000px] starting:h-0 transition-[height] duration-[2400ms]"></div>${pin("<p>Scene</p>")}`);
+    await look(f, { act: 0, progress: 0.5, width: 1440 });
+    // 1000 px above the scene, then half of the two screens it travels
+    expect(places).toEqual([1900]);
+  }, 30_000);
+
+  it("ends an entrance that only starts when another one ends", async () => {
+    const colours: string[] = [];
+    const f = setup({ atShot: async (tab) => colours.push(await tab.locator("i").evaluate((el) => getComputedStyle(el).color)) });
+    // each level takes its colour from the one above and moves to it over its own 2.4 s
+    const fade = "transition-colors duration-[2400ms]";
+    await f.write(`<div class="text-[#0000ff] starting:text-[#ff0000] ${fade}"><p class="${fade}"><b class="${fade}"><i class="${fade}">Deep</i></b></p></div>`);
+    await look(f);
+    expect(colours).toEqual(["rgb(0, 0, 255)"]);
+  }, 30_000);
+
+  const row = (stagger: number) => `<ul data-sc-in data-sc-stagger="${stagger}">${Array.from({ length: 6 }, (_, i) => `<li>Row ${i + 1}</li>`).join("")}</ul>`;
+  const rows = () => { const seen: string[][] = []; return { seen, f: setup({ atShot: async (tab) => seen.push(await tab.locator("li").evaluateAll((all) => all.map((el) => getComputedStyle(el).opacity))) }) }; };
+  it("shows a staggered list complete", async () => {
+    const { f, seen } = rows();
+    await f.write(row(100));
+    await look(f);
+    expect(seen).toEqual([["1", "1", "1", "1", "1", "1"]]);
+  }, 30_000);
+
+  it("shows a staggered list complete when it takes longer than a picture waits", async () => {
+    const { f, seen } = rows();
+    await f.write(row(1500));
+    await look(f);
+    expect(seen).toEqual([["1", "1", "1", "1", "1", "1"]]);
+  }, 30_000);
+
+  it("waits for a number that counts up on arrival", async () => {
+    const texts: (string | null)[] = [];
+    const f = setup({ atShot: async (tab) => texts.push(await tab.locator("b").textContent()) });
+    await f.write('<p>Bottles <b data-sc-count="0 4,200">4,200</b></p>');
+    await look(f);
+    expect(texts).toEqual(["4,200"]);
+  }, 30_000);
+
+  it("leaves a counter part-way through a scroll position where the scroll put it", async () => {
+    const texts: (string | null)[] = [];
+    const f = setup({ atShot: async (tab) => texts.push(await tab.locator("b").textContent()) });
+    await f.write(pin('<b data-sc-count="0 100" data-sc-count-at="0 1" data-sc-count-linear>100</b>'));
+    expect((await look(f, { act: 0, progress: 0.5, width: 1440 })).site!.counts).toEqual(["50"]);
+    expect(texts).toEqual(["50"]);
+  }, 30_000);
+
+  it.skipIf(!resolveFfmpeg())("lets a playing film play on, without a jump or a pause", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stash-settle-"));
+    try {
+      execFileSync(resolveFfmpeg()!.ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=20", "-pix_fmt", "yuv420p", "-c:v", "libx264", join(dir, "film.mp4")]);
+      useFilm(readFileSync(join(dir, "film.mp4")));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    const films: { paused: boolean; stretches: number; from: number; at: number; later: number }[] = [];
+    const f = setup({ atShot: async (tab) => films.push(await tab.locator("video").evaluate(async (v: HTMLVideoElement) => {
+      const at = v.currentTime;
+      await new Promise((done) => setTimeout(done, 300));
+      return { paused: v.paused, stretches: v.played.length, from: v.played.start(0), at, later: v.currentTime };
+    })) });
+    await f.write(`<video autoplay muted loop playsinline src="stash:spin"></video><p class="${slow}">Arrives</p>`);
+    try { await look(f); } finally { useFilm("fixture"); }
+    // one unbroken stretch from the first frame: a jump would leave a second one
+    expect(films).toEqual([{ paused: false, stretches: 1, from: 0, at: expect.any(Number), later: expect.any(Number) }]);
+    expect(films[0]!.at).toBeLessThan(10);
+    expect(films[0]!.later).toBeGreaterThan(films[0]!.at);
+  }, 30_000);
+
+  it("leaves an endless loop turning", async () => {
+    const loops: { state: string; moved: boolean }[][] = [];
+    const f = setup({ atShot: async (tab) => loops.push(await tab.evaluate(async () => {
+      const turning = document.getAnimations().filter((a) => a.effect!.getComputedTiming().endTime === Infinity), before = turning.map((a) => Number(a.currentTime));
+      await new Promise((done) => setTimeout(done, 100));
+      return turning.map((a, i) => ({ state: a.playState, moved: Number(a.currentTime) > before[i]! }));
+    })) });
+    await f.write(`<div class="size-20 bg-black animate-spin"></div><div class="${slow}">Arrives</div>`);
+    await look(f);
+    expect(loops).toEqual([[{ state: "running", moved: true }]]);
+  }, 30_000);
+
+  const fromSide = '<div class="h-[1700px]"><div class="h-40 w-full bg-black starting:translate-x-[600px] transition-transform duration-[2400ms]"></div></div>';
+  it("does not call a page too wide for something that has arrived from the side", async () => {
+    const f = setup();
+    await f.write(fromSide);
+    expect((await look(f, { width: 1440 })).site).toMatchObject({ viewport: 1440, scrollWidth: 1440 });
+  }, 30_000);
+
+  it("does not call it too wide on a whole-page sheet either", async () => {
+    const f = setup();
+    await f.write(fromSide);
+    expect((await look(f, { width: 1440, whole: true })).site).toMatchObject({ viewport: 1440, scrollWidth: 1440 });
+  }, 30_000);
+
+  it("keeps a saved site's picture at rest too, though that page runs no scripts", async () => {
+    const f = setup();
+    await f.write(`<div class="h-[1200px] ${slow}"></div>`);
+    const store = getStore(f.run.storeScope), journal = new FileJournal(store.scope), pictures: Buffer[] = [];
+    const render: typeof f.render = async (req) => { expect(req.javaScript).toBe(false); const shot = await f.render(req); pictures.push(shot.bytes); return shot; };
+    await siteSave(new MakeStore(store).get(f.makeId)!, "http://127.0.0.1:5550", { store, journal, render });
+    expect([pictures.length, await light(pictures[0]!) < 4]).toEqual([1, true]);
+  }, 30_000);
+});

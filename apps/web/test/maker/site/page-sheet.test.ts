@@ -79,7 +79,7 @@ it("keeps a busy sheet under what one view may send", async () => {
 
 it("goes no further down the page than the last stop asked for", async () => {
   const tops: number[] = [], shot = await sharp({ create: { width: 1440, height: 900, channels: 3, background: "#fff" } }).jpeg().toBuffer();
-  const page = { evaluate: async (_: unknown, top?: number) => (top === undefined ? { height: 9000, viewport: 1440, scrollWidth: 1440 } : void tops.push(Math.round(top))), screenshot: async () => shot } as unknown as PageLike;
+  const page = { evaluate: async (_: unknown, arg?: unknown) => (arg === undefined ? { height: 9000, viewport: 1440, scrollWidth: 1440 } : typeof arg === "number" ? void tops.push(Math.round(arg)) : 0), screenshot: async () => shot } as unknown as PageLike;
   const { facts } = await pageSheet(page, { width: 1440, height: 900 }, [3, 2]);
   expect([facts.stops, facts.shownStops, tops]).toEqual([11, [2, 3], [0, 810, 1620]]);
 });
