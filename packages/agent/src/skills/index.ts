@@ -13,7 +13,7 @@ const TEXT: Record<DesignSkill, string> = { app, website, brand, ad, motion, sto
 const TOOL_WORDS = new RegExp(`\\b(?:${[...AGENT_TOOL_NAMES].sort((a, b) => b.length - a.length).join("|")})\\b`, "g");
 
 /** Skills that make something people look at. The craft skill always goes with them, without being asked for. */
-const MAKING: readonly DesignSkill[] = ["app", "website", "brand", "ad", "remix", "components"];
+const MAKING: readonly DesignSkill[] = ["app", "website", "brand", "ad", "motion", "storyboard", "remix", "components"];
 
 /** One skill, without the lines that need a tool this run does not have. */
 export function skillText(name: DesignSkill, tools: ReadonlySet<string> | null): string {

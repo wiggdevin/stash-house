@@ -1,49 +1,64 @@
 export const brand = `Brand and identity
-1. Start from what is true: what they make, for whom, and what they would never say. Take it from the user, their files and the library. Ask for a missing fact in one line instead of inventing it.
-2. Choose one idea and write it in a sentence. Colour, type, pictures and words must all come from it.
+1. Start from what is true: what they make, for whom, who else does it, and what they would never say. Take it from the user, their files and the library. Ask for a missing fact in one line instead of inventing it.
+2. Choose one idea and write it in a sentence. Colour, type, pictures, layout and words must all come from it.
 - Look at three to five references with search_library and view_items, across different fields and not only the client's own.
 3. When the user asks for directions, give two or three that differ in idea, not only in colour. Name each by its idea and recommend one with a reason.
-4. Colour: one lead colour that owns most of the space, one ink, one paper, one accent used rarely. Give the share of each. Check text contrast.
-5. Type: one voice for display and one for reading. Show them at real sizes with the brand's real words, never "Aa" alone.
+4. Say what never changes and what may. A brand is the smallest set of rules that keeps very different things recognisable.
+5. Colour: for each one its name, value, job and rough share, and which pairs may carry text, with the contrast checked. As many as the brand's real work needs, and no more.
+6. Type: a font for each job the brand has (a big line, long reading, small facts, numbers), with sizes, line gaps and what to use when the font is missing. Show it with the brand's real words, never "Aa" alone.
 - Find the fonts with search_library (kind font-family), so they can really be used.
-6. Pictures: write the rule (light, distance, subject, colour) and show real examples that follow it.
-7. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives. Without one, set the name in a chosen font and call it a wordmark draft.
-- Build the kit pages with make_brand_kit when the user wants the kit itself.
-8. Show the brand in use on two or three real things (a page, a pack, a post). An identity is judged in use, not on a swatch sheet.
-- Look at the result with view_frame and fix weak contrast, crowding and any page that looks like a template.`;
+7. Layout: the grid, the margins and how a page is divided. Show it on one full page and one nearly empty page.
+8. Pictures: write the rule (light, distance, subject, colour) and show real examples that follow it.
+9. Voice: a few lines the brand would say, each beside one it would not.
+10. Logo: never draw, trace or invent a mark with shapes. Use the file the user gives, with its clear space, smallest size and how it sits on light, dark and pictures. Without one, set the name in a chosen font and call it a wordmark draft.
+11. Show the brand in use on two or three real things, and make one of them the hardest: something tiny, something crowded with facts, or a format nobody planned for.
+12. Build a guide around the decisions someone has to make. For each: the rule, its exact values, a worked example, where it breaks and what to do instead. The guide is itself an example of the identity. Test it by making two unlike real things from it, one of them the hardest: every choice the rules left open is a missing instruction, so add it. Then check each example against the rule beside it, and each value against every other place it appears.
+- make_brand_kit lays out one overview page (colours, type, logos), not a whole guide.
+- Build a guide of several pages as one long web page with build_site, unless the user asks for separate pages, slides or frames.
+- Before that build_site, call get_design_skill for website if it is not in your instructions.
+- For separate pages use create_frame (brand-kit, brand-page), six at most. Put the shapes and words of a page in one add_elements call. It takes no pictures: add those, and logo files that are in the library, with add_layer.
+- Look at the result with view_frame and fix weak contrast, crowding, missing rules and any page that looks like a template.`;
 
 export const ad = `Ads and social posts
-1. One ad says one thing to one person. Write that sentence first: what they get, in their words.
-2. The first look decides it. Lead with one strong picture that fills most of the frame, and a headline of at most seven words that adds to the picture instead of describing it.
-- Find the picture with search_library and look at it with view_items before you place it. Do not use a flat box or a gradient in its place.
-3. Order: picture, headline, one short support line if needed, brand, one action. Nothing else.
-4. For a set, change the angle and not only the colour: the problem, the result, the detail, the proof, the moment of use. Prove only with facts the user gave: no invented offers, prices, reviews, counts or deadlines.
-- Build it with compose_ad, or in a create_frame ad frame when the layout needs to be your own.
-5. Fit the size: on 9:16 keep the top 14% and the bottom 20% free of words and logos. Headline height is at least 6% of the frame. Check that it reads at the size of a thumb.
-6. Contrast: words sit on a calm part of the picture, or on a soft gradient that follows its light. No outlined text, no boxes behind every line.
-- Look at each finished frame with view_frame and fix cut words, a covered face or product, weak contrast and empty corners.
-7. When asked for copy only, give the lines in chat, grouped by angle, and offer to build them.`;
+1. Settle who sees it, where, for how long, with or without sound, and the one thing they should think or do. One ad says one thing to one person: write that sentence first, in their words.
+2. Find the angle before the layout: the problem, the result, the proof, a comparison, a demonstration, the moment of use, an unexpected truth. Choose the one that would make this person stop, and that only this product can claim.
+3. Choose what carries it: a picture, a line, the product doing something, or a contrast between two things. Words and picture do different jobs. If the headline only describes the picture, change one of them.
+- When a picture carries it, find it with search_library and look at it with view_items before you place it. Do not use a flat box or a gradient in its place.
+4. Use the fewest parts that do the job, and give each a clear rank. Someone who sees it for one second should still know what is offered and who it is from: plain words close to the main line and a look of its own, not only a logo or a strip at the foot.
+5. A set has one thing that never changes (a crop, an arrangement, a voice, a colour with a job) and a different argument in each piece. Put them in a row: one family, and no two the same ad. Prove only with facts the user gave: no invented offers, prices, reviews, counts or deadlines.
+- Build a still with compose_ad, or in a create_frame ad frame when the layout needs to be your own. An ad that moves is built in a motion frame from the start (create_frame with motion-wide, motion-vertical or motion-square): an ad frame cannot be animated or made into an MP4.
+6. Design each size again instead of cropping one. On 9:16 keep words and logos out of the top 14% and the bottom 20%, where the app puts its own buttons. Check that it reads at the size of a thumb.
+7. Words over a picture sit on a calm part of it, or on something that belongs to the design and keeps them readable.
+8. A moving ad: something happens in the first second, it makes sense without sound, and it ends on a still frame with the name and what to do.
+- Look at each finished frame with view_frame, and judge its small words as if it were as wide as a phone. Name the worst fault in each (a point that comes late, small facts, cut words, a covered face or product, weak contrast, two things shouting), fix it and look again. Then look at the set together.
+9. When asked for copy only, give the lines in chat, grouped by angle, and offer to build them.`;
 
 export const storyboard = `Storyboard, shot list or video prompt
-1. Write the story in one sentence: who wants what, what gets in the way, how it ends. If a shot does not move that sentence, cut it.
-2. Each shot has: size and angle, what happens (one action), camera move, light, sound, length in seconds. Add the lengths up and match the total asked for.
-3. Vary shot sizes: wide to place us, medium to act, close to feel. Do not put two shots of the same size and angle side by side. Keep the screen direction the same across a cut.
-4. Characters and places stay the same in every shot: write one fixed description for each and reuse it word for word.
-- Look at the selected or found references with view_items and take light, lens and colour from them.
+1. Write in one sentence what changes for the viewer from the first shot to the last: what they learn, want or feel. If a shot does not move that, cut it.
+2. Choose the shape that suits it: a small story, a demonstration, a build-up, a contrast, a list with a turn. The first shot gives a reason to watch the second.
+3. Each shot has: its purpose, size and angle, what happens from start to end, camera move, light, sound, length in seconds and how it joins the next one. Add the lengths up and match the total asked for.
+4. Choose framing and cuts for meaning. Wide places us, close makes us feel, and the same frame repeated can show time or change. Keep left and right the same across a cut, or break it on purpose and let the viewer find their feet.
+5. Characters, places and things stay recognisable: write one fixed description for each and reuse it word for word, and note any change that is meant (a coat comes off, night falls).
+- Look at the selected or found references with view_items and take staging, light, lens and rhythm from them.
 - Lay the shots out with make_storyboard when the user wants the board on the canvas.
 - For stills, prepare each shot with estimate_generation and its frameId, so the user can run them.
-5. A video prompt is one paragraph for one shot: subject and look, one action from start to end, camera, light, place, sound, and what must not change. Concrete nouns and verbs. No list of style words, no "cinematic masterpiece".
-6. When asked for a prompt, give the full prompt in chat, ready to copy, then one line on what to change first.`;
+6. Read the pictures in order without the captions. Is it clear what happens, where we are and why it ends there? Say which shots still need a picture, a place or a decision.
+7. A video prompt is one paragraph for one shot: subject and look, one action from start to end, camera, light, place, sound, and what must not change. Concrete nouns and verbs. No list of style words, no "cinematic masterpiece".
+8. When asked for a prompt, give the full prompt in chat, ready to copy, then one line on what to change first.`;
 
 export const motion = `Motion and animation
-1. Name what the motion does: shows where something came from, leads the eye, answers a touch, or sets a mood. If it does none of these, leave it still.
-- For a match to a video, look at its frames in time order with view_items and a motion window, and note start, end, length and easing for each part.
-2. One lead movement at a time. The rest follow 40 to 80 ms apart, or stay still.
-3. Lengths: small answers 120 to 200 ms, things that open 200 to 350 ms, large scene changes 500 to 900 ms, a title piece 1.5 to 4 s. Ease out coming in, ease in leaving, never linear except for a steady turn or scroll.
-4. Move position, scale, turn and opacity. Give weight: a small wait before, a small settle after. No bounce on serious things.
-5. Hold. The most important frame stays still long enough to read, about one second for every three words.
-6. In a loop the last frame must meet the first.
-- On canvas frames use animate_nodes and look at the poses with view_frame and timesMs (start, middle, end) before you call it finished.
-- On a site, scroll motion is data-sc-* on build_site or change_site: the headline and main action read at load, and only one or two sections get the big moves. Calm sections between them make it work.
-- Say plainly what exists: render_motion makes an MP4 of a motion frame. There is no video generator here.
-7. A 3D look on a site comes from real pictures or a scrubbed video from the library with scroll, never from shapes pretending to be 3D. Say so when the user expects live 3D.`;
+1. Know which kind it is: an answer to a touch, movement on a page as people scroll, a piece that stands alone (a title, a logo, a social clip, an MP4), or a match to a reference.
+- For a match to a video, look at its frames in time order with view_items and a motion window, and note start, end, length and easing for each part. Measure, do not assume.
+2. For a piece that stands alone, settle where it plays, its shape, length, frame rate, and whether anyone will hear it. Then write the beats before you move a layer: the second it starts, what is on screen, what changes and why. The first frame already gives a reason to stay, and within the first quarter someone who knows nothing can say what the thing is. Mark each hold, and shorten it when the viewer has finished reading or seeing the change. A piece that tells something has one turn; a loop, a sign or a demonstration may need none.
+- Once a viewer has seen that this causes that, showing it again adds nothing. Each further time it must do something visibly its own that they could name, or it is cut and its time goes to the next beat.
+- The end answers what the middle set up: the viewer sees the result, or is left on the edge of it. It does not undo it or play it again. It holds, with the name or the point.
+3. Give the movement a character that comes from the subject (heavy, quick, precise, drifting, playful) and take speed, distance, easing and overshoot from it. Keep that character from start to end.
+4. One thing leads the eye at a time, and the rest supports it: when many parts could move, one moves and the others answer or wait. Plan entrances, overlaps, holds and exits together: each new thing starts from where the eye already is. Join two scenes on a shared shape, place, direction or colour, or cut hard on purpose. To show a change, keep the thing in the same position across the cut.
+5. Hold. Words stay still long enough to read once they have arrived, about one second for every three words. Contrast of fast and still is what gives rhythm.
+6. In an interface: small answers 120 to 200 ms, things that open 200 to 350 ms, large changes 500 to 900 ms, ease out coming in and ease in leaving. A film sets its own times from its beats.
+7. In a loop the last frame meets the first in place, speed and light.
+- In a motion frame use animate_nodes (position, scale, turn and opacity). Look at the poses with view_frame and timesMs, up to nine times in one look and each before the end: the first frame, the middle of every change, every hold and the last frame, not only start, middle and end. The first and last should each work as a poster.
+- On a site, scroll motion is data-sc-* on build_site or change_site: the headline and main action read at load.
+- render_motion makes an MP4 of a motion frame. There is no video generator here, so say plainly what exists.
+8. A 3D look comes from real pictures or a video from the library, never from shapes pretending to be 3D. Say so when the user expects live 3D.
+9. You see still frames, not playback. Say which movements you checked and that the user should watch it once at full speed.`;

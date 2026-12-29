@@ -3,8 +3,8 @@ import sharp from "sharp";
 import { expect, it } from "vitest";
 import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
-import { resolveChromium } from "@stash/maker/export";
-import { emptyBand } from "@/maker/site/page-sheet";
+import { type PageLike, resolveChromium } from "@stash/maker/export";
+import { emptyBand, pageSheet, SHEET_MAX_BYTES, SHEET_SIDE, sheetGrid, sheetJpeg, sheetScale } from "@/maker/site/page-sheet";
 import { setup, T } from "./scroll-lab";
 
 const stripes = '<div class="h-[900px] bg-[repeating-linear-gradient(90deg,#000_0_40px,#fff_40px_80px)]"></div>';
@@ -17,7 +17,8 @@ it.skipIf(!resolveChromium())("shows the whole page on one sheet and names the s
   expect(result.meta).toMatchObject({ skipped: [], shown: [{ site: { viewport: 1440, stops: 4, screensTall: 3, empty: [{ stop: 2 }, { stop: 3 }] } }] });
   const size = await sharp(Buffer.from(result.images[0]!.data, "base64")).metadata();
   expect(result.meta).not.toMatchObject({ shown: [{ site: { note: expect.anything() } }] });
-  expect([size.format, size.width! <= 1024, size.height! < size.width! / 2]).toEqual(["jpeg", true, true]);
+  // four stops go two by two, so each is as wide as the sheet allows
+  expect([size.format, size.width! > 1500 && size.width! <= 1568, size.height! > size.width! / 2]).toEqual(["jpeg", true, true]);
 }, 30000);
 
 it.skipIf(!resolveChromium())("says in plain words which parts of a very long page no picture shows", async () => {
@@ -30,6 +31,59 @@ it.skipIf(!resolveChromium())("says in plain words which parts of a very long pa
   expect(site.note).toMatch(/^This page is too long to picture in full\. .* not checked: 900 to 1555, 2455 to 3109, .*, 16445 to 17100\. /);
 }, 60000);
 
+it.skipIf(!resolveChromium())("shows chosen stops near full size, and says how many there are when one does not exist", async () => {
+  const f = setup();
+  await f.write(stripes + '<div class="h-[900px]"></div>' + stripes);
+  const look = async (site: object) => (await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { whole: true, ...site } }))) as ImageResult;
+  const width = async (r: ImageResult) => (await sharp(Buffer.from(r.images[0]!.data, "base64")).metadata()).width!;
+  const one = await look({ width: 1440, stops: [2] });
+  expect(one.meta).toMatchObject({ skipped: [], shown: [{ site: { stops: 4, shownStops: [2], empty: [{ stop: 2 }] } }] });
+  expect(await width(one)).toBe(1440 + 24);
+  const phone = await look({ width: 390, stops: [4, 1, 4] });
+  expect(phone.meta).toMatchObject({ skipped: [], shown: [{ site: { viewport: 390, shownStops: [1, 4] } }] });
+  // two pictures, each wider than a phone's own 390 px, so its small type is readable
+  expect(await width(phone)).toBeGreaterThan(1400);
+  expect((await look({ width: 1440, stops: [1, 9] })).meta).toMatchObject({ shown: [], skipped: [{ reason: expect.stringContaining("the page has 4 stops") }] });
+}, 60000);
+
+it.skipIf(!resolveChromium())("takes a phone's closer look at twice the detail, not a small picture blown up", async () => {
+  const f = setup();
+  // lines half a pixel wide: a picture at the phone's own 390 px cannot hold them and shows one flat tone
+  await f.write('<div class="h-[1700px] bg-[repeating-linear-gradient(90deg,#000_0_0.5px,#fff_0.5px_1px)]"></div>');
+  const got = (await T.view_frame(f.ctx, AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width: 390, whole: true, stops: [1] } }))) as ImageResult;
+  const { channels } = await sharp(await sharp(Buffer.from(got.images[0]!.data, "base64")).extract({ left: 200, top: 200, width: 300, height: 300 }).toBuffer()).stats();
+  expect(channels[0]!.stdev).toBeGreaterThan(20);
+}, 60000);
+
+it("gives every picture the widest place its sheet has", () => {
+  const wide = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
+  const grid = (count: number, view: typeof wide, close?: number[]) => { const g = sheetGrid(count, view, sheetScale(view.width, close)); return [g.columns, g.width]; };
+  expect([1, 2, 3, 4].map((n) => grid(n, wide, [1]))).toEqual([[1, 1440], [1, 1225], [1, 810], [2, 766]]);
+  expect([1, 2, 3, 4].map((n) => grid(n, phone, [1])[0])).toEqual([1, 2, 3, 4]);
+  for (const view of [wide, phone]) for (let n = 1; n <= 12; n++) {
+    const g = sheetGrid(n, view), rows = Math.ceil(n / g.columns);
+    expect(Math.max(g.columns * (g.width + 12) + 12, rows * (g.height + 12) + 12), `${view.width} x${n}`).toBeLessThanOrEqual(SHEET_SIDE + rows);
+  }
+});
+
+it("keeps a busy sheet under what one view may send", async () => {
+  const side = SHEET_SIDE, data = Buffer.alloc(side * side * 3);
+  for (let i = 0, n = 1; i < data.length; i++) data[i] = (n = (n * 48271) % 2147483647) & 255;
+  const sheet = { data, info: { width: side, height: side } };
+  expect((await sharp(data, { raw: { width: side, height: side, channels: 3 } }).jpeg({ quality: 78 }).toBuffer()).byteLength).toBeGreaterThan(SHEET_MAX_BYTES);
+  const small = await sheetJpeg(sheet, 200_000), size = await sharp(small).metadata();
+  expect([small.byteLength <= 200_000, size.format, size.width! < side, size.width === size.height]).toEqual([true, "jpeg", true, true]);
+  const soft = await sheetJpeg(sheet);
+  expect([soft.byteLength <= SHEET_MAX_BYTES, (await sharp(soft).metadata()).width]).toEqual([true, side]);
+});
+
+it("goes no further down the page than the last stop asked for", async () => {
+  const tops: number[] = [], shot = await sharp({ create: { width: 1440, height: 900, channels: 3, background: "#fff" } }).jpeg().toBuffer();
+  const page = { evaluate: async (_: unknown, top?: number) => (top === undefined ? { height: 9000, viewport: 1440, scrollWidth: 1440 } : void tops.push(Math.round(top))), screenshot: async () => shot } as unknown as PageLike;
+  const { facts } = await pageSheet(page, { width: 1440, height: 900 }, [3, 2]);
+  expect([facts.stops, facts.shownStops, tops]).toEqual([11, [2, 3], [0, 810, 1620]]);
+});
+
 it("measures the tallest empty band, not every quiet row", async () => {
   const bar = await sharp({ create: { width: 640, height: 90, channels: 3, background: "#000" } }).png().toBuffer();
   const shot = await sharp({ create: { width: 1280, height: 900, channels: 3, background: "#fff" } }).composite([{ input: bar, left: 0, top: 450 }]).jpeg().toBuffer();
@@ -38,4 +92,9 @@ it("measures the tallest empty band, not every quiet row", async () => {
 
 it("does not mix a whole page with one scroll scene", () => {
   expect(AGENT_TOOL_INPUTS.view_frame.safeParse({ frameIds: ["f"], site: { whole: true, act: 0, progress: 0.5 } }).success).toBe(false);
+});
+
+it("takes stops only with the whole page, four at most", () => {
+  const ok = (site: object) => AGENT_TOOL_INPUTS.view_frame.safeParse({ frameIds: ["f"], site }).success;
+  expect([ok({ whole: true, stops: [1, 12] }), ok({ stops: [1] }), ok({ whole: true, stops: [] }), ok({ whole: true, stops: [1, 2, 3, 4, 5] }), ok({ whole: true, stops: [0] }), ok({ whole: true, stops: [13] })]).toEqual([true, false, false, false, false, false]);
 });

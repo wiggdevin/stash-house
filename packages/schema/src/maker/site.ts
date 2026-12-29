@@ -130,11 +130,15 @@ export function siteBuildInputProblems(spec: Pick<SiteSpec, "pages" | "header" |
   return out;
 }
 
+/** Pictures on a whole-page sheet, and how many of them one closer look may show. */
+export const SITE_SHEET_STOPS_MAX = 12, SITE_CLOSE_STOPS_MAX = 4;
 export const SiteFrameViewSchema = z.strictObject({
   width: z.union([z.literal(1440), z.literal(390)]).optional(),
   act: nnInt.optional(), progress: z.number().min(0).max(1).optional(), whole: z.literal(true).optional(),
+  stops: z.array(z.number().int().min(1).max(SITE_SHEET_STOPS_MAX)).min(1).max(SITE_CLOSE_STOPS_MAX).optional(),
 }).refine((v) => (v.act === undefined) === (v.progress === undefined), "give act and progress together")
-  .refine((v) => !v.whole || v.act === undefined, "whole shows the full page, so leave out act and progress");
+  .refine((v) => !v.whole || v.act === undefined, "whole shows the full page, so leave out act and progress")
+  .refine((v) => !v.stops || v.whole, "stops picks from the whole page, so give whole: true with it");
 export type SiteFrameView = z.infer<typeof SiteFrameViewSchema>;
 
 export const SiteEditSchema = z.discriminatedUnion("op", [

@@ -16,6 +16,9 @@ const WAY_BACK = [
   /<(?:a|button)\b[^<>]*>\s*(?:<span\b[^<>]*>\s*)?(?:back|close|cancel|done)\s*</i,
 ];
 
+/** A scene that plays as the visitor scrolls is taller than the phone by design, and its stage fills it. */
+const SCROLL_SCENE = /^\s*<[a-z][a-z0-9]*\b[^<>]*\sdata-sc-act\s*=\s*["'](?:scrub|pin)["']/i;
+
 /** What keeps a phone screen from looking like an iPhone app, as far as its HTML can tell. Each line names its screen. */
 export function appProblems(screens: readonly Screen[]): string[] {
   const out: string[] = [];
@@ -35,7 +38,7 @@ export function appProblems(screens: readonly Screen[]): string[] {
     if (big > BIG_TYPE) say(`type at ${big}px reads as a poster; the largest title in an app is 34 to ${BIG_TYPE}px (an icon may be larger)`);
     if (small < 10) say(`type at ${small}px is too small to read; 10px is the least, for tab labels only`);
     if (part) continue;
-    if (!full) say("its root is not 844px high, so it does not fill the phone");
+    if (!full && !SCROLL_SCENE.test(html)) say("its root is not 844px high, so it does not fill the phone");
     if (!icons) say("no icons; controls and rows need them to look tappable");
     if (path !== "index" && !WAY_BACK.some((re) => re.test(html))) say("no way back: add a back or close button, or the tab bar");
   }

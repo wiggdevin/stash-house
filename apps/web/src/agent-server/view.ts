@@ -16,7 +16,7 @@ import { posterLookup, readFrame, type FrameSnapshot } from "@/library/server/ex
 import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { positionSite, type SiteFacts } from "@/maker/site/position";
-import { pageSheet, type PageSheet } from "@/maker/site/page-sheet";
+import { pageSheet, SHEET_SIDE, sheetScale, type PageSheet } from "@/maker/site/page-sheet";
 import { siteReviews } from "@/maker/site/review";
 import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
@@ -402,13 +402,13 @@ export async function viewFrames(
     const sheet = timesMs ? sheetLayout(snap.frame, timesMs.length) : null;
     if (sheet && Math.min(sheet.tile.width, sheet.tile.height) < IMAGE_MIN_SIDE) { skip("motion tiles would be too small to see"); continue; }
     const width = siteView?.width ?? sheet?.width ?? Math.round(snap.frame.width);
-    const height = sheet?.height ?? (siteView?.whole ? (width === 390 ? 844 : 900) : Math.round(snap.frame.height)), scale = Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
+    const height = sheet?.height ?? (siteView?.whole ? (width === 390 ? 844 : 900) : Math.round(snap.frame.height)), scale = siteView?.whole ? sheetScale(width, siteView.stops) : Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
     let facts: SiteFacts | undefined, jpeg: Uint8Array, whole: PageSheet | undefined;
     try {
       const render = (url: string) => (deps.render ?? renderPage)({
         url, width, height, format: "jpg", scale, quality: 70, javaScript: !!preview,
         ...(preview && siteView ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
-          if (siteView.whole) facts = (whole = await pageSheet(page, { width, height })).facts; else facts = await positionSite(page, siteView);
+          if (siteView.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops)).facts; else facts = await positionSite(page, siteView);
         } } : {}),
         settleVideo: !!sheet && snap.children.some((n) => n.type === "layer" && n.mediaKind === "video"),
       }, { signal: stop, limits: VIEW_FRAME_LIMITS });
@@ -426,7 +426,7 @@ export async function viewFrames(
       continue;
     }
     assertActive(run, signal);
-    const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE + 1);
+    const accepted = acceptJpeg(jpeg, bytes, (whole ? SHEET_SIDE : VIEW_MAX_SIDE) + 1);
     if (accepted === "invalid") { skip(`the render came back empty or invalid, so ${NOT_SEEN}`); continue; }
     if (accepted === "cap") { skip(`the byte cap for one call is reached, so ${NOT_SEEN}; view it in another call`); continue; }
     bytes = accepted.bytes;

@@ -17,6 +17,19 @@ const QUOTED = /"[^"]*"|“[^”]*”/g;
 const unquoted = (s: string) => s.replace(QUOTED, (q, at: number) => (/^ (?:scroll(?:ing)? )?(?:effects?|animations?|transitions?|motion|movement)\b/.test(s.slice(at + q.length)) ? q : " ".repeat(q.length)));
 /** What a page does as someone scrolls. Outside quoted copy it counts in full wherever a message says it. */
 const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
+/** A finished moving piece asked for by name. Not a page or an app that moves, and not the plan for a film (a storyboard, a video prompt). */
+const FILM = /\b(?:mp4s?|gifs?|motion (?:graphics?|pieces?|designs?|reels?)|(?:title|opening|end) (?:sequences?|cards?)|(?:logo|title) (?:reveals?|animations?|stings?)|(?:animated|moving|motion|video) (?:ads?|adverts?|posts?|posters?|logos?|titles?|banners?)|(?:\d+|five|six|ten|fifteen|twenty|thirty|sixty)[- ]?(?:s|secs?|seconds?) (?:[\w-]+ ){0,2}?(?:videos?|clips?|films?|spots?|ads?|teasers?|loops?|animations?|promos?)|(?:video|tv|promo|social|launch) (?:spots?|clips?|teasers?))\b/;
+/** A film asked for as the thing to make, with no plan for one named. "Clip" is also a verb and a hair clip, so it needs a word before it that fits a film. */
+const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[^.!?]{0,40}\b(?:videos?|films?|trailers?|reels?|(?:an?|some|two|three|four|\d+|short|quick|little|video|film|social|promo|looping|silent|funny) clips?(?![- ](?:art|path|mask)))\b/;
+/** A film named only as what a still thing is for, about or taken from: "a poster for a film", "a still image from this video". */
+const FILM_NAMED = String.raw` (?:(?:an?|the|this|that|these|those|my|our|your|their|its|his|her)\b )?(?:[\w'-]+ ){0,3}?(?:videos?|films?|movies?|trailers?|clips?|reels?|gifs?|mp4s?)\b`;
+const FOR_FILM = new RegExp(String.raw`\b(?:for|about|of)${FILM_NAMED}`, "g"), FROM_FILM = new RegExp(String.raw`\b(?:for|about|of|from)${FILM_NAMED}`, "g");
+/** The film is a second thing to make, beside its plan, in either order: "a storyboard and a title sequence". */
+const FILM_TOO = new RegExp(String.raw`\bstory ?boards?,? (?:and|plus|then|also)\b[^.!?]{0,40}?${FILM.source}|${FILM.source},? (?:and|plus|then|also)\b[^.!?]{0,40}?\bstory ?boards?\b`);
+/** What an ad is made of, when that is a film: "a campaign of three 15 second videos". */
+const OF_FILMS = new RegExp(String.raw`\b(?:ads?|adverts?|campaigns?|posts?|carousels?|banners?) of (?:[\w'-]+ ){0,3}?${FILM.source}`);
+/** A brand guide that is one page to read online. */
+const GUIDE_PAGE = /\bbrand[- ](?:guidelines?|guides?|books?|manuals?) (?:web ?)?(?:page|site)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
@@ -30,20 +43,20 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [5, /\b(?:sites?|portfolio)\b/], [3, /\b(?:hero|nav ?bar|navigation|header|footer|headline|cta|call to action|sections?|pages?)\b/],
   ],
   brand: [
-    [6, /\b(?:branding|rebrand(?:ing)?|brand (?:identity|kits?|guidelines?|books?|system|voice|board|directions?)|visual identity|logos?|wordmarks?|style ?guides?)\b/],
+    [6, /\b(?:branding|rebrand(?:ing)?|brand[- ](?:identity|kits?|guidelines?|guides?|books?|manuals?|system|voice|board|directions?)|visual identity|logos?|wordmarks?|style ?guides?)\b/],
     [4, /\b(?:identity|packaging|colou?r (?:palettes?|schemes?|system)|palettes?|font pair(?:ing|s)?|type(?:face)? pair(?:ing|s)?|naming)\b/], [2, /\bbrand\b/],
   ],
   ad: [
     [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
   ],
   motion: [
-    [5, SCROLLS],
+    [6, FILM], [5, SCROLLS],
     [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll(?:ing)? (?:effects?|animations?|interactions?|stor(?:y|ies)|telling)|smooth(?:er|ly)? scroll(?:ing)?|micro-?interactions?|title sequence)\b/],
     [4, /\b(?:dynamic|(?:comes?|coming|bring(?:s|ing)?|springs?) (?:[\w']+ ){0,3}?(?:alive|to life))\b/],
     [3, /\b(?:loops?|moving|movement)\b/],
   ],
   storyboard: [
-    [6, /\b(?:story ?boards?|shot ?lists?|beat ?sheets?|video prompts?|prompts? for (?:a |an |the |this |my )?(?:[\w-]+ )?(?:video|film|clip|scene)|seedance|kling|veo|sora|runway|higgsfield|hailuo)\b/],
+    [6, /\b(?:story ?boards?|shot ?lists?|beat ?sheets?|video prompts?|prompts? for (?:a |an |the |this |my )?(?:[\w-]+ ){0,2}(?:video|film|clip|scene|movie|mp4|gif|reel)s?|seedance|kling|veo|sora|runway|higgsfield|hailuo)\b/],
     [4, /\b(?:shots?|scenes?|films?|movies?|trailers?|cinematic|screenplay|scripts?|videos?|reels?)\b/],
   ],
   picture: [
@@ -74,7 +87,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
 /** Which skill a frame of each make belongs to. */
 const MAKES: Record<string, DesignSkill> = { "ad": "ad", "brand-kit": "brand", "site": "website", "clip": "motion", "storyboard": "storyboard", "app-screen": "app", "motion": "motion", "board": "canvas" };
 /** What a message can ask to have made: naming one of these outranks what is selected. */
-const KINDS: readonly DesignSkill[] = ["app", "website", "brand", "ad", "storyboard"];
+const KINDS: readonly DesignSkill[] = ["app", "website", "brand", "ad", "motion", "storyboard"];
 /** Panels that design something. The others only list what is there. */
 const PANELS: Record<string, DesignSkill> = { Palette: "brand", CampaignBrief: "ad", CampaignBriefForm: "ad", AdContactSheet: "ad", MotionAudition: "motion", BeatSheet: "storyboard" };
 
@@ -83,6 +96,8 @@ const DENIED = /\b(?:not|no|without|instead of|don'?t (?:want|need|make|build)|n
 const PRODUCT = /\b(?:stash house|autonomous mode|extension|chat history|new chat|credits?|shortcuts?|log ?(?:in|out)|sign ?(?:in|out)|undo|which models?|what models?|this button|settings?|drag(?:ging)? (?:and|n|&) drop|save button|upload(?:ing)?|full ?screen|layering)\b/;
 const ASKING = /^(?:(?:hi|hey|hello|ok|so|and|please)[,!]?\s+)*(?:what|how|why|where|when|who|which|can|could|does|do|is|are|did)\b/;
 const LOOKUP = /^(?:(?:please|can you|could you)\s+)*(?:is there (?:any|some)\w*|are there (?:any|some)\w*|do (?:i|we) have|how many|count|find|search|list|show(?: me)?|where (?:is|are)|which|open|delete|remove|save|download|rename|undo)\b/;
+/** The user's own saves of some kind, asked for by name and nothing more: "find my gifs". */
+const FIND_MINE = /^(?:(?:please|can you|could you)\s+)*(?:find|search(?: for)?|list|count|where (?:is|are)|how many of)\s+(?:me\s+)?(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:my|our|saved)\s+(?:[\w-]+\s+){0,2}[\w-]+[.?! ]*$/;
 /** Trouble with Stash House, not a design request. */
 const TROUBLE = /\b(?:error|bug) reports?\b|\bwrite (?:me |up )?(?:a |an )?report\b|^(?:i )?(?:can'?t|cannot|unable to) (?:drag|upload|save|open|preview|select)\b/;
 /** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside, such as "everything you need is on our website". */
@@ -90,6 +105,12 @@ const MAKE = String.raw`(?:re-?)?(?:make|build|create|design)|mock ?up|generate|
 const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b(?:can|could|should|shall|if|do) )we) )(?:${MAKE}|start)|(?<!\b(?:you|they|people|users?|customers?|who) )(?:want|need))\b[^.!?;:\n]{0,80}))`, "g");
 /** Asks for a new one, not for a change to one that is there. */
 const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
+/** A page asked for as the thing to make: "make a page about…", "I need a booking page for…". Not "a one page flyer", nor "an ad for our page". */
+const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|using|explaining|showing|introducing|selling)\b)`);
+/** Asking how to do it, or saying not to, is not asking for it. */
+const NOT_ASKED = /\b(?:how (?:to|(?:do|can|would|should) (?:i|we|you)|(?:i|we|you) (?:do|can|would|should))|don'?t|do not|never|without)\b[^.!?\n]*/g;
+/** Things that have pages of their own. In one of these, or beside a request for one, "a page" is a part of it. */
+const HAS_PAGES: readonly DesignSkill[] = ["app", "brand", "storyboard", "canvas"];
 const MAKES_IT = new RegExp(String.raw`\b(?:${MAKE}|fix)\b`);
 /** A long message says what it wants first. What follows is mostly detail and copy. */
 const OPENING = 400, LATER = 3;
@@ -110,10 +131,14 @@ const BARE_BOTH = (() => {
 })();
 
 function scoreWords(text: string, opening = OPENING): Scores {
-  const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), out: Scores = {}, asked = unquoted(said);
+  const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), out: Scores = {};
+  const scores = (name: DesignSkill, n: number) => WORDS[name].some(([m, re]) => m >= n && re.test(start));
+  // A still thing is not a film because a film is what it is for. Same length, so the opening stays where it was.
+  const beside = scores("picture", 5) ? FROM_FILM : scores("ad", 6) ? FOR_FILM : null, filmed = beside ? said.replace(beside, (m) => " ".repeat(m.length)) : said;
+  const asked = unquoted(filmed);
   for (const name of DESIGN_SKILL_NAMES) {
     // Copy to put on the page, such as "Scroll down", asks for no movement.
-    const all = name === "motion" ? asked : said, rest = all.slice(opening);
+    const all = name === "motion" ? asked : name === "storyboard" && !WORDS.storyboard[0]![1].test(said) ? filmed : said, rest = all.slice(opening);
     const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
     const n = Math.max(find(all.slice(0, opening)), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
@@ -124,12 +149,17 @@ function scoreWords(text: string, opening = OPENING): Scores {
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
   if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
+  // "Make a video" asks for the film. A plan helps, so it comes second.
+  else if ((out.storyboard ?? 0) <= 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
+  if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
+  // The plan for a film is asked for, not the film.
+  if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
   return out;
 }
 
 /** A question about the app, a search of the library or a problem report. */
 const notDesign = (text: string, own: Scores) =>
-  THANKS.test(text) || TROUBLE.test(text) || (LOOKUP.test(text) && top(own) < 5)
+  THANKS.test(text) || TROUBLE.test(text) || FIND_MINE.test(text) || (LOOKUP.test(text) && top(own) < 5)
   || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
 
 /** What a message is about, and the kinds it asks to have made. */
@@ -145,6 +175,11 @@ function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignS
   }
   return { own, wants };
 }
+/** Whether it asks for a page to be made without saying of what kind. A page of an app or a storyboard is a part of that. */
+function asksForPage(message: string, own: Scores): boolean {
+  const start = unquoted(plain(message.replace(/‘[^‘]*’(?!\w)/g, " "))).slice(0, OPENING).replace(NOT_ASKED, " ").replace(DENIED, " ");
+  return !HAS_PAGES.some((k) => k !== "brand" && (own[k] ?? 0) > SECOND) && [...start.matchAll(ASKED)].some((m) => NEW_PAGE.test(m[1]!));
+}
 /** Words about the finish or the movement of a thing. On their own they are about what the chat was already making. */
 const FINISH: readonly DesignSkill[] = ["craft", "motion"];
 const subject = (s: Scores) => top(Object.fromEntries(entries(s).filter(([k]) => !FINISH.includes(k))) as Scores);
@@ -156,21 +191,23 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { own, wants } = readMessage(req.message);
   const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
-  // A short message that names nothing goes on with what was asked before.
-  if (subject(own) < SECOND && text.split(" ").length <= 12)
+  const about = new Set<DesignSkill>();
+  for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
+  if (req.siteStart) about.add("website");
+  if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
+  let carried: DesignSkill[] = [];
+  // A short message that names nothing goes on with what was asked before. New movement for what is open is about that.
+  if (subject(own) < SECOND && text.split(" ").length <= 12 && !(wants.size && about.size))
     for (const before of (req.earlier ?? []).slice(0, 3)) {
       const then = readMessage(before).own;
       if (notDesign(plain(before), then)) continue;
       // Words such as "button" are details, so only a clear subject carries over.
       const said = entries(then).filter(([k, n]) => n > SECOND && k !== "craft");
       if (!said.length) continue;
+      carried = said.map(([k]) => k);
       for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1, SECOND);
       break;
     }
-  const about = new Set<DesignSkill>();
-  for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
-  if (req.siteStart) about.add("website");
-  if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
   if (!wants.size) for (const s of about) {
     if (s !== "app" && scores.app === SCREEN) delete scores.app;
     for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
@@ -179,5 +216,12 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { craft = 0, ...rest } = scores;
   const ranked = entries(rest).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
   const picked = ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+  // These take a place that is free, never the place of something else.
+  const add = (k: DesignSkill) => { if (picked.length < SKILLS_PER_MESSAGE && !picked.includes(k)) picked.push(k); };
+  const said = unquoted(text.replace(DENIED, " "));
+  if (FILM_TOO.test(said) || (picked.includes("ad") && OF_FILMS.test(said))) add("motion");
+  // Movement is usually for what is open: "create a scroll animation", or a title sequence for this brand.
+  if (picked[0] === "motion") for (const k of about) add(k);
+  if (!(about.size ? [...about] : carried).some((k) => HAS_PAGES.includes(k)) && asksForPage(req.message, own)) add("website");
   return picked.length || craft < FIRST ? picked : ["craft"];
 }

@@ -1,8 +1,13 @@
 import sharp from "sharp";
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
+import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
 import type { SiteFacts } from "./position";
 
-const STOPS_MAX = 12, SIDE = 1024, GAP = 12, STEP = 0.9;
+/** Longest side of the sheet. An agent judges small type and spacing from it, so it is larger than other views. */
+export const SHEET_SIDE = 1568;
+const GAP = 12, STEP = 0.9;
+/** Under what one view may send (VIEW_MAX_BYTES), so a busy page never costs a look and shows nothing. */
+export const SHEET_MAX_BYTES = 1_400_000;
 /** A band this tall with nothing in it is a stretch of page that shows the visitor nothing. */
 const EMPTY_SHARE = 0.4, ROWS = 90, COLUMNS = 64, FLAT = 5;
 
@@ -28,16 +33,45 @@ function unseen(travel: number, stops: number, height: number): string | undefin
   return `This page is too long to picture in full. These parts, in px from the top, are in no picture and were not checked: ${gaps.join(", ")}. Say so instead of calling the whole page checked.`;
 }
 
-/** Scrolls the page top to bottom the way a visitor does and puts one picture per stop on a single sheet. */
-export async function pageSheet(page: PageLike, view: { width: number; height: number }): Promise<PageSheet> {
+/** How many times sharper than the window a sheet needs its pictures, so the few in a closer look are not blown up. */
+export const sheetScale = (width: number, close?: readonly number[]) => (close && width < 800 ? 2 : 1);
+
+/** The widest a picture can be on a sheet of `count`, and how many go side by side to get there. */
+export function sheetGrid(count: number, view: { width: number; height: number }, scale = 1): { columns: number; width: number; height: number } {
+  let best = { columns: 1, width: 0, height: 0 };
+  for (let columns = 1; columns <= count; columns++) {
+    const rows = Math.ceil(count / columns);
+    const width = Math.floor(Math.min(view.width * scale, (SHEET_SIDE - GAP * (columns + 1)) / columns, (((SHEET_SIDE - GAP * (rows + 1)) / rows) * view.width) / view.height));
+    if (width >= best.width) best = { columns, width, height: Math.round((width * view.height) / view.width) };
+  }
+  return best;
+}
+
+/** The sheet as a JPEG that fits in one view: softer first, then smaller. */
+export async function sheetJpeg(sheet: { data: Buffer; info: { width: number; height: number } }, maxBytes = SHEET_MAX_BYTES): Promise<Buffer> {
+  const open = () => sharp(sheet.data, { raw: { width: sheet.info.width, height: sheet.info.height, channels: 3 } });
+  let bytes = Buffer.alloc(0);
+  for (const quality of [78, 64, 50]) if ((bytes = await open().jpeg({ quality }).toBuffer()).byteLength <= maxBytes) return bytes;
+  for (let share = 0.8; bytes.byteLength > maxBytes && share > 0.2; share *= 0.8) bytes = await open().resize(Math.round(sheet.info.width * share)).jpeg({ quality: 50 }).toBuffer();
+  return bytes;
+}
+
+/**
+ * Scrolls the page top to bottom the way a visitor does and puts one picture per stop on a single sheet. With `close`,
+ * only those stops (counted from 1) are on it, in page order and near full size.
+ */
+export async function pageSheet(page: PageLike, view: { width: number; height: number }, close?: readonly number[]): Promise<PageSheet> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");
   const size = (await page.evaluate(async () => {
     await document.fonts.ready;
     return { height: document.documentElement.scrollHeight, viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth };
   }, undefined)) as { height: number; viewport: number; scrollWidth: number };
-  const travel = Math.max(0, size.height - view.height), stops = Math.min(STOPS_MAX, Math.ceil(travel / (view.height * STEP)) + 1);
+  const travel = Math.max(0, size.height - view.height), stops = Math.min(SITE_SHEET_STOPS_MAX, Math.ceil(travel / (view.height * STEP)) + 1);
+  const wanted = close ? [...new Set(close)].sort((a, b) => a - b) : Array.from({ length: stops }, (_, i) => i + 1);
+  if (wanted.at(-1)! > stops) throw new ExportLimitError(`at this width the page has ${stops} stop${stops === 1 ? "" : "s"}`);
   const shots: Buffer[] = [];
-  for (let i = 0; i < stops; i++) {
+  // Every stop on the way is visited, because scrolling is what sets a page off. Nothing below the last one wanted is.
+  for (let i = 0; i < wanted.at(-1)!; i++) {
     await page.evaluate(async (top: number) => {
       const from = scrollY;
       for (let k = 1; k <= 4; k++) { scrollTo({ top: from + ((top - from) * k) / 4, behavior: "instant" }); await new Promise(requestAnimationFrame); }
@@ -45,23 +79,21 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
       const until = performance.now() + 900, rest = performance.now() + 350;
       while (performance.now() < rest || (performance.now() < until && clips.some((v) => v.seeking))) await new Promise(requestAnimationFrame);
     }, stops === 1 ? 0 : (travel * i) / (stops - 1));
-    shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
+    if (wanted.includes(i + 1)) shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
   }
-  const columns = Math.min(stops, view.width > view.height ? 3 : 6), rows = Math.ceil(stops / columns);
-  const width = Math.floor(Math.min((SIDE - GAP * (columns + 1)) / columns, (((SIDE - GAP * (rows + 1)) / rows) * view.width) / view.height));
-  const height = Math.round((width * view.height) / view.width);
+  const { columns, width, height } = sheetGrid(shots.length, view, sheetScale(view.width, close)), rows = Math.ceil(shots.length / columns);
   const tiles = await Promise.all(shots.map(async (shot, i) => ({
     input: await sharp(shot).resize(width, height, { fit: "fill" }).toBuffer(),
     left: GAP + (i % columns) * (width + GAP), top: GAP + Math.floor(i / columns) * (height + GAP),
   })));
-  const bytes = await sharp({ create: { width: columns * (width + GAP) + GAP, height: rows * (height + GAP) + GAP, channels: 3, background: "#808080" } }).composite(tiles).jpeg({ quality: 78 }).toBuffer();
+  const bytes = await sheetJpeg(await sharp({ create: { width: columns * (width + GAP) + GAP, height: rows * (height + GAP) + GAP, channels: 3, background: "#808080" } }).composite(tiles).removeAlpha().raw().toBuffer({ resolveWithObject: true }));
   const note = unseen(travel, stops, view.height);
-  const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: i + 1, percent: Math.round(share * 100) }] : []));
+  const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: wanted[i]!, percent: Math.round(share * 100) }] : []));
   return {
     bytes,
     facts: {
       viewport: size.viewport, scrollWidth: size.scrollWidth, ...(size.scrollWidth > size.viewport ? { overflow: `index overflows ${size.viewport} by ${size.scrollWidth - size.viewport} px` } : {}),
-      progress: null, travel, ...(note ? { note } : {}), counts: [], stops, screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
+      progress: null, travel, ...(note ? { note } : {}), counts: [], stops, ...(close ? { shownStops: wanted } : {}), screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
     },
   };
 }

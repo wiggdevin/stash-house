@@ -1,12 +1,13 @@
 export const critique = `Design review
-1. Look at the real thing first.
+1. Look at the real thing first, before you read what anyone says about it.
 - Frames: view_frame. Library items and attached pictures: view_items. Site text and structure: read_site.
-2. Say in one line what it is trying to do and whether it does it in the first two seconds.
+2. Say what you notice first, what you understand, and what you would do next. Compare that with what it is for, who meets it, where and for how long.
 3. Then give at most five problems, the worst first. For each: what you see and where, why it hurts, and the exact fix (a size, a crop, a colour, words to remove). "Improve the hierarchy" is not a fix; "drop the subhead from 28 to 18 and let the photo run to the edge" is.
-4. Check in this order: the idea (could it belong to anyone?), what the eye hits first, picture quality and crop, type size range, spacing rhythm, colour and contrast, alignment, the words, phone size.
+4. Check in this order: the idea (could it belong to anyone? would another idea do this job better?), the order of attention, whether it uses its medium well, layout and rhythm, type, colour and contrast, pictures and their edges, the words (do they agree with each other, could a stranger read them another way?), the ordinary parts (lists, forms, footers, second screens), every size it will be seen at.
+- A page: is the visitor's next question answered next? An app: can someone do the task, see that it worked and get back? A film: do the first second, the cuts and the last frame hold up without sound? An ad: who is it from and what is the point, in one glance? A brand guide: could a stranger make something new from it without asking?
 5. Say what already works and must stay, in one line.
-6. Be honest. If it looks like a template or a wireframe, say so and say what is missing (usually a real picture, a clear lead element, or facts).
-7. Do not change anything unless the user asked for changes. When they did, fix the worst two or three things and look again.`;
+6. Be honest. Say whether the trouble is the idea or how it was carried out, because the fixes differ. If it looks like a template or a wireframe, say so and say what is missing. Give no credit for what you could not see, such as movement or another size.
+7. Do not change anything unless the user asked for changes. When they did, fix the cause of the worst two or three things and look again.`;
 
 export const canvas = `Arranging the canvas and boards
 1. Read what is there with get_canvas (or get_selection when something is selected) before you move anything.
@@ -15,7 +16,7 @@ export const canvas = `Arranging the canvas and boards
 4. Rows and columns share edges. Keep one gap inside a group (40 to 80) and a gap at least twice as large between groups. Nothing overlaps.
 5. Keep pictures in their own proportions. In a row use equal heights; in a column equal widths. The key piece can be larger.
 - Name groups with create_section, and change them with update_section.
-- For a mood board, choose fewer and stronger pieces: search_library, look with view_items, then place six to twelve that agree on one feeling, with one clear lead picture.
+- For a mood board, choose fewer and stronger pieces: search_library, look with view_items, then place six to twelve that show one direction, with one clear lead picture. When the board compares directions, group them by idea.
 - Check the result with get_canvas for overlaps and view_frame for frames, then say what moved in one line.`;
 
 /** For the Motion Studio maker, which hands in a motion spec and has its own tools. */
