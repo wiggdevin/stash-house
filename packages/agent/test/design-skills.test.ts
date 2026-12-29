@@ -59,6 +59,15 @@ const CASES: Case[] = [
   ["tidy up the board into sections", "canvas"],
   ["arrange these by color", "canvas"],
   ["put the new picture in the exact position and size of the old picture", "canvas"],
+  // Only how it should look or feel
+  ["can you make this feel more like magic", "craft"],
+  ["the spacing should be phenomenal", "craft"],
+  ["I want the colors to have incredible relationships", "craft"],
+  ["go nuts, make it super cool", "craft"],
+  ["the spacing should be phenomenal", "website", { frames: [site] }],
+  ["make the scroll interactions really smooth", "motion"],
+  // Dictated
+  ["ban out a new home screen", "app"],
   // Carried on from the message before
   ["yes, go with your picks", "app", { earlier: ["design a mobile app for beekeepers"] }],
   ["run", "storyboard", { earlier: ["ok", "make a storyboard for a perfume film"] }],
@@ -86,6 +95,16 @@ describe("choosing design skills", () => {
     expect(new Set(got).size).toBe(got.length);
   });
 
+  it("finds what is asked for at the end of a long dictated message", () => {
+    const ramble = "I really want this to be the most useful thing we have ever made for people who love design and I keep thinking about how it should all feel when you use it every day. ".repeat(4);
+    expect(routeSkills({ message: `${ramble} So can you create a better version of our iPhone app, do a few versions of it, and make a landing page as well so I can see them side by side.` })).toEqual(["app", "website"]);
+  });
+
+  it("does not take loose words late in pasted copy for a request", () => {
+    const copy = "Make a poster for our spring concert, with this text on it. " + "Doors open at seven and the music starts at eight in the old hall by the river. ".repeat(6);
+    expect(routeSkills({ message: `${copy} Everything you need is on our site.` })).toEqual(["ad"]);
+  });
+
   it("follows the panel a message opens", () => {
     expect(routeSkills({ message: "colors please", panel: "Palette" })).toEqual(["brand"]);
     expect(routeSkills({ message: "design an app", panel: "Gallery" })).toEqual([]);
@@ -111,6 +130,13 @@ describe("skill text", () => {
       expect(mentions(block).filter((t) => !tools.has(t)), name).toEqual([]);
       expect(skillText(name, tools).length, name).toBeGreaterThan(200);
     }
+  });
+
+  it("sends the craft skill with everything that makes something, and only then", () => {
+    const tools = new Set<string>(AGENT_TOOL_NAMES);
+    expect(skillBlock(["app"], tools)).toContain('<design_skill name="craft">');
+    expect(skillBlock(["craft"], tools).match(/<design_skill name="craft">/g)).toHaveLength(1);
+    expect(skillBlock(["canvas"], tools)).not.toContain('<design_skill name="craft">');
   });
 
   it("offers the other skills only to a run that can load them", () => {

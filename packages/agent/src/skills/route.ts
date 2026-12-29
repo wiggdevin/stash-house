@@ -16,7 +16,7 @@ const FIRST = 3, SECOND = 4, CONTEXT = 3;
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
     [6, /\b(?:ios|iphone|ipad|android|smart ?phone|(?:mobile?|phone|native) ?(?:app|application)s?|app (?:screens?|designs?|mock[- ]?ups?|ui|ux|concepts?|ideas?|flows?)|onboarding (?:screens?|flow)|(?:mobile?|phone) (?:mock[- ]?ups?|screens?|ui|design))\b/],
-    [5, /\bapps?\b/],
+    [5, /\b(?:apps?|(?:home|lock|log ?in|sign ?[- ]?up|settings|welcome|splash|start) ?screens?)\b/],
   ],
   website: [
     [6, /\b(?:web ?sites?|web ?pages?|web design|landing ?pages?|home ?pages?|micro ?sites?|one[- ]pagers?|portfolio (?:site|page)|(?:mobile?|phone) (?:web ?)?sites?)\b/],
@@ -30,7 +30,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
   ],
   motion: [
-    [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll (?:effects?|animations?|stor(?:y|ies)|telling)|micro-?interactions?|title sequence)\b/],
+    [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll(?:ing)? (?:effects?|animations?|interactions?|stor(?:y|ies)|telling)|smooth(?:er|ly)? scroll(?:ing)?|micro-?interactions?|title sequence)\b/],
     [3, /\b(?:loops?|moving|movement)\b/],
   ],
   storyboard: [
@@ -42,7 +42,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [3, /\b(?:images?|pictures?|photos?|illustrations?|prompts?)\b/],
   ],
   remix: [
-    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
+    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like(?! (?:magic|real|home|new|fun))|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
   ],
   components: [
     [6, /\b(?:components?|widgets?|ui kits?|design systems?|component sets?)\b/],
@@ -56,6 +56,10 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [6, /\b(?:mood ?boards?|(?:arrange|re-?arrange|organi[sz]e|re-?organi[sz]e|tidy|declutter|line up|align|sort|group|spread out|clean up|label) (?:up |all |out )?(?:this|these|the|them|my|it|everything|all|by|into|canvas|board|images?|items?|references?|frames?))\b/],
     [5, /\b(?:(?:exact|same) position|left-aligned|re-?lay ?out|(?:gap|space) between (?:rows|columns|sections|images)|the whole canvas)\b/],
     [4, /\b(?:arrange|organi[sz]e|tidy|align|labels?|grid|groups?|overlap(?:ping|s)?|lay (?:it|them|these|this) out)\b/],
+  ],
+  // How it should look or feel, with no word for what it is.
+  craft: [
+    [4, /\b(?:spacing|white ?space|breathing room|contrast|(?:visual )?hierarchy|typography|(?:colou?rs?|palette)\b[^.!?]{0,30}\b(?:relationships?|harmon(?:y|ies)|work together|go together|pop)|(?:feels?|like) (?:like )?magic|magical|go (?:nuts|wild|crazy|all out|for it)|(?:super|really|insanely|so) (?:cool|smooth|beautiful|unique|clean)|stunning|gorgeous|breathtaking|jaw-?dropping|award[- ]winning|best designs?)\b/],
   ],
 };
 /** Which skill a frame of each make belongs to. */
@@ -73,7 +77,7 @@ const LOOKUP = /^(?:(?:please|can you|could you)\s+)*(?:is there (?:any|some)\w*
 /** Trouble with Stash House, not a design request. */
 const TROUBLE = /\b(?:error|bug) reports?\b|\bwrite (?:me |up )?(?:a |an )?report\b|^(?:i )?(?:can'?t|cannot|unable to) (?:drag|upload|save|open|preview|select)\b/;
 /** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside. */
-const ASKED = /\b(?:make|build|create|design|mock ?up|generate|turn|give me|want|need|start)\b[^.!?;:\n]{0,80}/g;
+const ASKED = /\b(?=((?:make|build|create|design|mock ?up|generate|turn|give me|(?:bang|knock|ban|whip) (?:out|up)|want|need|start)\b[^.!?;:\n]{0,80}))/g;
 /** A long message says what it wants first. What follows is mostly detail and copy. */
 const OPENING = 400, LATER = 3;
 const THANKS = /^(?:thanks?(?: you)?|thx|ok(?:ay)?|cool|great|perfect|nice|love it|hi|hey|hello)[.! ]*$/;
@@ -84,8 +88,8 @@ type Scores = Partial<Record<DesignSkill, number>>;
 const entries = (s: Scores) => Object.entries(s) as [DesignSkill, number][];
 const top = (s: Scores) => Math.max(0, ...Object.values(s));
 
-function scoreWords(text: string): Scores {
-  const said = plain(text).replace(DENIED, " "), start = said.slice(0, OPENING), rest = said.slice(OPENING), out: Scores = {};
+function scoreWords(text: string, opening = OPENING): Scores {
+  const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), rest = said.slice(opening), out: Scores = {};
   for (const name of DESIGN_SKILL_NAMES) {
     const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
@@ -105,7 +109,11 @@ const notDesign = (text: string, own: Scores) =>
 export function routeSkills(req: SkillRequest): DesignSkill[] {
   if (req.panel) return PANELS[req.panel] ? [PANELS[req.panel]!] : [];
   const text = plain(req.message);
-  const own = scoreWords(req.message), scores: Scores = { ...own };
+  const own = scoreWords(req.message);
+  const asked = scoreWords([...text.replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]).join(". "), Infinity);
+  // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
+  for (const k of KINDS) if ((asked[k] ?? 0) >= 6) own[k] = Math.max(own[k] ?? 0, asked[k]!);
+  const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
   // A short message that names nothing goes on with what was asked before.
   if (top(own) < SECOND && text.split(" ").length <= 12)
@@ -122,7 +130,6 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
   if (req.siteStart) about.add("website");
   if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
-  const asked = scoreWords((text.replace(DENIED, " ").match(ASKED) ?? []).join(". "));
   if (!KINDS.some((k) => (own[k] ?? 0) >= 5 && (asked[k] ?? 0) >= 5)) for (const s of about) {
     for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
     scores[s] = (scores[s] ?? 1) + CONTEXT;
