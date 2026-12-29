@@ -62,7 +62,7 @@ export function useCollection(session: ChatSession) {
   const loadPicks = () => { const p = key && PickedRefsSchema.safeParse(readEntry(PICK_STORAGE, key)); return { key, picked: p && p.success ? p.data : [], confirm: null as Preview | null }; };
   const [pState, setPState] = useState(loadPicks); if (key !== pState.key) setPState(loadPicks());
   const select = (numbers: number[]) => { if (!key) return; writeEntry(PICK_STORAGE, key, numbers.length ? numbers : null); setPState({ key, picked: numbers, confirm: null }); };
-  return { ...cState, busy: !!call, place, startAnyway, ready, references, picked: pState.picked, select, confirm: pState.confirm, preview: (items: ConversationRef[] | null, adding = false) => setPState((prev) => ({ ...prev, confirm: items ? { items: [...items].sort((a, b) => a.n - b.n), adding } : null })), refresh: () => { if (conversationId) void refreshReferences(scope, conversationId); } };
+  return { ...cState, busy: !!call, place, startAnyway, ready, references, numbering: !!session.numbering, picked: pState.picked, select, confirm: pState.confirm, preview: (items: ConversationRef[] | null, adding = false) => setPState((prev) => ({ ...prev, confirm: items ? { items: [...items].sort((a, b) => a.n - b.n), adding } : null })), refresh: () => { if (conversationId) void refreshReferences(scope, conversationId); } };
 }
 export const Collection = createContext<ReturnType<typeof useCollection> | null>(null);
 

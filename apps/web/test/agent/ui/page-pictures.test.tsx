@@ -37,6 +37,7 @@ describe("which answers offer pictures for a page", () => {
   it.each<[string, AssistantTurn]>([
     ["no page was built", reply([card(1), card(2)])],
     ["the page failed to save", reply([site(MAKE, { status: "error", summary: "", error: "No" }), card(1)])],
+    ["the page was only changed", reply([site(MAKE, { name: "change_site" }), card(1), card(2)])],
     ["another tool names a make", reply([site(MAKE, { name: "read_site" }), card(1)])],
     ["two pages were built", reply([site(), site(OTHER), card(1)])],
     ["there are no cards", reply([site()])],
@@ -51,16 +52,18 @@ describe("which answers offer pictures for a page", () => {
 describe("which picture a card gives", () => {
   const made = (n: number, over: Partial<GenJob> = {}) => jobOf({ id: uid(n, "g"), itemId: uid(n), approvalKey: uid(n, "a"), status: "success", createdAt: `2026-12-07T10:00:0${n}.000Z`, ...over });
   const ref = (n: number, over: Partial<ConversationRef> = {}): ConversationRef => ({ n, itemId: uid(n), part: null, status: "ready", kind: "result", source: "estimate", key: `job:${uid(n, "g")}`, ...over });
-  const pick = (r: Partial<GenerationResults>, o: { refs?: ConversationRef[]; placed?: number[]; gone?: number[] } = {}) =>
+  const pick = (r: Partial<GenerationResults>, o: { refs?: ConversationRef[]; numbering?: boolean; placed?: number[]; gone?: number[] } = {}) =>
     pagePicture({ original: made(1), fixes: [], retries: [], ...r }, {
-      reference: (j) => (o.refs ?? [ref(1), ref(2)]).find((x) => x.key === `job:${j.id}`), placed: new Set(o.placed?.map((n) => uid(n))), gone: (id) => !!o.gone?.some((n) => uid(n) === id),
+      reference: (j) => (o.refs ?? [ref(1), ref(2)]).find((x) => x.key === `job:${j.id}`), numbering: !!o.numbering, placed: new Set(o.placed?.map((n) => uid(n))), gone: (id) => !!o.gone?.some((n) => uid(n) === id),
     });
 
   it("uses the corrected picture, never the one it corrected", () => {
     expect(pick({})).toEqual({ itemId: uid(1), n: 1, replaces: null });
     expect(pick({ fixes: [made(2)] })).toEqual({ itemId: uid(2), n: 2, replaces: null });
     expect(pick({ fixes: [made(2, { status: "failure" })] })).toMatchObject({ itemId: uid(1) });
-    expect(pick({ fixes: [made(2, { status: "in_progress" })] })).toMatchObject({ itemId: uid(1) });
+    // Another version may still come: hold rather than offer the picture that was sent back.
+    expect(pick({ waiting: true })).toBeNull();
+    expect(pick({ waiting: true, good: [uid(1, "g")] })).toBeNull();
     // The fix's number is not in yet: wait for it rather than offer the picture that was sent back.
     expect(pick({ fixes: [made(2)] }, { refs: [ref(1), ref(2, { status: "pending", itemId: null })] })).toBeNull();
   });
@@ -70,8 +73,16 @@ describe("which picture a card gives", () => {
     expect(pick({ fixes: [made(2)], good: [uid(1, "g"), uid(2, "g")] })).toMatchObject({ itemId: uid(2) });
   });
 
-  it("uses a second try that has no number of its own", () => {
-    expect(pick({ original: made(1, { status: "failure" }), retries: [made(3)] })).toEqual({ itemId: uid(3), n: null, replaces: null });
+  it("uses a second try, or a fix of one, that has no number of its own", () => {
+    const retried = { original: made(1, { status: "failure" }), retries: [made(3)] };
+    expect(pick(retried)).toEqual({ itemId: uid(3), n: null, replaces: null });
+    expect(pick({ ...retried, fixes: [made(4)] })).toEqual({ itemId: uid(4), n: null, replaces: null });
+  });
+
+  it("waits for a number only while the chat is fetching them", () => {
+    expect(pick({ fixes: [made(2)] }, { refs: [ref(1)], numbering: true })).toBeNull();
+    expect(pick({ fixes: [made(2)] }, { refs: [ref(1)] })).toMatchObject({ itemId: uid(2), n: null });
+    expect(pick({ fixes: [made(2)] }, { numbering: true })).toMatchObject({ itemId: uid(2), n: 2 });
   });
 
   it("offers nothing that is deleted, failed or already in the page", () => {
@@ -103,12 +114,22 @@ describe("what the button says and sends", () => {
 describe("which pictures are already in the page", () => {
   const ask = (text: string, ...items: number[]): Turn => ({ id: `q${text}`, role: "user", text, context: { itemIds: items.map((n) => uid(n)) } } as Turn);
   const changed = (over: Partial<AssistantTurn> = {}, makeId = MAKE) => reply([site(makeId, { name: "change_site" })], over);
-  const placed = (...turns: Turn[]) => [...placedInPage(turns, MAKE)];
+  const refs = [1, 2, 3].map((n): ConversationRef => ({ n, itemId: uid(n), part: null, status: n === 3 ? "failed" : "ready", kind: "result", source: "estimate", key: `r${n}` }));
+  const placed = (...turns: Turn[]) => [...placedInPage(turns, MAKE, refs)];
 
   it("counts a message that asked for it once its answer saved this page", () => {
     expect(placed(ask("Put pictures 1 and 2 in the page.", 1, 2), changed())).toEqual([uid(1), uid(2)]);
     expect(placed(ask("Put the 2 selected pictures in the page.", 1, 3), changed())).toEqual([uid(1), uid(3)]);
   });
+
+  it.each<[string, number[]]>([
+    ["Put picture 1 in the page.", [1]],
+    ["put 1 and 2 in the page please", [1, 2]],
+    ["Put picture 2 in the page instead of picture 1", [2]],
+    ["Put the 2 pictures in the page", []],
+    ["Put the 2 selected pictures in the page.", []],
+    ["Put pictures 3 and 40 in the page", []],
+  ])("reads the numbers a typed message names: %s", (text, ns) => expect(placed(ask(text), changed())).toEqual(ns.map((n) => uid(n))));
 
   it.each<[string, Turn[]]>([
     ["the picture was only selected during another edit", [ask("Make the heading bigger", 1), changed()]],
@@ -139,7 +160,8 @@ describe("the page rows in the canvas chat", () => {
   const jobFor = (n: number, over: Partial<GenJob> = {}): GenJob => jobOf({ id: uid(n, "g"), itemId: uid(n), approvalKey: uid(n, "a"), canvasId: "main", prompt: `Picture ${n}`, status: "success", createdAt: `2026-12-07T10:00:0${n}.000Z`, ...over });
 
   /** A saved chat on canvas `main` whose first answer built the page. `made` lists the cards already run. */
-  async function open(o: { events?: ChatEvent[]; made?: number[]; jobs?: Record<number, Partial<GenJob>>; later?: Message[]; refs?: ConversationRef[]; frame?: boolean; chat?: () => Response | Promise<Response>; left?: number } = {}) {
+  async function open(o: { events?: ChatEvent[]; made?: number[]; jobs?: Record<number, Partial<GenJob>>; later?: Message[]; refs?: ConversationRef[]; frame?: boolean; chat?: () => Response | Promise<Response>; left?: number; hold?: Record<number, Promise<void>>; reread?: () => Promise<ConversationRef[]> } = {}) {
+    let reads = 0;
     const made = new Set(o.made ?? [1, 2]), at = "2026-12-01T00:00:00Z", events = o.events ?? [siteEvent(), cardEvent(1), cardEvent(2)];
     const messages = [{ text: "Build a page for a bakery" }, { text: "Built.", events }, ...(o.later ?? [])].map((m: Message, i) => ({
       id: `m${i}`, conversationId: CONV, role: i % 2 ? "assistant" : "user", text: m.text, events: m.events ?? [], createdAt: at,
@@ -148,10 +170,10 @@ describe("the page rows in the canvas chat", () => {
     const n = (url: string) => Number(url.split("?")[0]!.split("_").at(-1)), job = (i: number) => jobFor(i, o.jobs?.[i]);
     const server = mockFetch({
       "GET /api/agent/conversations": () => json({ conversations: [{ id: CONV, scope: "canvas:main", title: "Bakery", createdAt: at, updatedAt: at }] }),
-      [`GET /api/agent/conversations/${CONV}`]: () => json({ conversation: { id: CONV, scope: "canvas:main", title: "Bakery", createdAt: at, updatedAt: at }, messages, refs: o.refs ?? [1, 2, 3, 4, 5].map((i) => refOf(i)) }),
+      [`GET /api/agent/conversations/${CONV}`]: async () => json({ conversation: { id: CONV, scope: "canvas:main", title: "Bakery", createdAt: at, updatedAt: at }, messages, refs: (reads++ && o.reread ? await o.reread() : o.refs) ?? [1, 2, 3, 4, 5].map((i) => refOf(i)) }),
       "GET /api/items/*": ({ url }) => json({ item: { ...FIXTURES.image, id: url.split("/").at(-1), title: "Picture", summary: "" } }),
       "GET /api/generate/options": () => json({ options: MOCK_OPTIONS, cap: { spentToday: 0, dailyCap: o.left ?? 100 } }),
-      "GET /api/generate/*": ({ url }) => (url.includes("/g_") ? json({ job: job(n(url)) }) : json({ key: made.has(n(url)) ? { status: "job", job: job(n(url)) } : { status: "unused" } })),
+      "GET /api/generate/*": async ({ url }) => (await o.hold?.[n(url)], url.includes("/g_") ? json({ job: job(n(url)) }) : json({ key: made.has(n(url)) ? { status: "job", job: job(n(url)) } : { status: "unused" } })),
       "POST /api/generate": ({ body }) => { const i = n((body as { approved: { key: string } }).approved.key); made.add(i); return json({ job: { ...job(i), status: "initiated" } }, 202); },
       "POST /api/agent/chat": o.chat ?? (() => ndjson(controlledBody().body)),
       "POST /api/picks": () => json({}), "DELETE /api/picks": () => json({}),
@@ -242,6 +264,38 @@ describe("the page rows in the canvas chat", () => {
     expect(s.sent()[0]).toMatchObject({ message: "Put the 2 selected pictures in the page.", pickedRefs: [3], context: { itemIds: [uid(6), uid(7)] } });
   });
 
+  it("never offers a picture that was sent back while its fix is still being read", async () => {
+    saved(1, [followUp(1, 6, "fix")]);
+    let answer = () => {};
+    await open({ made: [1, 2, 6], hold: { 6: new Promise((r) => { answer = r; }) }, refs: [refOf(1), refOf(2), refOf(3, { key: `job:${uid(6, "g")}`, itemId: uid(6) })] });
+    await waitFor(() => expect(row()?.textContent).toContain("Picture 2 is ready for the page"));
+    answer();
+    await waitFor(() => expect(row()?.textContent).toContain("Pictures 2 and 3 are ready for the page"));
+  });
+
+  it.each([["its number comes in", true, "Pictures 2 and 3 are ready"], ["the read fails", false, "2 pictures are ready"]])("waits for a new fix's number until %s", async (_, ok, text) => {
+    saved(1, [followUp(1, 6, "fix")]);
+    let answer = () => {};
+    const numbers = new Promise<void>((r) => { answer = r; }), refs = [refOf(1), refOf(2)];
+    await open({ made: [1, 2, 6], refs, reread: async () => { await numbers; if (!ok) throw new Error("offline"); return [...refs, refOf(3, { key: `job:${uid(6, "g")}`, itemId: uid(6) })]; } });
+    await waitFor(() => expect(screen.getByTestId("agent-generation-summary").textContent).toContain("1 revised"));
+    expect(row()?.textContent).toContain("Picture 2 is ready for the page");
+    answer();
+    await waitFor(() => expect(row()?.textContent).toContain(text));
+  });
+
+  it("offers the first picture when its fix was priced but never run", async () => {
+    saved(1, [followUp(1, 6, "fix")]);
+    await open({ made: [1, 2] });
+    await waitFor(() => expect(row()?.textContent).toContain("Pictures 1 and 2 are ready for the page"));
+  });
+
+  it("knows a picture that was put in by typing its number", async () => {
+    await open({ later: [{ text: "Put picture 1 in the page." }, { text: "It is in.", events: [siteEvent(MAKE, "change_site", "put")] }] });
+    await screen.findByText("It is in.");
+    await waitFor(() => expect(row()?.textContent).toContain("Picture 2 is ready for the page"));
+  });
+
   it("stays away once they are in the page, and comes back for a newer version", async () => {
     const later = [{ text: "Put pictures 1 and 2 in the page.", items: [1, 2] }, { text: "Both are in.", events: [siteEvent(MAKE, "change_site", "put")] }];
     await open({ later });
@@ -269,6 +323,21 @@ describe("the page rows in the canvas chat", () => {
     await waitFor(() => expect(row()).not.toBeNull());
     act(() => remove(s.doc, [s.frameId], LOCAL));
     await waitFor(() => expect(row()).toBeNull());
+  });
+
+  it("stops offering to run them all when the page is deleted", async () => {
+    const s = await open({ made: [] });
+    await waitFor(() => expect(runAll()).not.toBeNull());
+    act(() => remove(s.doc, [s.frameId], LOCAL));
+    await waitFor(() => expect(runAll()).toBeNull());
+    expect(screen.getAllByTestId("agent-estimate-run")).toHaveLength(2);
+    expect(s.starts()).toEqual([]);
+  });
+
+  it("offers no batch when an answer only changed the page", async () => {
+    await open({ events: [siteEvent(MAKE, "change_site"), cardEvent(1), cardEvent(2)], made: [] });
+    await waitFor(() => expect(screen.getAllByTestId("agent-estimate-run")).toHaveLength(2));
+    expect([runAll(), row()]).toEqual([null, null]);
   });
 
   it("keeps the new-canvas button on its own, once, outside the paid row", async () => {

@@ -45,7 +45,7 @@ type ThreadState = "idle" | "loading" | "ready" | "empty" | "new" | "failed";
 export type ThreadOpKind = "restore" | "open" | "delete" | "rename";
 type UnsentTurn = { conversationId: string | null; user: UserTurn; reply: AssistantTurn };
 export interface ChatSession {
-  key: string; scope: AgentScope; turns: Turn[]; references?: ReturnType<typeof referenceIndex>; busy: boolean; frames: FrameRun[];
+  key: string; scope: AgentScope; turns: Turn[]; references?: ReturnType<typeof referenceIndex>; numbering?: symbol; busy: boolean; frames: FrameRun[];
   conversationId: string | null; model: AgentModel; thread: ThreadState; threads: Conversation[] | null;
   threadsNote: string | null; listNote: string | null; op: { readonly kind: ThreadOpKind | "list" } | null; stale: boolean; unsent: UnsentTurn[];
 }
@@ -418,10 +418,14 @@ export async function refreshReferences(scope: AgentScope, id: string) {
   const before = getSession(scope);
   if (before.conversationId !== id) return;
   const token = Symbol(); reads.set(before.key, token);
+  update(scope, (s) => ({ ...s, numbering: token }));
   try {
     const detail = await getConversation(id, before.key), cur = getSession(scope);
     if (reads.get(before.key) === token && cur.conversationId === id && cur.references === before.references) update(scope, (s) => ({ ...s, references: referenceIndex(detail) }));
-  } catch { /* keep last snapshot */ } finally { if (reads.get(before.key) === token) reads.delete(before.key); }
+  } catch { /* keep last snapshot */ } finally {
+    if (reads.get(before.key) === token) reads.delete(before.key);
+    if (getSession(scope).numbering === token) update(scope, (s) => ({ ...s, numbering: undefined }));
+  }
 }
 /** Kept in place of a chat id after New chat, so a reload stays on the empty chat until something is sent or opened. */
 const FRESH = "new";

@@ -20,21 +20,26 @@ export function pageFrameId(doc: Y.Doc, makeId: string): string | null {
   return (own.find((f) => f.device !== "iphone") ?? own[0])?.id ?? null;
 }
 
+/** The page's frame while it is on this canvas. */
+export function usePageFrame(makeId: string | undefined): string | null {
+  const { doc } = useContext(PanelCanvas);
+  const subscribe = useCallback((fn: () => void) => (!doc || !makeId ? () => {} : (doc.on("update", fn), () => doc.off("update", fn))), [doc, makeId]);
+  return useSyncExternalStore(subscribe, () => (doc && makeId ? pageFrameId(doc, makeId) : null), () => null);
+}
+
 /** Offers the pictures an answer's cards made to the page that answer built. It sends an ordinary chat message, and only when pressed. */
 export function PutInPage({ offer, results, className }: { offer: PageOffer; results: ReadonlyMap<PageOffer["cards"][number]["estimate"], GenerationResults>; className?: string }) {
-  const sender = useContext(PageSender), { doc } = useContext(PanelCanvas), collection = useContext(Collection), drafts = useDrafts();
-  const subscribe = useCallback((fn: () => void) => (!doc ? () => {} : (doc.on("update", fn), () => doc.off("update", fn))), [doc]);
-  const frameId = useSyncExternalStore(subscribe, () => (doc ? pageFrameId(doc, offer.makeId) : null), () => null), references = collection?.references;
-  if (!sender || !doc || !frameId || !collection?.key || !references) return null;
-  const placed = placedInPage(sender.turns, offer.makeId);
-  const pics = offer.cards.flatMap((c): PagePicture[] => { const r = results.get(c.estimate), pic = r && pagePicture(r, { reference: references.job, placed, gone: (id) => drafts.get(id) === "gone" }); return pic ? [pic] : []; });
+  const sender = useContext(PageSender), frameId = usePageFrame(offer.makeId), collection = useContext(Collection), drafts = useDrafts(), references = collection?.references;
+  if (!sender || !frameId || !collection?.key || !references) return null;
+  const placed = placedInPage(sender.turns, offer.makeId, references.refs), { numbering } = collection;
+  const pics = offer.cards.flatMap((c): PagePicture[] => { const r = results.get(c.estimate), pic = r && pagePicture(r, { reference: references.job, numbering, placed, gone: (id) => drafts.get(id) === "gone" }); return pic ? [pic] : []; });
   if (!pics.length) return null;
   const names = pictureNames(pics);
   return (
     <div data-testid="agent-put-in-page" className={className}>
       <p className="min-w-0 flex-1 text-muted-foreground">{names.charAt(0).toUpperCase() + names.slice(1)} {pics.length > 1 ? "are" : "is"} ready for the page</p>
       <Button size="sm" type="button" variant="primary" data-testid="agent-put-in-page-button" disabled={sender.busy}
-        onClick={() => sender.put({ text: putInPageText(pics), frameId: pageFrameId(doc, offer.makeId), itemIds: pics.map((p) => p.itemId), refs: pics.flatMap((p) => p.n ?? []).sort((a, b) => a - b) })}>Put in the page</Button>
+        onClick={() => sender.put({ text: putInPageText(pics), frameId, itemIds: pics.map((p) => p.itemId), refs: pics.flatMap((p) => p.n ?? []).sort((a, b) => a - b) })}>Put in the page</Button>
     </div>
   );
 }
