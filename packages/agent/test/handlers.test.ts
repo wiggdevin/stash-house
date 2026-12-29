@@ -84,7 +84,7 @@ describe("library tools", () => {
     const jump = parse(await H.get_item(ctx(), { itemId: "lib-1", docFrom: at }));
     expect(jump).toMatchObject({ doc: md.slice(at), docLength: md.length, docNext: null });
     expect(jump).not.toHaveProperty("docHeadings");
-    expect(first.docNote).toBe(`This part ends at character 20000 of ${md.length}. What comes after it has not been read.`);
+    expect(first.docNote).toBe(`This part ends at character 20000 of ${md.length}. More follows: read on with docFrom.`);
     expect(jump).not.toHaveProperty("docNote");
     expect(first.doc + parse(await H.get_item(ctx(), { itemId: "lib-1", docFrom: first.docNext })).doc).toBe(md);
     await expect(H.get_item(ctx(), { itemId: "lib-1", docFrom: md.length })).rejects.toThrow(new ToolError(`docFrom is past the end: this doc has ${md.length} characters`));
@@ -99,7 +99,7 @@ describe("library tools", () => {
 
     const split = `${"a".repeat(19_999)}😀b`, first = await get(() => [200, { markdown: split }], { includeDoc: true });
     expect(first).toMatchObject({ doc: "a".repeat(19_999), docNext: 19_999 });
-    expect(first.docNote).toBe(`This part ends at character 19999 of ${split.length}. What comes after it has not been read.`);
+    expect(first.docNote).toBe(`This part ends at character 19999 of ${split.length}. More follows: read on with docFrom.`);
     expect((await get(() => [200, { markdown: split }], { docFrom: first.docNext })).doc).toBe("😀b");
 
     const down = (): [number, unknown] => [500, { error: "boom" }];

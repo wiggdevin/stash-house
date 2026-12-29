@@ -23,7 +23,7 @@ import { AgentHttpError } from "./errors";
 import { longPageOf, longPageSheet, type LongPage } from "./long-page";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
-import { assetAt, resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
+import { assetAt, recordingOf, resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
 import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
@@ -37,7 +37,7 @@ const VIEW_MAX_INPUT_BYTES = 60 * 1024 * 1024, VIEW_FRAME_CALL_MS = 40_000, SIPS
 const NOT_SEEN = "you did not see it", SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
 const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
-interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
+interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; /** The part to ask for with a motion window, on a still of an item that also has a film of it. */ recording?: string; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
 interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string; again?: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
 interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string; again?: string }[]; }
@@ -201,12 +201,16 @@ export async function viewItems(
   for (const [n, it] of items.slice(0, VIEW_MAX_ITEMS).entries()) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
-    const part = it.part ?? null, skip = (...why: Hinted) => out.skipped.push({ itemId: it.itemId, part, ...marked(...why) });
+    let part = it.part ?? null;
+    const skip = (...why: Hinted) => out.skipped.push({ itemId: it.itemId, part, ...marked(...why) });
     if (deadline.aborted) { skip(...LATE); continue; }
     const item = findItem(it.itemId, store);
     if (!item) { skip("item not found"); continue; }
     let tempDir: string | null = null;
     try {
+      // A site template is a picture and a film of the site moving. Asked how it moves, it answers with the film.
+      const recording = part && part !== "cover" ? null : recordingOf(item, store);
+      if (it.motion && recording) part = recording;
       const video = resolveVideoMedia(item, part, store);
       // The declared kind counts too, so a clip whose file is missing is still a clip. A clip's cover is its poster, never a page.
       const clip = !!video || CLIP_KINDS.has((part ? assetAt(item, part)?.kind : item.kind) ?? ""), poster = clip || (part === "cover" && CLIP_KINDS.has(item.kind));
@@ -266,7 +270,7 @@ export async function viewItems(
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
       if (accepted === "cap") { skip(FULL, AGAIN); continue; }
       bytes = accepted.bytes;
-      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), ...(longPage ? { longPage } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
+      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), ...(recording && !it.motion ? { recording } : {}), ...(longPage ? { longPage } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e) || (e instanceof AgentHttpError && e.status === 501)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");

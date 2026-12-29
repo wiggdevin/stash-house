@@ -38,6 +38,13 @@ export function resolveVideoMedia(item: StashItem, part: string | null, store: S
   try { const r = resolveLocalRef(ref, store); return VIDEO_MIMES.has(r.mime) ? { kind: "local", file: r.path, mime: r.mime } : null; } catch { return null; }
 }
 
+/** The part that holds an item's own recording, such as the film of a saved site template scrolling. Null for a clip, whose recording is the item itself, and for an item with none on this machine. */
+export function recordingOf(item: StashItem, store: Store): string | null {
+  if (resolveVideoMedia(item, null, store)) return null;
+  const n = item.assets.findIndex((a, i) => (a.kind === "video" || a.kind === "gif") && resolveVideoMedia(item, `assets[${i}]`, store)?.kind === "local");
+  return n < 0 ? null : `assets[${n}]`;
+}
+
 export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedSource {
   const store = scopedStore(storeScope), item = findItem(src.itemId, store);
   if (!item) throw new AgentHttpError(404, `source ${src.itemId} not found`, "source_not_found");

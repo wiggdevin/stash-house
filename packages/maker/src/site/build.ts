@@ -373,6 +373,14 @@ function offCentreWarnings(d: { file: string; html: string }): string[] {
     .map((n) => `page "${d.file.replace(/\.html$/, "")}": panel "${attrVal(n, "id")}" has m-auto but opens beside its button, partly off the screen if it is large. To centre it, use class="inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none]"`);
 }
 
+/** The scroll stylesheet sets display and max-width on every picture and film outside the cascade layers, so these utilities do nothing there without an "!". */
+const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S+)$/;
+function lostClassWarnings(d: { file: string; html: string }): string[] {
+  const lost = new Set(elementsInOrder(parse(d.html) as unknown as HtmlNode).filter((n) => n.tagName === "img" || n.tagName === "video").flatMap((n) => (attrVal(n, "class") ?? "").split(/\s+/).filter((c) => LOST_ON_MEDIA.test(c))));
+  if (!lost.size) return [];
+  return [`page "${d.file.replace(/\.html$/, "")}": ${[...lost].join(", ")} on a picture or a film does nothing on a page with scroll scenes: each one stays a visible block, no wider than its box. End the class with an exclamation mark, such as ${[...lost][0]}!, or put it on an element around the picture`];
+}
+
 export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
   (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
 
@@ -383,6 +391,7 @@ export async function finishSite(
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
     addWarnings(warnings, offCentreWarnings(doc));
+    if (input.spec.mode === "scroll") addWarnings(warnings, lostClassWarnings(doc));
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {
