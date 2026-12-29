@@ -311,6 +311,8 @@ describe("W5-E5 panels (popover)", () => {
     const s = await bound(withPanel(PAIR));
     expect(css(s.id)).toContain("position-area: block-end span-inline-end");
     expect(css(s.id)).toContain("position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline");
+    // A panel the author centred opens in the middle of the screen: beside its button, a large picture layer ends up mostly off the screen.
+    expect(css(s.id)).toMatch(/\[popover\]:is\(\.m-auto, \.inset-0\) \{ inset: 0; margin: auto; position-area: none;/);
     const plain = await bound();
     expect(css(plain.id)).not.toMatch(/popover|position-area/);
   });

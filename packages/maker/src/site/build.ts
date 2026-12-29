@@ -357,10 +357,11 @@ export function iconNameWarnings(docs: readonly { path?: string; file: string; h
 }
 
 const POPOVER_PLACEMENT_CSS = `
-/* stash panels: open beside the button that opens them */
+/* stash panels: open beside the button that opens them, or in the middle of the screen when the author centred them */
 @layer base {
   @supports (position-area: block-end) {
     [popover] { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; }
+    [popover]:is(.m-auto, .inset-0) { inset: 0; margin: auto; position-area: none; position-try-fallbacks: none; max-width: 100dvw; max-height: 100dvh; overflow: auto; }
   }
 }
 `;
