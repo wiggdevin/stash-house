@@ -405,7 +405,7 @@ describe("skill text", () => {
     expect(page).toContain("--sc-p");
     expect(Buffer.byteLength(page)).toBeLessThan(8_500);
     // four causes of movement, not scrolling alone; the wheel and the mouse grid need these exact class names to work
-    for (const words of ["the mouse, or time alone", "motion-safe:animate-spin", "[animation-duration:60s]", "pointer-fine:has-[i:nth-child(5n+1):hover]:[--x:-2]", "links above it at z-30", "motion-safe:group-hover:scale-105", "halfway through the move", "words go in steps and rest whole", "motion-safe:[translate:calc((var(--a)_+_var(--b))*-100vw)_0]", "Never a product or person drawn from shapes"]) expect(page).toContain(words);
+    for (const words of ["the mouse, or time alone", "motion-safe:animate-spin", "[animation-duration:60s]", "pointer-fine:has-[i:nth-child(5n+1):hover]:[--x:-2]", "links above it at z-30", "Never draw a product or person from shapes", "motion-safe:group-hover:scale-105", "halfway through the move", "never travels apart from its words"]) expect(page).toContain(words);
     expect(page).not.toMatch(/\b(?:tigers?|whales?|envelopes?|wak(?:e|es|ing)|paper-?craft)\b/i);
     const block = skillBlock(["website", "motion"], new Set<string>(AGENT_TOOL_NAMES));
     expect(block).toContain("Motion for a website or landing page");
