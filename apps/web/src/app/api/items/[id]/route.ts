@@ -28,8 +28,8 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
 });
 
 /**
- * Whether a run's patch brings the item media that is another item's. No run tool uploads a file, so a stored path new
- * to this item is always another item's, even one that no item holds now: a run's own edits and deletes keep the old
+ * Whether a run's patch brings the item media that is another item's. No run tool hands out an upload that is on no item, so a
+ * stored path new to this item is always another item's, even one that no item holds now: a run's own edits and deletes keep the old
  * upload for undo. A link can come from anywhere, so one is refused only while another item holds it.
  */
 function takesMedia(store: Store, id: string, before: unknown, after: unknown): boolean {

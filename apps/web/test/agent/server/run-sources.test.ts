@@ -22,6 +22,7 @@ const { agentGlobals } = await import("@/agent-server/state");
 const { realSourceSet } = await import("@/agent-server/placeholders");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
 const { DELETE, PATCH } = await import("@/app/api/items/[id]/route");
+const { POST } = await import("@/app/api/items/route");
 
 const scope = fixtureScope(), store = getStore(scope);
 let n = 0;
@@ -156,6 +157,21 @@ describe("what a run may use", () => {
       expect(await point(live, mine, stored(path))).toBe(200);
       expect(await point(live, mine, remote("held"))).toBe(403);
       expect(await point(live, mine, remote("mentioned"))).toBe(200);
+    });
+
+    it("nor use it through a new item it makes", async () => {
+      const mine = item(), entries: { itemId: string; createdBy: string | null }[] = [], live = await run(entries, [], []), path = upload(), other = holding(path);
+      live.sourceItemIds.add(mine);
+      const res = await POST(new Request("http://127.0.0.1:5351/api/items", {
+        method: "POST", headers: { host: "127.0.0.1:5351", "content-type": "application/json", "x-stash-agent-run": live.runId },
+        body: JSON.stringify({ kind: "image", title: "copy", payload: { media: stored(path), width: 10, height: 10 } }),
+      }));
+      const made = ((await res.json()) as { item: { id: string } }).item.id;
+      for (const id of [other, made]) expect([res.status, await addLayer(live, id), await generate(live, id)]).toEqual([201, 403, false]);
+      // placed by the run, it is a layer at most, exactly as the item it was copied from would be
+      entries.push(...[other, made].map((itemId) => ({ itemId, createdBy: "agent:chat.now" })));
+      await live.refreshSources!();
+      for (const id of [other, made]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([200, false]);
     });
   });
 
