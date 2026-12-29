@@ -18,7 +18,7 @@ export const SITE_ALLOWED_TAGS = [
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
 export const SITE_ALLOWED_ATTRS = [
-  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster",
+  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "controls", "poster",
   "aria-label", "role", "id", "popover", "popovertarget",
 ] as const;
 export const SITE_ANCHOR_ID = /^anchor-[a-z0-9][a-z0-9-]{0,31}$/;

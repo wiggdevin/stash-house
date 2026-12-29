@@ -57,6 +57,8 @@ describe("scroll runtime pins, sanitizer & refusal hints", () => {
 
     const [scrub, plain] = sanitizeFragment(`<video data-sc-scrub src="stash:v1" autoplay loop playsinline></video><video src="stash:v2" autoplay loop></video>`, opts(true)).html.split("</video>");
     expect([/autoplay|loop/.test(scrub!), / muted/.test(scrub!), scrub!.includes("data-sc-scrub"), /autoplay loop muted/.test(plain!)]).toEqual([false, true, true, true]);
+    const film = (attrs: string) => sanitizeFragment(`<video src="stash:v1" ${attrs}></video>`, opts(true)).html;
+    expect([film("controls playsinline"), film("playsinline"), film("autoplay"), film("data-sc-scrub controls")].map((h) => h.split(" controls").length - 1)).toEqual([1, 1, 0, 0]);
 
     const warn = (html: string) => sanitizeFragment(html, opts(true)).warnings;
     expect(warn(`<p data-sc-count="120">120</p>`)[0]).toMatch(/data-sc-count="120".*2 numbers.*e\.g\. "0 [\d,]+"/);
