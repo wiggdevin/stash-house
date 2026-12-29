@@ -52,7 +52,8 @@ export async function encodePlayVideo(file: string, cacheDir: string, opts: { ti
   if (!bins) throw new ScrubEncodeError("ffmpeg is not installed");
   let probe: MediaProbe;
   try { probe = await probeMedia(bins.ffprobe, file); } catch { throw new ScrubEncodeError("the film could not be read"); }
-  if (!probe.hasVideo || playsEverywhere(probe)) return null;
+  if (!probe.hasVideo) throw new ScrubEncodeError("the film has no picture");
+  if (playsEverywhere(probe)) return null;
   const key = `play-${await fileHash(file)}-${PLAY_PRESET}`, video = join(cacheDir, `${key}.mp4`), tmp = join(cacheDir, `.${key}-${process.pid}-${Date.now()}.mp4`);
   if (existsSync(video)) return video;
   mkdirSync(cacheDir, { recursive: true });

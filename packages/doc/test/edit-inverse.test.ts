@@ -61,6 +61,28 @@ describe("revertNodeEdit", () => {
     expect(get(t.d, id)).toBeUndefined();
   });
 
+  it("leaves a group someone widened since as it is, though the run only moved it, and says so", () => {
+    const t = canvas(), g = groupNodes(t.d, [t.frame], "G", U);
+    const inverse = record(t.d, () => moveBy(t.d, [t.frame], 100, 0, A));
+    setBounds(t.d, g, { width: 2000 }, U);
+    const out = revertNodeEdit(t.d, inverse, SERVER);
+    expect(get(t.d, g)).toMatchObject({ left: 100, width: 2000 });
+    expect(get(t.d, t.frame)!.left).toBe(0);
+    expect(out.skipped).toContainEqual(expect.objectContaining({ id: g, why: "changed" }));
+  });
+
+  it("keeps a frame wide when a layer locked since would keep its new width and be cut off", () => {
+    const t = canvas();
+    const steps = [
+      record(t.d, () => setBounds(t.d, t.frame, { width: 1600 }, A)), record(t.d, () => setBounds(t.d, t.text, { width: 900 }, A)),
+      record(t.d, () => moveBy(t.d, [t.frame], 300, 0, A)),
+    ];
+    setLocked(t.d, [t.text], true, U);
+    const frame = get(t.d, t.frame), text = get(t.d, t.text), out = revertNodeEdit(t.d, mergeRunEdits(steps), SERVER);
+    expect([get(t.d, t.frame), get(t.d, t.text)]).toEqual([frame, text]);
+    expect(out.skipped).toContainEqual(expect.objectContaining({ id: t.frame, why: "dependents" }));
+  });
+
   it("leaves a locked node alone", () => {
     const t = canvas();
     const inverse = record(t.d, () => setText(t.d, t.text, "After", A));

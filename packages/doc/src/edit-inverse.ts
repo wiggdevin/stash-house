@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { assertOrigin, docInternals, root, type OpOrigin } from "./ops.ts";
-import { containerLockProblem, groupAbove, parentIndex, refitAutoInPlace } from "./group-bounds.ts";
+import { containerLockProblem, groupAbove, groupIsFit, parentIndex, refitAutoInPlace } from "./group-bounds.ts";
 import { entityProblem } from "./validate.ts";
 import type { NodeRemovalInverse } from "./removal-inverse.ts";
 
@@ -281,14 +281,14 @@ export function revertNodeEdit(doc: Y.Doc, inverse: RunEdits, origin: OpOrigin):
   return tx(doc, origin, () => {
     const out: NodeEditRevert = { reverted: [], removed: [], skipped: [] }, groups = new Set<string>();
     const node = (map: MapName, id: string) => { const m = root(doc, map).get(id); return m instanceof Y.Map ? (m as Y.Map<unknown>) : null; };
+    const index = parentIndex(doc), derived = derivedGroups(doc, inverse);
     // A group someone has sized since the run is theirs: it is neither refitted nor written over.
-    const stay: ReadonlySet<string> = inverse.stay ?? new Set();
+    const stay: ReadonlySet<string> = new Set([...(inverse.stay ?? []), ...[...derived].filter((id) => sizedByHand(doc, inverse, id, index))]);
     const sized = new Set([...stay, ...inverse.edited.filter((n) => n.map === "sections" && changedSince(doc, n)).map((n) => n.id)]);
     const noteGroup = (map: MapName, id: string) => { const g = map === "sections" ? id : groupAbove(doc, id); if (g && !sized.has(g)) groups.add(g); };
-    const index = parentIndex(doc);
     for (const id of inverse.kept ?? []) if (node("artboards", id) || node("sections", id)) out.skipped.push({ id, keys: [], why: "changed" });
     // A frame's move takes its locked layers along, so putting the frame back takes them back with it.
-    const { carried, stranded, heldFrames } = frameChildrenMoves(doc, inverse, index), derived = derivedGroups(doc, inverse);
+    const { carried, stranded, heldFrames } = frameChildrenMoves(doc, inverse, index);
     for (const { id, map, fields } of inverse.edited) {
       const m = node(map, id);
       if (!m) { out.skipped.push({ id, keys: fields.map((f) => f.key), why: "missing" }); continue; }
@@ -354,6 +354,16 @@ function changedSince(doc: Y.Doc, { id, map, fields }: EditedNode): boolean {
 }
 
 /**
+ * An auto-fit group whose box is not the one its members give. The run's own writes leave a fitted box or the size the
+ * run set, so any other box was set by hand since, also when the run never wrote that side of it.
+ */
+function sizedByHand(doc: Y.Doc, inverse: NodeEditInverse, id: string, index: Map<string, string[]>): boolean {
+  if (root(doc, "sections").get(id)?.get("autoFitEnabled") !== true || groupIsFit(doc, id, index)) return false;
+  const own = inverse.edited.find((n) => n.id === id && n.map === "sections");
+  return !own?.fields.some((f) => f.key === "width" || f.key === "height") || changedSince(doc, own);
+}
+
+/**
  * The layers a frame's move took along (the same edit of left and top). `carried`: the frame goes back, so they do,
  * locked ones too. `stranded`: the frame stays, so they stay with it. `heldFrames`: frames that stay because a layer in
  * them would be left behind or cut off: one someone put in since, or one that cannot go back itself.
@@ -400,8 +410,9 @@ function frameChildrenMoves(doc: Y.Doc, inverse: RunEdits, index: ReadonlyMap<st
       const then = next(c);
       if (then.parentId !== id) continue;
       const own = (placed.get(c)?.length ?? 0) > 0, back = own && !same(then, jsonOf(child));
-      // It came with the frame each time the frame moved, and goes back with it.
-      if (its.length && back && its.every((m) => m.ids.has(c))) continue;
+      // It came with the frame each time the frame moved, and goes back with it: whole, or it may no longer fit there.
+      const whole = child.get("locked") !== true || placed.get(c)!.every(isPlace);
+      if (its.length && back && whole && its.every((m) => m.ids.has(c))) continue;
       const leftBehind = !(own && stands(c, "before")) && its.some((m) => m.carries && !(back && m.ids.has(c)));
       const box = boxOf(jsonOf(child)), end = boxOf(then);
       if (leftBehind || (touches(from, box) && !touches(to, end)) || (holds(from, box) && !holds(to, end))) { heldFrames.add(id); break; }

@@ -8,6 +8,8 @@ import { SIDEBAR_DEFAULT, isMac, isSidebarShortcut, patchSidebar, readSidebar, t
 const SIDEBAR = '[data-testid="canvas-sidebar"]';
 const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 const DOCK = '[data-testid="agent-dock"]';
+/** The dock in every state. Its test id is only there while it is open, and a press on the closed dock must not move it either. */
+const DOCK_ANY = "[data-dock-view]";
 const OWN = `${DOCK}, ${SIDEBAR}`;
 const INSIDE = `${SIDEBAR}, [data-testid="canvas-rail"], [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"], [data-testid="canvas-more-menu"], [data-testid="canvas-settings-menu"], [data-testid="maker-new-frame-menu"], [data-testid="recipe-menu"]`;
 
@@ -78,7 +80,7 @@ export function useCanvasSidebar({ initialAssets, narrow }: { initialAssets: boo
       [document, "pointerdown", ((e: PointerEvent) => {
         if (!(e.target instanceof Element)) return hide(false);
         if (e.target.closest(INSIDE)) return;
-        if (e.target.closest(DOCK)) inDock = true; else hide(false);
+        if (e.target.closest(DOCK_ANY)) inDock = true; else hide(false);
       }) as EventListener, true],
       [window, "pointerup", released, true], [window, "pointercancel", released, true],
     );

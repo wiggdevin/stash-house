@@ -25,8 +25,9 @@ afterEach(() => { appPlayer.close(); cleanup(); vi.unstubAllGlobals(); setWindow
 
 describe("canvas sidebar core", () => {
   it("a press in the chat dock closes it only after the release, so the dock does not move before the click; other presses close it at once", async () => {
-    const at = (testid: string) => { const box = document.createElement("div"), b = document.createElement("button"); box.dataset.testid = testid; box.append(b); document.body.append(box); return b; };
-    const inDock = at("agent-dock"), onCanvas = at("canvas-host");
+    const at = (data: Record<string, string>) => { const box = document.createElement("div"), b = document.createElement("button"); Object.assign(box.dataset, data); box.append(b); document.body.append(box); return b; };
+    // the closed dock has no test id
+    const inDock = at({ dockView: "capsule" }), onCanvas = at({ testid: "canvas-host" });
     try {
       const { result } = renderHook(() => useCanvasSidebar({ initialAssets: false, narrow: false }));
       act(() => result.current.show("chats"));
