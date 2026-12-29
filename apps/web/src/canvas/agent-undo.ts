@@ -30,6 +30,10 @@ export function createAgentUndo(um: Y.UndoManager) {
       const mark = marks.at(-1);
       return !runs.size && mark && um.undoStack.at(-1) === mark.top ? mark.receiptId : null;
     },
+    /** A run is still going and an earlier one is next: taking the person's own step now would jump the order. */
+    waiting: () => runs.size > 0 && marks.length > 0 && um.undoStack.at(-1) === marks.at(-1)!.top,
+    /** A run sits under the newest step, so a press on that step must not carry on past it. */
+    barrier: () => marks.some((m) => m.top === um.undoStack.at(-2)),
     drop(receiptId: string) { const i = marks.findIndex((m) => m.receiptId === receiptId); if (i >= 0) marks.splice(i, 1); },
     /** Undo just took a run: a change of its own, so the redo stack goes, and Redo has nothing to give back for it. */
     took(receiptId: string) { this.drop(receiptId); um.stopCapturing(); um.clear(false, true); undone = { top: um.undoStack.at(-1) }; },
@@ -84,15 +88,15 @@ function stepHolds(um: Y.UndoManager, step: Y.UndoManager["undoStack"][number]):
  * it was undone (the same value, written by the server) their own earlier step would do nothing. When every field
  * still holds what that step left, it is taken back; otherwise Yjs's rule stands and nothing newer is overwritten.
  */
-export function undoStep(um: Y.UndoManager): void {
-  const top = um.undoStack.at(-1);
-  if (top && stepHolds(um, top)) {
+export function undoStep(um: Y.UndoManager, barrier = false): void {
+  const top = um.undoStack.at(-1), holds = !!top && stepHolds(um, top);
+  if (top && (holds || barrier)) {
     // alone on the stack, so the looser rule never reaches a step that was not checked
     const older = um.undoStack.splice(0, um.undoStack.length - 1);
     let done: unknown = null;
-    um.ignoreRemoteMapChanges = true;
+    um.ignoreRemoteMapChanges = holds;
     try { done = um.undo(); } finally { um.ignoreRemoteMapChanges = false; um.undoStack.unshift(...older); }
-    if (done) return;
+    if (done || barrier) return;
   }
   um.undo();
 }

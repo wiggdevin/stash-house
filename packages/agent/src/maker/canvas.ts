@@ -110,8 +110,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
           : obs.length ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 } : { x: 0, y: 0 };
         at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
       }
-      const id = op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx))));
-      return { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
+      const { value: id, note: undo } = await recordedEdit(ctx, doc, () => "Added a frame", () => op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx)))));
+      return { ...undo, frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
     }), doc);
   },
   // A call that waits (on the web API, say) before it writes takes the copy current then and checks its targets there:

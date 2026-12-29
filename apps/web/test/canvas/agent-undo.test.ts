@@ -108,4 +108,16 @@ describe("the person's own step under an agent run that was undone", () => {
     undoStep(um);
     expect(left()).toBe(999);
   });
+
+  it("does not carry on past a run when the newest step no longer does anything", () => {
+    const { um, agent, move, left, pull, serverSet } = synced();
+    move(100); um.stopCapturing(); pull();
+    agent.start(1); agent.receipt(1, "rec_1"); agent.end(1);
+    move(200); um.stopCapturing(); pull(); serverSet(555); // someone else wrote over it
+    undoStep(um, agent.barrier());
+    expect(left()).toBe(555);
+    expect(agent.next()).toBe("rec_1");
+    agent.start(2);
+    expect(agent.waiting()).toBe(true);
+  });
 });

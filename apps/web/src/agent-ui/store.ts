@@ -634,6 +634,8 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
     return { ...result("ended"), refused };
   } finally {
     endCommandStream(commands);
+    // A run that was stopped or failed may have changed the canvas with no receipt here, so no older run is the newest.
+    if (accepted && (!completed || failed)) announceRun(scope, turnKey, { phase: "reset" });
     announceRun(scope, turnKey, { phase: "end" });
     if (mine()) { controllers.delete(key); update(scope, (x) => ({ ...x, busy: false })); }
     // The new chat the agent asked for. Checked again when it starts, since the confirmation may come after the run: the
@@ -722,6 +724,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
     return ended;
   } finally {
     endCommandStream(commands);
+    if (thread && reply.status !== "done") announceRun(scope, turnKey, { phase: "reset" });
     announceRun(scope, turnKey, { phase: "end" });
     if (current()) {
       publish();

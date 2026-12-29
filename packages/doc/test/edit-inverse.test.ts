@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   captureNodes, createCanvasDoc, createFrame, addText, groupIsFit, groupNodes, moveBy, nodeEditInverse, nodeEditInverseProblem,
-  ops, revertNodeEdit, setLocked, setStyle, setText, supersededEdits, SERVER, type NodeEditInverse, type OpOrigin,
+  ops, revertNodeEdit, setBounds, setLocked, setStyle, setText, supersededEdits, SERVER, type NodeEditInverse, type OpOrigin,
 } from "../src/index.ts";
 
 const A: OpOrigin = "agent:sol", U = "local-user" as const;
@@ -125,5 +125,28 @@ describe("undoing a whole run", () => {
     expect(get(t.d, t.text)!.left).toBe(was.left + 30);
     expect(revertNodeEdit(t.d, inverse, SERVER).skipped).toEqual([]);
     expect(get(t.d, t.text)).toMatchObject({ left: was.left, top: was.top, locked: true });
+  });
+
+  it("does not move a node back when someone set one of its two places to the earlier value", () => {
+    const t = canvas(), was = get(t.d, t.text)!;
+    const inverse = record(t.d, () => moveBy(t.d, [t.text], 30, 40, A));
+    moveBy(t.d, [t.text], 0, -40, U); // top is the old one again, left is still the agent's
+    expect(revertRun(t.d, [inverse])).toEqual([{ id: t.text, keys: ["left"], why: "changed" }]);
+    expect(get(t.d, t.text)).toMatchObject({ left: was.left + 30, top: was.top });
+  });
+
+  it("leaves a group's box as someone sized it when only a member's text goes back", () => {
+    const t = canvas(), g = groupNodes(t.d, [t.frame], "G", U);
+    const inverse = record(t.d, () => setText(t.d, t.text, "After", A));
+    setBounds(t.d, g, { width: 2000 }, U);
+    revertRun(t.d, [inverse]);
+    expect(get(t.d, g)!.width).toBe(2000);
+  });
+
+  it("puts back a group the run sized itself", () => {
+    const t = canvas(), g = groupNodes(t.d, [t.frame], "G", U), was = get(t.d, g)!.width;
+    const inverse = record(t.d, () => setBounds(t.d, g, { width: was + 500 }, A));
+    expect(revertRun(t.d, [inverse])).toEqual([]);
+    expect(get(t.d, g)!.width).toBe(was);
   });
 });

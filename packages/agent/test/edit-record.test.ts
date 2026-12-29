@@ -67,4 +67,10 @@ describe("recording agent canvas edits for undo", () => {
     expect(out).toContain('"undone":false');
     expect((reloaded.getMap("artboards").get(id) as Y.Map<unknown>).get("text")).toBe("Agent words");
   });
+
+  it("a created frame goes on the receipt", async () => {
+    const { ctx, sent } = make();
+    await H.create_frame(ctx, { makeType: "ad" });
+    expect(sent.find((c) => c.path === "/agent/undo")!.body.record.inverse.added).toHaveLength(1);
+  });
 });

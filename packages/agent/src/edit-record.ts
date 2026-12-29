@@ -60,6 +60,8 @@ export async function recordedEdit<T>(ctx: ToolContext, doc: Doc, label: (n: num
  * Null when the run has made none.
  */
 export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: string[]; removed: string[]; skipped: EditSkip[] } | null> {
+  // a record still on its way has no id yet, and could not be retired
+  await sending.get(ctx.budget);
   const held = runEdits.get(ctx.budget);
   if (!held?.length) return null;
   const doc = await currentCanvas(ctx), reverted = new Set<string>(), removed = new Set<string>(), skipped: EditSkip[] = [];
@@ -73,10 +75,11 @@ export async function revertRunEdits(ctx: ToolContext): Promise<{ reverted: stri
     out.removed.forEach((id) => removed.add(id));
     skipped.push(...out.skipped);
   }
-  runEdits.delete(ctx.budget);
   const result = await flushed(ctx, { reverted: [...reverted], removed: [...removed], skipped: skipped.slice(0, 50) }, doc);
   // Off the receipt once the canvas holds the revert: left on it, undo could later write the old value over someone
   // who has since set the value this run had written.
+  // forgotten only once the canvas holds the revert: a refused one can be asked for again
+  runEdits.delete(ctx.budget);
   for (const { changeId } of held) await cancelRemoval(ctx, changeId);
   return result;
 }

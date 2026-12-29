@@ -724,8 +724,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };
-    const nodeId = runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx)));
-    return flushed(ctx, { nodeId, itemId: item.id }, doc);
+    const { value: nodeId, note } = await recordedEdit(ctx, doc, () => "Placed an item", () => runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx))));
+    return flushed(ctx, { nodeId, itemId: item.id, ...note }, doc);
   },
   async move_nodes(ctx, input) {
     const doc = needCanvas(ctx);

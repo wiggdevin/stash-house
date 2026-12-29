@@ -335,9 +335,16 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
     const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
     const stale = supersededEdits(doc, applied.flatMap((c) => (c.edit ? [c.edit] : [])));
     for (const s of stale.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
+    const blocked = new Set(stale.blocked);
+    // A font deleted since cannot be put back, and the sync server would refuse the whole update for it.
+    for (const c of applied) for (const n of c.edit?.edited ?? []) for (const f of n.fields) {
+      if (f.key !== "fontItemId" || typeof f.before !== "string" || !gate.resolveItem || gate.resolveItem(f.before, { binding: "font" })) continue;
+      blocked.add(`${n.map}/${n.id}/${f.key}`);
+      skipped.set(`${n.id} invalid ${f.key}`, { id: n.id, keys: [f.key], why: "invalid" });
+    }
     for (const { inverse, edit } of [...applied].reverse()) {
       if (edit) {
-        const done = revertNodeEdit(scratch, edit, SERVER, stale.blocked);
+        const done = revertNodeEdit(scratch, edit, SERVER, blocked);
         restored.push(...done.reverted, ...done.removed);
         for (const s of done.skipped) skipped.set(`${s.id} ${s.why} ${s.keys.join()}`, s);
         continue;

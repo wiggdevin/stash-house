@@ -39,14 +39,18 @@ const same = (a: unknown, b: unknown): boolean => {
   return keys.length === Object.keys(y).length && keys.every((k) => Object.hasOwn(y, k) && same(x[k], y[k]));
 };
 
+const jsonOf = (value: Y.Map<unknown>): Json => {
+  const json: Json = {};
+  for (const [k, v] of value.entries()) if (!(v instanceof Y.AbstractType) && !(v instanceof Y.Doc)) json[k] = v;
+  return structuredClone(json);
+};
+
 /** Every canvas node and group as plain data. Keys that hold a shared type or a subdocument are left out. */
 export function captureNodes(doc: Y.Doc): NodeCapture {
   const out = new Map<string, { id: string; map: MapName; json: Json }>();
   for (const map of MAPS) for (const [id, value] of root(doc, map).entries()) {
     if (!(value instanceof Y.Map)) continue;
-    const json: Json = {};
-    for (const [k, v] of value.entries()) if (!(v instanceof Y.AbstractType) && !(v instanceof Y.Doc)) json[k] = v;
-    out.set(`${map}/${id}`, { id, map, json: structuredClone(json) });
+    out.set(`${map}/${id}`, { id, map, json: jsonOf(value) });
   }
   return out;
 }
@@ -59,9 +63,11 @@ export function nodeEditInverse(before: NodeCapture, after: NodeCapture): NodeEd
     const was = before.get(key)?.json;
     if (!was) { added.push({ id, map, after: json }); continue; }
     const fields: EditedField[] = [];
+    // A preset names a size, so a changed one holds both edges too: a size someone sets later keeps the preset as it is.
+    const preset = !same(was.presetId, json.presetId);
     for (const k of new Set([...Object.keys(was), ...Object.keys(json)])) {
       const had = Object.hasOwn(was, k), has = Object.hasOwn(json, k);
-      if (had && has && same(was[k], json[k])) continue;
+      if (had && has && same(was[k], json[k]) && !(preset && (k === "width" || k === "height"))) continue;
       fields.push({ key: k, ...(had ? { before: was[k] } : {}), ...(has ? { after: json[k] } : {}) });
     }
     if (fields.length) edited.push({ id, map, fields });
@@ -103,20 +109,30 @@ export function supersededEdits(doc: Y.Doc, inverses: readonly NodeEditInverse[]
       if (chain) chain.last = f; else chains.set(at, { map, id, key: f.key, first: f, last: f });
     }
   }
-  const now = captureNodes(doc);
-  const stale = new Map<string, string[]>(), placement = new Set<string>();
+  const now = captureNodes(doc), derived = derivedGroups(doc, inverses);
+  const stale = new Map<string, string[]>(), placement = new Map<string, { off: boolean; kept: string[] }>();
   for (const [at, { map, id, key, first, last }] of chains) {
     const json = now.get(`${map}/${id}`)?.json;
-    if (!json || (map === "sections" && json.autoFitEnabled === true && FIT.has(key))) continue;
+    if (!json || (FIT.has(key) && map === "sections" && derived.has(id))) continue;
     const holds = (f: EditedField, side: "before" | "after") => (side in f ? Object.hasOwn(json, key) && same(json[key], f[side]) : !Object.hasOwn(json, key));
-    if (holds(last, "after")) continue;
+    const stands = holds(last, "after");
+    if (PLACEMENT.has(key)) {
+      const p = placement.get(`${map}/${id}`) ?? { off: false, kept: [] };
+      placement.set(`${map}/${id}`, p);
+      if (!stands) p.off = true;
+      if (!holds(first, "before")) p.kept.push(key);
+    }
+    if (stands) continue;
     blocked.add(at);
     if (holds(first, "before") && !added.has(`${map}/${id}`)) continue;
     stale.set(`${map}/${id}`, [...(stale.get(`${map}/${id}`) ?? []), key]);
-    if (PLACEMENT.has(key)) placement.add(`${map}/${id}`);
   }
   // placement goes back together or not at all, across the whole run
-  for (const [at, { map, id, key }] of chains) if (placement.has(`${map}/${id}`) && PLACEMENT.has(key)) blocked.add(at);
+  for (const [node, { off, kept }] of placement) {
+    if (!off || !kept.length) continue;
+    for (const [at, { map, id, key }] of chains) if (`${map}/${id}` === node && PLACEMENT.has(key)) blocked.add(at);
+    stale.set(node, [...new Set([...(stale.get(node) ?? []), ...kept])]);
+  }
   for (const [node, keys] of stale) {
     const id = node.slice(node.indexOf("/") + 1);
     if (added.has(node)) blocked.add(node);
@@ -139,16 +155,18 @@ export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpO
     const noteGroup = (map: MapName, id: string) => { const g = map === "sections" ? id : groupAbove(doc, id); if (g) groups.add(g); };
     const index = parentIndex(doc);
     // A frame's move takes its locked layers along, so putting the frame back takes them back with it.
-    const carried = carriedChildren(doc, inverse, blocked);
+    const carried = carriedChildren(doc, inverse, blocked), derived = derivedGroups(doc, [inverse]);
     for (const { id, map, fields } of inverse.edited) {
       const m = node(map, id);
       if (!m) { out.skipped.push({ id, keys: fields.map((f) => f.key), why: "missing" }); continue; }
       const current = m.toJSON() as Json;
-      const fitted = map === "sections" && current.autoFitEnabled === true && (index.get(id)?.length ?? 0) > 0;
+      // A box refitted around its members goes back by refitting; one the run sized itself goes back by value.
+      const fitted = map === "sections" && current.autoFitEnabled === true && (index.get(id)?.length ?? 0) > 0 && derived.has(id);
       const stands = (f: EditedField, side: "before" | "after") => (side in f ? m.has(f.key) && same(current[f.key], f[side]) : !m.has(f.key));
       const wanted = fields.filter((f) => !(fitted && FIT.has(f.key)) && !blocked.has(`${map}/${id}/${f.key}`) && !stands(f, "before"));
       const moved = wanted.filter((f) => !stands(f, "after"));
-      const placementHeld = moved.some((f) => PLACEMENT.has(f.key));
+      // One placement value written since holds them all, one that was set back to its earlier value included.
+      const placementHeld = fields.some((f) => PLACEMENT.has(f.key) && !(fitted && FIT.has(f.key)) && !stands(f, "after")) && wanted.some((f) => PLACEMENT.has(f.key));
       const apply = wanted.filter((f) => !moved.includes(f) && !(placementHeld && PLACEMENT.has(f.key)));
       const held = wanted.filter((f) => !apply.includes(f)).map((f) => f.key);
       if (held.length) out.skipped.push({ id, keys: held, why: "changed" });
@@ -160,9 +178,11 @@ export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpO
       for (const f of apply) { if ("before" in f) next[f.key] = f.before; else delete next[f.key]; }
       const parent = next.parentId;
       if (entityProblem(map, id, next) || (typeof parent === "string" && parent !== current.parentId && !node("artboards", parent) && !node("sections", parent))) { refuse("invalid"); continue; }
-      noteGroup(map, id);
+      // Only a change of place or size refits: a text or colour going back leaves a box someone sized as it is.
+      const refit = apply.some((f) => PLACEMENT.has(f.key) || f.key === "visible") && (map !== "sections" || derived.has(id));
+      if (refit) noteGroup(map, id);
       for (const f of apply) { if ("before" in f) m.set(f.key, structuredClone(f.before)); else m.delete(f.key); }
-      noteGroup(map, id);
+      if (refit) noteGroup(map, id);
       out.reverted.push(id);
     }
     // children before what holds them: a node goes only once nothing is left under it
@@ -172,7 +192,7 @@ export function revertNodeEdit(doc: Y.Doc, inverse: NodeEditInverse, origin: OpO
       const children = parentIndex(doc);
       waiting = waiting.filter(({ id, map, after }) => {
         if (children.get(id)?.some((c) => node("artboards", c) || node("sections", c))) return true;
-        const current = captureNodes(doc).get(`${map}/${id}`)!.json;
+        const current = jsonOf(node(map, id)!);
         if (!same(current, after)) { out.skipped.push({ id, keys: [], why: "changed" }); return false; }
         if (current.locked === true || containerLockProblem(doc, current.parentId)) { out.skipped.push({ id, keys: [], why: "locked" }); return false; }
         noteGroup(map, id);
@@ -209,6 +229,20 @@ function carriedChildren(doc: Y.Doc, inverse: NodeEditInverse, blocked: Readonly
     const parent = typeof parentId === "string" ? moves.get(parentId) : undefined;
     const held = typeof parentId === "string" ? root(doc, "artboards").get(parentId) : undefined;
     if (parent && held instanceof Y.Map && held.get("locked") !== true && Math.abs(parent.dx - dx) < 1e-6 && Math.abs(parent.dy - dy) < 1e-6) out.add(id);
+  }
+  return out;
+}
+
+/** The groups whose box an edit changed through their members, not directly. */
+function derivedGroups(doc: Y.Doc, inverses: readonly NodeEditInverse[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const inverse of inverses) {
+    for (const { id, fields } of inverse.edited) {
+      const g = groupAbove(doc, id);
+      if (g) out.add(g);
+      for (const f of fields) if (f.key === "parentId") for (const p of [f.before, f.after]) if (typeof p === "string") out.add(p);
+    }
+    for (const { id } of inverse.added) { const g = groupAbove(doc, id); if (g) out.add(g); }
   }
   return out;
 }

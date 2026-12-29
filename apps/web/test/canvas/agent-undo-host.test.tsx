@@ -1,6 +1,7 @@
 import { createCanvasDoc, ops } from "@stash/doc";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { AGENT_RUN_EVENT, type AgentRunNotice } from "@/canvas/agent-undo";
 import { flush, pickNode, placeCard, redoKey, renderHost, stubFetch, undoKey } from "./helpers";
 
@@ -14,6 +15,9 @@ describe("Cmd-Z and the agent's run", () => {
     stubFetch({}, (url, init) => {
       if (!url.includes("/api/agent/undo")) return undefined;
       posted.push(JSON.parse(String(init?.body)));
+      // the server's revert arrives over the socket
+      const server = new Y.Doc(); server.getMap("meta").set("reverted", true);
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
       return Response.json({ ok: true, undone: true, summary: "Undid 1 change" });
     });
     const doc = createCanvasDoc(), a = placeCard(doc, 0, 0, { width: 200, height: 200 });
