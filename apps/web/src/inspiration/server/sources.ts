@@ -11,7 +11,7 @@ import { parseCards, type CardRule, type Find } from "./parse";
 export type Topic = "guidelines" | "food" | "hospitality" | "app" | "shop" | "finance" | "health" | "fashion" | "travel" | "sport" | "education" | "music" | "culture" | "property" | "agency" | "ai" | "portfolio";
 
 const TOPIC_WORDS: Record<Topic, string> = {
-  guidelines: "guideline guidelines brandbook brandbooks styleguide styleguides",
+  guidelines: "brandbook brandbooks styleguide styleguides brand-guidelines",
   food: "food drink drinks wine wines winery vineyard cellar sommelier beer brewery whisky whiskey spirits cocktail coffee tea recipe recipes cooking kitchen grocery bakery chef",
   hospitality: "restaurant restaurants bar bars cafe hotel hotels hospitality resort dining booking",
   app: "app apps application applications software saas dashboard dashboards platform tool tools management manager tracker crm admin inventory mobile ios android productivity",
@@ -31,12 +31,15 @@ const TOPIC_WORDS: Record<Topic, string> = {
 };
 const WORD_TOPIC = new Map(Object.entries(TOPIC_WORDS).flatMap(([t, words]) => words.split(" ").map((w) => [w, t as Topic] as const)));
 
+const BRAND_GUIDE = /\b(?:brand|branding|identity|logo|style)[\s-]+(?:guide?lines?|guides?|books?|manuals?)\b/g;
+
 /**
  * The subjects a brief names, in the order it names them. Guidelines come first wherever they are named: they are the
- * thing being made, and a gallery reads only its first pages. "Guide" alone is not enough, as a travel guide has one too.
+ * thing being made, and a gallery reads only its first pages. "Guide" or "guidelines" alone is not enough, as travel
+ * and accessibility have them too.
  */
 export function topicsOf(brief: string): Topic[] {
-  const words = brief.toLowerCase().replace(/real estate/g, "real-estate").replace(/\b(?:brand|identity|style)[ -](?:guide|book|manual)s?\b/g, "guidelines").split(/[^a-z-]+/).filter(Boolean);
+  const words = brief.toLowerCase().replace(/real estate/g, "real-estate").replace(BRAND_GUIDE, "brand-guidelines").split(/[^a-z-]+/).filter(Boolean);
   const topics = new Set(words.flatMap((w) => WORD_TOPIC.get(w) ?? []));
   return topics.delete("guidelines") ? ["guidelines", ...topics] : [...topics];
 }
@@ -113,17 +116,18 @@ async function readGallery(g: Gallery, topics: readonly Topic[]): Promise<Source
   // Beside real guidelines, the latest footers and buttons are only noise.
   const paths = fitting.length ? fitting : g.anyBrief && !topics.includes("guidelines") ? [g.anyBrief] : [];
   if (!paths.length) return { source: g.name, finds: [], status: "skipped", detail: "Nothing there fits this brief." };
-  const finds = new Map<string, Find>(), problems: string[] = [];
+  const finds = new Map<string, Find>(), problems: string[] = [], read: string[] = [];
   // One page at a time per site.
   for (const path of paths) {
     try {
       const html = await readPage(g.origin + path);
+      read.push(path);
       const tags = [...g.tags, ...topics.filter((t) => g.topics[t] === path)];
       for (const f of parseCards(html, g.origin + path, g.rule, PER_PAGE)) if (!finds.has(f.pageUrl)) finds.set(f.pageUrl, { ...f, tags });
     } catch (e) { problems.push(`${path}: ${reason(e)}`); }
   }
   if (!finds.size) return { source: g.name, finds: [], status: problems.length ? "failed" : "empty", detail: (problems.join("; ") || "The page held no cards this app can read.").slice(0, 300) };
-  return { source: g.name, finds: [...finds.values()], status: "ok", detail: [`Read ${paths.join(" and ")}${fitting.length ? "" : " (latest, not matched to the brief)"}`, ...problems].join("; ").slice(0, 300) };
+  return { source: g.name, finds: [...finds.values()], status: "ok", detail: [`Read ${read.join(" and ")}${fitting.length ? "" : " (latest, not matched to the brief)"}`, ...problems].join("; ").slice(0, 300) };
 }
 
 async function readAwwwards(topics: readonly Topic[]): Promise<SourceOutcome> {
