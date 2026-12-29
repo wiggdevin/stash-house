@@ -10,6 +10,7 @@ import {
   sanitizeFragment, sectionRange, SELECTION_SCRIPT, SELECTION_SCRIPT_HASH, SITE_PREVIEW_CSP, SiteExportError, specMediaRefs,
 } from "../src/site";
 import { buildRev, tmpDir } from "./site-browser";
+import { SCENE_START_CSS } from "../src/site/scroll";
 
 const pages = new Set(["index", "about"]);
 let seq = 0;
@@ -221,7 +222,7 @@ describe("buildSite, edit, preview, export & keyed sections", () => {
 
   const GOLDEN: Record<"static" | "scroll", Record<string, string>> = {
     static: { "about.html": "62e5f141732a5c7746170160813b2d1441d7d99b8213d16ce83f5e6f70858670", "index.html": "d12d1b1b376358a3daef262db008c2a6fd6b3ef0129156a283a4df1c9a918287", "rebuild-about.html": "87d6b6098b170e001c64099447b35022bb04c56888c5922e75117c60f2ae712b", "rebuild-index.html": "d12d1b1b376358a3daef262db008c2a6fd6b3ef0129156a283a4df1c9a918287", "rebuild-styles.css": "0b2b581ae73734699e9a22ea4b1fe063bcc9ca21d0ce475c8826e6cfb41f6d80", "styles.css": "30ae937b5d4ea87323197a4bf6fb648fa5c9aac777d10e967b10fc24d4768e2f" },
-    scroll: { "about.html": "ed65f5b832f0c3a830edbbdb794cad8acfe8d6dc04d8ce497633d9f1cef6582b", "index.html": "d4dd6c41a66546fd9cd5effaa2f5bf7aac651aefb73ee0c1bed959a0dbab06cf", "rebuild-about.html": "8064b87d91a04b50a3099bc181503b2ba1616c25263637ec7c629bb57b2a42ba", "rebuild-index.html": "d4dd6c41a66546fd9cd5effaa2f5bf7aac651aefb73ee0c1bed959a0dbab06cf", "rebuild-styles.css": "32efa753c414554e8ea1ff920fcfcafce28d8a0e0acbaa95b10fd5999c794c48", "styles.css": "e05cc7e57e515fcc9f08f90c14a026a2ac2facd33fac96073513dbfab99fb076" },
+    scroll: { "about.html": "ed65f5b832f0c3a830edbbdb794cad8acfe8d6dc04d8ce497633d9f1cef6582b", "index.html": "d4dd6c41a66546fd9cd5effaa2f5bf7aac651aefb73ee0c1bed959a0dbab06cf", "rebuild-about.html": "8064b87d91a04b50a3099bc181503b2ba1616c25263637ec7c629bb57b2a42ba", "rebuild-index.html": "d4dd6c41a66546fd9cd5effaa2f5bf7aac651aefb73ee0c1bed959a0dbab06cf", "rebuild-styles.css": "f092aef5c0127eb5597d3407e5f1ff4e14f613d5ddd7555b8c8f1193d907228c", "styles.css": "bdbcc4cd9403872acb0afcd25c257696551796a0924539a94c6b4a6427976912" },
   };
   it.each(["static", "scroll"] as const)("legacy spec builds byte-identically (%s)", async (mode) => {
     const legacy = SiteSpecSchema.parse({
@@ -248,6 +249,8 @@ describe("buildSite, edit, preview, export & keyed sections", () => {
     const next: SiteSpec = { ...legacy, pages: legacy.pages.map((p) => ({ ...p, sections: p.sections.map((s) => (s.key === "team" ? { ...s, html: `<section class="py-12"><h2 class="text-4xl">New team</h2><a href="index#work">Work</a></section>` } : s)) })) };
     await rebuildSiteSection({ spec: next, key: "team", current: b.current, outDir: join(root, "rebuilt"), mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
     for (const f of readdirSync(join(root, "rebuilt")).sort()) if (f.endsWith(".html") || f === "styles.css") files[`rebuild-${f}`] = readFileSync(join(root, "rebuilt", f), "utf8");
-    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v)]))).toEqual(GOLDEN[mode]);
+    // The scene start rule came later; without it the bytes are the ones that older sites hold (cssMatchesBase).
+    for (const f of ["styles.css", "rebuild-styles.css"]) expect(files[f]!.includes(SCENE_START_CSS)).toBe(mode === "scroll");
+    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v.replace(SCENE_START_CSS, ""))]))).toEqual(GOLDEN[mode]);
   });
 });

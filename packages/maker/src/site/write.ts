@@ -11,6 +11,7 @@ import {
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
+import { SCENE_START_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
 
@@ -602,7 +603,8 @@ async function verifyStyleEffects(
 }
 
 export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
-  return css === (await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir)) + siteCssTail(scroll, base.site.docs);
+  const theme = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir), tail = siteCssTail(scroll, base.site.docs);
+  return css === theme + tail || css === theme + tail.replace(SCENE_START_CSS, "");
 }
 
 export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteResult> {

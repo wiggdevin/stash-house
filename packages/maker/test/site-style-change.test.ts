@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SiteSpecSchema, type SiteSpec, type SiteWriteOp } from "@stash/schema";
 import { testChromium } from "./render-tools";
 import { buildSite, writeSiteChange, type SiteFontSource, type SiteWriteInput } from "../src/site";
+import { SCENE_START_CSS } from "../src/site/scroll";
 import { elementRecords } from "../src/site/write";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -47,6 +48,18 @@ async function withFixture<T>(
 }
 
 describe("targeted style writes", () => {
+  it("edits a scroll site built before scenes had a starting value, and gives it one; any other difference still asks for a rebuild", async () => {
+    await withFixture(`<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><h2 class="text-p1 opacity-[calc(1_-_var(--sc-p))]">First</h2></div></section>`, async (f) => {
+      const now = readFileSync(join(f.root, "r1", "styles.css"), "utf8"), before = now.replace(SCENE_START_CSS, "");
+      expect([now.split(SCENE_START_CSS).length, before.includes("--sc-p: 0")]).toEqual([2, false]);
+      const ops: SiteWriteOp[] = [{ op: "class", page: "index", stashId: f.id("h2"), add: ["text-p2"], remove: ["text-p1"] }];
+      f.input.currentCss = before + "/* by hand */";
+      await f.refuse(ops, "needs_rebuild", null);
+      f.input.currentCss = before;
+      expect((await f.change(ops)).css).toContain(SCENE_START_CSS);
+    }, undefined, [], [], { mode: "scroll" });
+  });
+
   it("turns scroll scrubbing on and off on a film, with the player attributes that follow it", async () => {
     const film = (attrs: string) => `<section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage"><video ${attrs} playsinline src="stash:film"></video></div></section>`;
     const scrub = async (attrs: string, value: string | null) => withFixture(film(attrs), async (f) => {

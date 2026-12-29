@@ -290,6 +290,10 @@ describe("scroll CSS cascade", () => {
       await tab.goto(`file://${join(outDir, "index.html")}`);
       await tab.evaluate("scrollTo(0, innerHeight)");
       await tab.waitForFunction(`${READ}[1] > 0.5`);
+      const other = await buildRev(cSpec("scroll", step.replace('data-sc-span="2"', 'data-sc-span="2" class="[--sc-p:.25]"') + `<section data-sc-act="flow"><p>Flows</p></section>`));
+      writeFileSync(join(other.outDir, "probe.html"), other.page().replace(SCROLL_BODY_TAGS, ""));
+      await tab.goto(`file://${join(other.outDir, "probe.html")}`);
+      expect([await tab.evaluate(READ), await tab.evaluate(`getComputedStyle(document.querySelector('[data-sc-act="flow"]')).getPropertyValue("--sc-p")`)]).toEqual([[0.75, 0.25], ""]);
       const still = await browser.newPage({ javaScriptEnabled: false });
       await still.goto(`file://${join(outDir, "index.html")}`);
       expect(await still.evaluate(READ)).toEqual([1, 1]);

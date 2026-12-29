@@ -72,15 +72,19 @@ export const SCROLL_HEAD_TAGS = `<link rel="stylesheet" href="${SCROLL_RUNTIME_F
 export const SCROLL_BODY_TAGS = SCRIPTS.map((f) => `<script src="${SCROLL_RUNTIME_FOLDER}/${f}"></script>`).join("");
 export const SCROLL_SCRIPT_SRCS: readonly string[] = SCRIPTS.map((f) => `${SCROLL_RUNTIME_FOLDER}/${f}`);
 
+/** A pinned scene has no progress until the runtime runs, so its steps would paint on top of each other. Without script it stays unset: every step shows.
+ *  Sites built before this rule are still theirs to edit (cssMatchesBase), so keep it one block that can be taken out whole. */
+export const SCENE_START_CSS = `/* stash scroll: a pinned scene opens on its first step until the runtime writes its progress */
+@media (scripting: enabled) { @layer base { [data-sc-act="pin"], [data-sc-act="scrub"], [data-sc-act="pan"] { --sc-p: 0; } } }
+
+`;
+
 export const SCROLL_FALLBACK_CSS = `
 /* stash scroll: let utilities colour links and form controls over the runtime's resets */
 :where(a) { color: revert-layer; }
 button, input, select, textarea { font: revert-layer; color: revert-layer; }
 
-/* stash scroll: a scene opens on its first step until the runtime writes its progress */
-@media (scripting: enabled) { :where([data-sc-act]) { --sc-p: 0; } }
-
-/* stash scroll fallbacks */
+${SCENE_START_CSS}/* stash scroll fallbacks */
 @media (scripting: none) {
   [data-sc-cue], [data-sc-in], [data-sc-stagger] > *, [data-sc-kinetic] { opacity: 1 !important; transform: none !important; }
   [data-sc-reveal] { clip-path: none !important; }
