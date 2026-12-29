@@ -214,7 +214,7 @@ describe("Connect natural ergonomics, caps, views & ownership", () => {
     expect(view.frames[0]![6]).toEqual(scroll);
     const { AgentHttpError } = await import("@/agent-server/errors");
     const vc = accessFor(pair("mcp", false, true).token);
-    view.fail = new AgentHttpError(400, "site requires one site without timesMs: a selected one, or one built in this chat");
+    view.fail = new AgentHttpError(400, "site requires one site without timesMs: a selected one, or one built or changed in this chat");
     const m400 = await message(pair("mcp", false, true).token, "view_frame", { frameIds: ["paper"], site: scroll });
     expect(m400).toMatch(/site requires one site/); expect(m400).not.toMatch(/not reachable/);
     const vt2 = pair("mcp", false, true).token;

@@ -364,23 +364,16 @@ const POPOVER_PLACEMENT_CSS = `
   }
 }
 `;
-/** Apart from the rule above, and only for a page with a centred panel, so every other stored page keeps the stylesheet it is checked against. */
-const POPOVER_CENTRE_CSS = `
-/* stash panels: one the author centred opens in the middle of the screen */
-@layer base {
-  @supports (position-area: block-end) {
-    [popover]:is(.m-auto, .inset-0) { inset: 0; margin: auto; position-area: none; position-try-fallbacks: none; max-width: 100dvw; max-height: 100dvh; overflow: auto; }
-  }
+
+/** Classes put a panel in the middle, not a rule here: every stored page's stylesheet is checked against these words, by this release and the one before it. */
+function offCentreWarnings(d: { file: string; html: string }): string[] {
+  if (!d.html.includes(' popover="auto"')) return [];
+  const el = elementsInOrder(parse(d.html) as unknown as HtmlNode).find((n) => { const c = (attrVal(n, "class") ?? "").split(/\s+/); return attrVal(n, "popover") !== undefined && c.includes("m-auto") && !c.includes("[position-area:none]"); });
+  return el ? [`page "${d.file.replace(/\.html$/, "")}": panel "${attrVal(el, "id")}" has m-auto but opens beside its button, partly off the screen if it is large. To centre it, use class="inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none]"`] : [];
 }
-`;
 
-const hasPanel = (d: { html: string }) => d.html.includes(' popover="auto"');
-const centresPanel = (d: { html: string }) => hasPanel(d) && elementsInOrder(parse(d.html) as unknown as HtmlNode)
-  .some((el) => attrVal(el, "popover") !== undefined && (attrVal(el, "class") ?? "").split(/\s+/).some((c) => c === "m-auto" || c === "inset-0"));
-
-/** `centre` false gives the end of a stylesheet written before centred panels had a rule of their own. */
-export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[], centre = true): string =>
-  (docs.some(hasPanel) ? POPOVER_PLACEMENT_CSS + (centre && docs.some(centresPanel) ? POPOVER_CENTRE_CSS : "") : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
+export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
+  (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
 
 export async function finishSite(
   input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir"> & { preparedFonts?: PreparedFonts; previous?: readonly { html: string }[]; storedBuild?: boolean },
@@ -388,6 +381,7 @@ export async function finishSite(
 ): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
+    addWarnings(warnings, offCentreWarnings(doc));
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {

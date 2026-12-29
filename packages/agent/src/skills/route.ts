@@ -109,8 +109,10 @@ const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|u
 const NEW_PAGE = new RegExp(String.raw`^(?:(?:re-?)?(?:make|build|create|design)|mock ?up|generate|give me|want|need)(?: (?:out|up|me|us))* (?:an?|another|one|new) (?:(?!(?:for|about|of|on|in|to|with|from|and|or|at|as|the|this|that|my|our|your|their|kit)\b)[\w'-]+ ){0,3}?pages?(?=[.,;:!?]|$| (?:about|for|where|that|which|when|to|with|on|of|and|so|like|in|from|people|someone|anyone|we|they|you|i|using|explaining|showing|introducing|selling)\b)`);
 /** The thing to make, without what it is for, about or with: "make a landing page" in "make a landing page for our brand kit tool". */
 const THING = /^(?:(?!\b(?:for|about|of|to|that|which|where|with|from)\b).)*/;
-/** A second thing asked for beside it, after what the first is for: "and a logo", "with a matching Instagram ad". */
-const ALSO = /\b(?:(?:and|plus) (?:also )?(?:an?|one|two|three|some|another|matching)|with (?:an?|some) matching)\b[^,;:]{0,40}/g;
+/** A second thing asked for beside it, after what the first is for: "and a logo", "with a matching Instagram ad", "for our bakery and Instagram ads". Not what that thing is about: "and a demo of our ad generator". */
+const ALSO = /\b(?:(?:and|plus) (?:also )?(?:an?|one|two|three|some|another|matching)|with (?:an?|some) matching|for (?:our|my) [\w'-]+ (?:and|plus))\b(?: (?:set|series|pack|couple|few) of\b)?(?:(?!\b(?:for|about|of|to|that|which|where|with|from)\b)[^,;:]){0,40}/g;
+/** The user's own thing, asked for by name: "and design our logo". */
+const OURS = /^(?:(?:re-?)?(?:make|build|create|design)|generate|want|need) (?:our|my)\b/;
 /** Kinds a page's own facts often name: "it builds ads and brand kits". */
 const PRODUCTS: readonly DesignSkill[] = ["brand", "ad"];
 /** Asking how to do it, or saying not to, is not asking for it. */
@@ -180,7 +182,7 @@ function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignS
     if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
   }
   // On a page asked to move, a brand or an ad that only its facts name does not take the place of the movement.
-  const first = said.split(/[.!?]/, 1)[0]!.slice(0, 160), things = scoreWords([first, ...clauses.filter((c) => NEW.test(c))].flatMap((c) => [THING.exec(c)![0], ...(c.match(ALSO) ?? [])]).join(". "), Infinity);
+  const first = said.split(/[.!?]/, 1)[0]!.slice(0, 160), things = scoreWords([first, ...clauses.filter((c) => NEW.test(c) || OURS.test(c))].flatMap((c) => [THING.exec(c)![0], ...(c.match(ALSO) ?? [])]).join(". "), Infinity);
   if ((things.website ?? 0) >= SECOND && (scoreWords([first, ...clauses].join(". "), Infinity).motion ?? 0) >= 5) {
     own.motion = Math.max(own.motion ?? 0, SECOND);
     for (const k of PRODUCTS) if (own[k] && !things[k]) own[k] = Math.min(own[k]!, SECOND - 1);

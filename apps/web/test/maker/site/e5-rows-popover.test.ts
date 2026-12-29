@@ -204,7 +204,6 @@ describe("W5-E5 row form", () => {
 });
 
 describe("W5-E5 panels (popover)", () => {
-  const CENTRED = `<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="m-auto p-6"><p>Inside</p></div>`;
   const PAIR = `<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="p-6"><p>Inside</p></div>`;
 
   it("(e) the sanitizer keeps a button's target and a div's popover, and only those", () => {
@@ -307,31 +306,25 @@ describe("W5-E5 panels (popover)", () => {
     expect(make(s.id).rev).toBe(1);
   });
 
+  const css = (id: string) => readFileSync(join(makePath(id, "site/r1").abs, "styles.css"), "utf8");
+
   it("fix 4: a site with panels gets the placement rule (below its button, flipped when it does not fit); one without is unchanged", async () => {
-    const css = (id: string) => readFileSync(join(makePath(id, "site/r1").abs, "styles.css"), "utf8");
     const s = await bound(withPanel(PAIR));
     expect(css(s.id)).toContain("position-area: block-end span-inline-end");
     expect(css(s.id)).toContain("position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline");
-    // A panel the author centred opens in the middle of the screen: beside its button, a large picture layer ends up mostly off the screen.
-    const centring = /\[popover\]:is\(\.m-auto, \.inset-0\) \{ inset: 0; margin: auto; position-area: none;/;
-    expect(css(s.id)).not.toMatch(centring);
-    expect(css((await bound(withPanel(CENTRED))).id)).toMatch(centring);
     const plain = await bound();
     expect(css(plain.id)).not.toMatch(/popover|position-area/);
   });
 
-  it("a page stored before centred panels had a rule can still be recoloured, and gets the rule then; one with a changed stylesheet cannot", async () => {
-    const s = await bound(withPanel(CENTRED)), file = (rev: number) => join(makePath(s.id, `site/r${rev}`).abs, "styles.css");
-    const now = readFileSync(file(1), "utf8"), at = now.indexOf("\n/* stash panels: one the author centred"), end = now.indexOf("\n}\n", at) + 3;
-    expect(at).toBeGreaterThan(0);
-    const old = now.slice(0, at) + now.slice(end);
-    const button = /<button data-stash-id="([^"]+)"[^>]*popovertarget="anchor-p1"/.exec(page(s.id, 1))![1]!;
-    const recolour = (expectRev: number) => callChange(agent(s.doc, s.frame), { frameId: s.frame, expectRev, ops: [{ op: "class", page: "index", stashId: button, add: ["text-sm"] }] });
-    writeFileSync(file(1), old + "/* edited */");
-    await expect(recolour(1)).rejects.toThrow(/stylesheet differs/);
-    writeFileSync(file(1), old);
-    await recolour(1);
-    expect(readFileSync(file(2), "utf8")).toContain("one the author centred");
+  it("a panel is centred by its own classes, so the stylesheet keeps the end every release checks it against; one centred by m-auto alone gets a warning", async () => {
+    const panel = (cls: string) => bound(withPanel(`<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="${cls}"><p>Inside</p></div>`));
+    const warned = (s: Awaited<ReturnType<typeof bound>>) => JSON.stringify(siteState(s.id, store()).versions.map((v: { warnings?: string[] }) => v.warnings ?? [])).includes("opens beside its button");
+    const tail = (id: string) => css(id).slice(css(id).indexOf("\n/* stash panels"));
+    const beside = await bound(withPanel(PAIR)), auto = await panel("m-auto p-6"), centred = await panel("inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none] p-6");
+    expect([beside, auto, centred].map(warned)).toEqual([false, true, false]);
+    expect(css(centred.id)).toMatch(/\{\s*position-area: none;/);
+    expect([auto, centred].map((s) => tail(s.id))).toEqual([tail(beside.id), tail(beside.id)]);
+    expect(tail(beside.id)).toMatch(/^\n\/\* stash panels: open beside the button that opens them \*\/\n@layer base \{[^/]*\}\n$/);
   });
 
   it("Build again of a stored spec whose panels are broken draws them as plain blocks with a warning, never refused", async () => {

@@ -3,10 +3,10 @@ Goal: the person who lands here soon knows what this is, believes it and can do 
 1. Settle in one line each: who lands here and from where, what makes them hesitate, what would convince them, and what they should do. Take facts only from the user, the library and the attached files.
 2. Choose one finished website to measure up to, and study it before you plan.
 - It is the one the user selected, attached or named. Of several, the one that suits this subject best. With none, try two or three searches in search_library (landing page, the kind of thing, its mood) and take the best designed one, not the nearest in subject. Other references may lend a detail.
-- Nothing good enough: one search_web_references call (words and links only).
-- Open it whole with view_items, then up close: when it has numbered stops, three or four of them. Write down what you see, with screen numbers: what lies over what; the largest type against the smallest, and the sizes between; how many grounds, and how much of the page is picture; how pictures are shaped and cropped; how one section hands over to the next; what comes back; where it is dense and where it rests.
+- Nothing good enough: one search_web_references call (links, nothing to open).
+- Open it whole with view_items, then up close: when it has numbered stops, up to four of them. Write down what you see, with screen numbers: what lies over what; the largest type against the smallest, and the sizes between; how many grounds, and how much of the page is picture; how pictures are shaped and cropped; how one section hands over to the next; what comes back; where it is dense and where it rests.
 - Take how it is built and how finished it is. Its look, words and pictures stay its own.
-- Find the pictures the page needs with search_library. Look at each for the close crops it holds, not only the whole.
+- Find the pictures the page needs with search_library. Look at each for the close crops it holds.
 3. Put the content in order first. List the visitor's questions and doubts in the order they come up, with the strongest proof beside each claim, and choose the point where they know enough to act. Leave out any section that changes nothing for them.
 4. Plan the wide screen in words, one line a section: what fills the width, what lies over what, its largest and smallest thing, its ground, and which screen of the chosen site it must hold up beside. Where two sections are built the same way (words on one side, a picture on the other), compose one again. Then plan the phone.
 - Set a system for this subject: grounds, inks and accent with a job each; fonts by role; a grid; one spacing step; how corners, lines and pictures are treated. Use the palette slots (bg-p1, text-p2) so colours can change later.
@@ -14,7 +14,7 @@ Goal: the person who lands here soon knows what this is, believes it and can do 
 6. Look at the whole page, not only the top.
 - view_frame with site: { width: 1440, whole: true }, then width: 390. Go through the stops in order: does each add something the last did not, is anything cut, wrapped badly, out of line or left empty? Compare the two widths for lost content or emphasis.
 - Then look at the chosen site's screens again and compare part by part. Where yours has fewer layers, fewer sizes of type, less picture or more emptiness, that is the first fault to fix.
-- Then read it up close: the same call with stops, one or two numbers from that sheet on a wide screen, up to four on a phone. Begin with those that matter most and those with the most words. Look for letters that touch, a word alone on a line, edges that nearly line up, text too small or pale, a picture cut in the wrong place.
+- Then read it up close: the same call with stops, one or two numbers from that sheet on a wide screen, up to four on a phone. Begin with those that matter most and those with the most words. Look for letters that touch, a word alone on a line, edges that nearly line up, text too small or pale, a badly cut picture.
 - viewsLeft and siteViewsLeft say how many looks remain. Keep two for after your fixes. Put every fix from one look into one change, then look closely at it. Two rounds are normal. In your reply, name the parts you saw only small.
 
 Layout
@@ -46,7 +46,7 @@ Do not make
 - Invented prices, reviews, logos of customers, numbers, addresses or people.
 - Copy such as "Elevate your", "Seamless", "Unlock" or "Reimagined". Say what the thing is and does.
 
-Icons, when they help a list or a button: <i class="ios-icon text-[22px]">name</i>, such as checkmark, arrow_right, chevron_down, play_fill, search. A wrong name gives a warning with the closest right ones.
+Icons, when they help a list or a button: <i class="ios-icon text-[22px]">name</i>, such as checkmark, arrow_right, chevron_down, play_fill, search, envelope_fill, phone_fill. A wrong name gives a warning with the closest right ones.
 
 Changing a site that exists
 - Read it first with read_site, then change only what the user named with change_site.

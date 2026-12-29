@@ -253,7 +253,7 @@ describe("audit3 miscellaneous fixes", () => {
     expect([getFrame(dRm, fSm), cRm.ctx.budget.removals]).toEqual([null, 6]);
 
     const dVf = createCanvasDoc(), fVf = createFrame(dVf, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
-    const c400 = ctxFor({ "POST /agent/view": () => [400, { error: "site requires one site without timesMs: a selected one, or one built in this chat" }] }, { canvas: dVf });
+    const c400 = ctxFor({ "POST /agent/view": () => [400, { error: "site requires one site without timesMs: a selected one, or one built or changed in this chat" }] }, { canvas: dVf });
     await expect(H.view_frame(c400.ctx, { frameIds: [fVf], site: {} } as never)).rejects.toThrow(/site requires/);
     expect(c400.ctx.budget.views).toBe(0);
     const c409 = ctxFor({ "POST /agent/view": () => [409, { error: "the run has ended" }] }, { canvas: dVf });
