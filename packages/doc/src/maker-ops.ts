@@ -211,8 +211,7 @@ export function replaceLayerItem(
     const m = arts(doc).get(id)!;
     for (const [k, v] of Object.entries(binding)) m.set(k, v);
     // createdBy stays with the layer; who chose its picture is kept beside it (an agent's choice is not a person's).
-    if (origin.startsWith("agent:")) m.set("itemBy", origin);
-    else m.delete("itemBy");
+    if (binding.itemId !== n.itemId) m.set("itemBy", origin);
     if (cache) m.set("cache", { ...cache, ...(cache.colors ? { colors: [...cache.colors] } : {}) });
     if (carded && m.has("parts")) m.set("parts", cleanParts(input.card!.parts));
     touch(doc);

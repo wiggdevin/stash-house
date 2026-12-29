@@ -7,7 +7,7 @@ export const isPlaceholderItem = (storeScope: StoreScope, id: string): boolean =
 /** The item and, when it is a crop, what it was cropped from, nearest first. */
 export function cropChain(storeScope: StoreScope, id: string): string[] {
   const chain = [id];
-  for (let at = id; chain.length < 20; ) {
+  for (let at = id; ; ) {
     const from = getStore(storeScope).getItem(at)?.provenance;
     const parent = from?.origin === "derived" ? from.derivedFrom?.itemId : undefined;
     if (!parent || chain.includes(parent)) break;

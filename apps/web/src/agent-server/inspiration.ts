@@ -4,7 +4,7 @@ import { REFERENCE_DIGEST_LINE, type AgentFocusScope, type AgentInspiration, typ
 import type * as Y from "yjs";
 import { findBoard, findSummary, listItems } from "@/library/server/catalog";
 import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
-import { realItems, realSourceSet, cropChain } from "./placeholders";
+import { realItems, realSourceSet } from "./placeholders";
 
 export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS = 24, DIGEST_MAX_FRAME_CHARS = 6000;
 const DIGEST_MAX_ROWS = 40, DIGEST_MAX_FRAMES = 8, BOARD_ALLOWED_MAX = 1000, CANVAS_READ_DEFAULT = 200, CANVAS_READ_MAX = 500;
@@ -80,13 +80,15 @@ export function canvasEntries(doc: Y.Doc): CanvasEntry[] {
     const s = typeof parentId === "string" ? (sections.get(parentId) as { get(k: string): unknown } | undefined) : undefined;
     return s ? { groupId: parentId as string, groupName: String(s.get("name") ?? "") } : {};
   };
+  // Who chose the node's picture: a replace records it beside createdBy.
+  const chosenBy = (n: object & { createdBy?: string | null }) => { const by = (n as { itemBy?: unknown }).itemBy; return typeof by === "string" ? by : n.createdBy ?? null; };
   const refOf = (n: { referenceRole?: unknown; referenceNote?: unknown }): Pick<CanvasEntry, "role" | "note"> => ({
     ...(typeof n.referenceRole === "string" ? { role: n.referenceRole } : {}), ...(typeof n.referenceNote === "string" ? { note: n.referenceNote } : {}),
   });
   return [
-    ...listItemNodes(doc).filter((n) => !n.genStatus || n.genStatus === "success").map((n) => ({ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n), ...groupOf(n.parentId) })),
+    ...listItemNodes(doc).filter((n) => !n.genStatus || n.genStatus === "success").map((n) => ({ nodeId: n.id, itemId: n.itemId, createdBy: chosenBy(n), ...refOf(n), ...groupOf(n.parentId) })),
     ...listFrames(doc).flatMap((f, fi, frames) => frameChildren(doc, f.id).flatMap((n, i) =>
-      n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: (n.itemBy as string | undefined) ?? n.createdBy ?? null, ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
+      n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: chosenBy(n), ...refOf(n as never), ...groupOf(f.parentId), ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}) }] : [])),
   ];
 }
 
@@ -201,27 +203,13 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     const canvasId = req.scope.canvasId;
     let read: CanvasRead | null = null;
     try { read = asRead(await o.readCanvas(canvasId, ctx.selectedNodeIds)); } catch {}
-    // A card an agent run placed (this conversation's or another's) is not the user's choice of a generation source, unless
-    // the picture was generated on this canvas, has not been edited since (an edit can swap its media) and everything it
-    // was generated from is allowed.
+    // A card whose picture an agent run chose (this conversation's or another's) is local only: not a generation source unless
+    // the user had it selected when sending. A later read admits no selection: the run may have changed those nodes since.
     const onCanvas = new Set<string>();
-    const admit = (list: readonly CanvasEntry[], set: Set<string>, local: Set<string>, selected: ReadonlySet<string> = new Set()) => {
-      const agents: string[] = [];
+    const admit = (list: readonly CanvasEntry[], set: Set<string>, local: Set<string>, selected: (e: CanvasEntry) => boolean = () => false) => {
       for (const e of list) {
         local.add(e.itemId);
-        if (!e.createdBy?.startsWith("agent:") || selected.has(e.nodeId)) set.add(e.itemId);
-        else agents.push(e.itemId);
-      }
-      // Repeated until nothing new is admitted: the canvas lists a picture and what it was generated from in any order.
-      for (let more = true; more; ) {
-        more = false;
-        for (const id of agents) {
-          const item = store.getItem(id), g = item?.provenance.generation;
-          if (set.has(id) || g?.canvasId !== canvasId || item!.updatedAt !== item!.createdAt) continue;
-          if (!g.sourceItemIds.every((s) => cropChain(storeScope, s).some((x) => set.has(x)))) continue;
-          set.add(id);
-          more ||= set.has(id);
-        }
+        if (!e.createdBy?.startsWith("agent:") || selected(e)) set.add(e.itemId);
       }
     };
     const refresh = async (set: Set<string>, local: Set<string> = onCanvas) => admit(asRead(await o.readCanvas(canvasId)).entries, set, local);
@@ -231,9 +219,10 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
       if (digest) digest.note += " (The canvas could not be read; call get_canvas.)";
       return { chip, digest, allowed, onCanvas, refresh, grantFrameIds: none };
     }
-    admit(entries, allowed, onCanvas, selectedNodes);
     const inFocus = new Set([...selectedNodes, ...(focus?.layerIds ?? [])]);
-    const focused = entries.filter((e) => inFocus.has(e.nodeId) || (e.groupId !== undefined && selectedNodes.has(e.groupId)));
+    const isFocused = (e: CanvasEntry) => inFocus.has(e.nodeId) || (e.groupId !== undefined && selectedNodes.has(e.groupId));
+    admit(entries, allowed, onCanvas, isFocused);
+    const focused = entries.filter(isFocused);
     const picked = unique(focused.map((e) => e.itemId)), noted = focused.some((e) => e.role || e.note);
     const withRule = <T extends { digest: { note: string } | null }>(x: T): T => { if (noted && x.digest) x.digest.note = `${x.digest.note} ${REFERENCE_DIGEST_LINE}`; return x; };
     const directIds = new Set<string>([...ctx.itemIds, ...(ctx.picks ?? []).map((p) => p.itemId), ...entries.filter((e) => selectedNodes.has(e.nodeId)).map((e) => e.itemId)]);

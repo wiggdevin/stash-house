@@ -37,8 +37,8 @@ const generated = (sources: string[], canvasId: string, provider = "kie") => ite
 const saved = (canvasId: string, from: string[]) => item({ madeFrom: from.map((itemId) => ({ itemId, part: null, role: "media" })), sourceMeta: { makeId: "m_1", canvasId } });
 
 /** A run as the runner sets it up: the message's context, then the canvas as read when a check first misses. */
-async function run(entries: { itemId: string; createdBy: string | null }[], itemIds: string[] = []) {
-  const req = { scope: { type: "canvas", canvasId: "c" }, message: "m", context: { surface: "canvas", selectedNodeIds: [], itemIds } } as ChatRequest;
+async function run(entries: { itemId: string; createdBy: string | null }[], itemIds: string[] = [], selectedNodeIds: string[] = []) {
+  const req = { scope: { type: "canvas", canvasId: "c" }, message: "m", context: { surface: "canvas", selectedNodeIds, itemIds } } as ChatRequest;
   const nodes = () => entries.map((e, i) => ({ nodeId: `n${i}`, ...e }));
   const ins = await buildInspiration(scope, req, { agentOrigin: "agent:chat.now", readCanvas: async () => nodes() });
   const live = {
@@ -76,24 +76,24 @@ describe("what a run may use", () => {
     expect(await generate(live, child)).toBe(false);
   });
 
-  it("generates from a person's card, and from what an agent generated on this canvas from allowed sources", async () => {
-    const mine = item(), made = generated([mine], "c"), textOnly = generated([], "c"), elsewhere = generated([], "d"), private_ = generated([item()], "c");
-    const live = await run([mine, made, textOnly, elsewhere, private_].map((itemId) => ({ itemId, createdBy: itemId === mine ? "local-user" : "agent:chat.before" })));
-    expect(await Promise.all([mine, made, textOnly, elsewhere, private_].map((id) => generate(live, id)))).toEqual([true, true, true, false, false]);
+  it("generates from a person's card, and from an agent's only when the user had it selected", async () => {
+    const mine = item(), theirs = generated([mine], "c"), picked = item();
+    const entries = [{ itemId: mine, createdBy: "local-user" }, { itemId: theirs, createdBy: "agent:chat.before" }, { itemId: picked, createdBy: "agent:chat.now" }];
+    const live = await run(entries, [], ["n2"]);
+    expect(await Promise.all([mine, theirs, picked].map((id) => generate(live, id)))).toEqual([true, false, true]);
   });
 
-  it("stops generating from an agent's generation once it is edited: its media could have been swapped", async () => {
-    const made = generated([], "c");
-    store.putItem({ ...store.getItem(made)!, updatedAt: "2099-01-01T00:00:00.000Z" });
-    const live = await run([{ itemId: made, createdBy: "agent:chat.now" }]);
-    expect([await addLayer(live, made), await generate(live, made)]).toEqual([200, false]);
+  it("does not take a selection from a later read: the run may have changed the selected node", async () => {
+    const swapped = item(), entries = [{ itemId: item(), createdBy: "agent:chat.now" }], live = await run(entries, [], ["n0"]);
+    entries[0] = { itemId: swapped, createdBy: "agent:chat.now" };
+    expect([await addLayer(live, swapped), await generate(live, swapped)]).toEqual([200, false]);
   });
 
-  it("follows a chain of generations in any canvas order, through a crop", async () => {
-    const mine = item(), first = generated([crop(mine)], "c"), second = generated([first], "c"), third = generated([second], "c");
-    const agent = (itemId: string) => ({ itemId, createdBy: "agent:chat.now" });
-    const live = await run([agent(third), agent(second), agent(first), { itemId: mine, createdBy: "local-user" }]);
-    expect(await generate(live, third)).toBe(true);
+  it("refuses a placeholder however many crops away", async () => {
+    let id = generated([], "c", "mock");
+    for (let i = 0; i < 25; i++) id = crop(id);
+    const live = await run([{ itemId: id, createdBy: "local-user" }]);
+    expect([await addLayer(live, id), await generate(live, id)]).toEqual([403, false]);
   });
 
   it("reads a card placed after the run started", async () => {
