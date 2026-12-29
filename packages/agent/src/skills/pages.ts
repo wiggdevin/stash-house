@@ -1,45 +1,42 @@
 export const website = `Website or landing page
-Goal: a page that could only belong to this subject. If the name could be swapped for another company's, start again.
-1. Settle in one line each: who lands here, the one action they should take, and the idea (the thing they will remember). Take facts only from the user, the library and the attached files.
+Goal: the person who lands here soon knows what this is, believes it and can do what they came for, on a page that could only belong to this subject.
+1. Settle in one line each: who lands here and from where, what they know already, what makes them hesitate, what would convince them, and what they should do. Take facts only from the user, the library and the attached files.
 2. Look before you build.
 - Use the user's selected or attached references first: view_items, then name one concrete thing you take from each, or why you leave it.
 - With none, find two to four with search_library (web, landing page and the subject).
 - Still nothing close: one search_web_references call.
-- Find the pictures the page needs with search_library, and choose the hero picture before the layout.
-3. Set a system: the grounds, inks and accent; a display and a body font with a clear contrast; one spacing step; one corner radius. Use the palette slots (bg-p1, text-p2) so colours can change later.
-4. Build with build_site.
-5. Look at the entire page, not only the top: view_frame with site: { width: 1440, whole: true }, then width: 390. Keep three views for this. Go through the stops in order. For each one: what is there to look at, is anything cut, and does the next stop add something new? Every stop listed as empty is a fault: close the gap, or bring the next thing up. Fix with change_site, at most two rounds, then look again.
+- Find the pictures the page needs with search_library and look at them before you fix the layout.
+3. Put the content in order first. List the visitor's questions in the order they come up; each section answers one. Use as many sections as there are answers worth giving, and leave out any you would skip yourself.
+4. Set a system for this subject: grounds, inks and accent with a job each; fonts by role; a grid; one spacing step; how corners, lines and pictures are treated. Use the palette slots (bg-p1, text-p2) so colours can change later.
+5. Build with build_site.
+6. Look at the whole page, not only the top.
+- view_frame with site: { width: 1440, whole: true }, then width: 390. Keep three views for this. Go through the stops in order: what is there to look at, is anything cut, does this stop add something the last one did not? A stop listed as empty needs a reason, or a fix with change_site. At most two rounds, then look again.
 
 Layout
-- First screen: one headline of at most ten words, one supporting line, one main action, and the subject itself shown large and whole, so a stranger knows what it is in three seconds. The line says the surprising true thing about it, not a slogan. No row of badges, no invented numbers.
-- Four to seven sections, each with its own job and its own structure. Never repeat "heading, then three equal cards" twice. Use a full-bleed picture, an off-centre split, a long list with thin lines, a large quote-free statement, a detail crop.
-- Vary the weight: one loud section, then a quiet one. Space inside a section is generous, but two sections never add up to a blank screen: at most 64px of empty ground between them on a phone and 128px on desktop.
-- One thing is carried from each section to the next: the same picture growing, the ground arriving early, an edge both share. The page is one journey, not a stack.
-- Short steps (one, two, three) sit together in one screen, each with the picture that shows it. Never one line of words per screen.
-- The last section is one screen or less: what is true now, one action that works, the name. Not a link back to the top dressed as an action, and not a giant name in an empty field.
-- Type has range: a display size of 56 to 120px on desktop against 20 to 24px for the line under it and 18 to 20px body (16 to 18 on a phone), tracking-tight on large type, body lines of 45 to 75 characters.
+- Opening: within three seconds and before any scrolling, a stranger knows what this is, who it is for and why to care, and sees the main action. Open with the strongest thing you have: the thing itself, a claim, a demonstration, a comparison, a question, a tool, a clear way in to what is here.
+- Give each section the form its content needs. Things to compare sit side by side, steps run in order and close together, facts are a table or a list, a place is a picture, an argument is well-set text. The same kind of content keeps the same form. Never "heading, then three equal cards" because nothing else came to mind.
+- Set the pace on purpose: where it is dense, where it slows, where it surprises. Say each thing once. Neighbours are tied together by a shared edge, a thought that goes on, a picture that continues or a change of ground that means something.
+- Two sections never add up to a blank screen. More than about 64px of empty ground between them on a phone, or 128px on a desktop, needs a reason.
+- The menu, lists, choices, forms, prices and footer are designed too, in the same voice as the opening.
+- The end settles the last doubt and gives one action that works. Not a link back to the top dressed as an action.
+- Lines of reading text are 45 to 75 characters.
 - A menu that stays in view never lies over a heading or a picture's subject. On a long page let it scroll away, or keep its strip clear.
 - Pages cannot take typing. Offer ready choices to press, never "write your message".
-- After the payoff comes the action. A second big moment there only delays it. Scenes in a row change side, crop or scale.
 - Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
-A scroll scene. None or one on a page, and only when what happens between its first and last picture shows something one photo cannot: a thing opening, coming alive, being made, turning round. When a film or a pair of pictures of the subject does that, use it.
-- A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage bg-p1"><img class="sc-stage__poster" src="stash:ID" alt="What it shows"><video data-sc-scrub src="stash:ID" playsinline></video><div class="sc-copy sc-copy--lead" data-sc-cue="0 0.45"><h2 class="text-[40px] md:text-[72px]">A short line</h2></div></div></section>. ID is the video's item id, the same on both, with no part after it.
-- The film fills the stage and is cropped to fit. A tall film on a wide screen loses two thirds of itself, so on desktop show it whole: md:object-contain! and md:object-[72%_50%]! on both the img and the video, over a flat ground taken from the film's own edges, with the words in the free left third.
-- The section before ends on the picture the film starts with, in the same place, so the still seems to come alive. An iris that opens on a blank ground is a hole.
-- span is 2 to 3. Longer feels stuck.
-- The film runs until the scene has left the screen, so its last third plays while it slides away. When the big moment comes late, put data-sc-clip-map="travel" on the section: the film then ends just as the scene lets go.
-- When the words leave, the picture takes their room. Never a scroll with half the screen empty.
-- Two pictures instead of a film: data-sc-act="pin", both absolute inset-0 size-full object-cover in the stage, and data-sc-reveal="iris" (or left, up) with data-sc-reveal-at="0.2 0.8" on the second. A pinned picture on its own does nothing.
-- Words in the scene: one or two lines (sc-copy--lead low left, sc-copy--trail low right, sc-copy--center), never over the subject. Choose data-sc-cue after you have looked at the film: it fades at both ends, so give each line at least 0.4.
+A scroll scene is one tool among many, and most pages need none. Use one only when moving through it at their own speed shows the visitor something a still, a list or a short film cannot.
+- A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="2.5"><div data-sc-stage class="sc-stage bg-p1"><img class="sc-stage__poster" src="stash:ID" alt="What it shows"><video data-sc-scrub src="stash:ID" playsinline></video><div class="sc-copy sc-copy--lead" data-sc-cue="0 0.45"><h2>A short line</h2></div></div></section>. ID is the video's item id, the same on both, with no part after it.
+- Two pictures instead: data-sc-act="pin", both absolute inset-0 size-full object-cover in the stage, and data-sc-reveal="iris" (or left, up) with data-sc-reveal-at="0.2 0.8" on the second. A pinned picture on its own does nothing.
+- The film fills the stage and is cropped to fit, so a tall film on a wide screen loses most of itself. Choose fit and place at each width from the film (md:object-contain! and md:object-[72%_50%]! on both img and video), on a ground taken from the film's own edges.
+- The film runs until the scene has left the screen. When its big moment comes late, put data-sc-clip-map="travel" on the section, so it ends just as the scene lets go.
+- Words (sc-copy--lead low left, sc-copy--trail low right, sc-copy--center) stay off the subject. A cue fades at both ends, so give each line at least 0.4. When words leave, nothing is left half empty.
+- Plan how it starts from the section before and hands over to the one after.
+- Check it with view_frame, site: { width: 1440, act: 0, progress: 0.5 } and again at 390, plus the start and the end: subject whole, words readable, nothing stuck.
 - A film the visitor starts instead: <video src="stash:ID" controls playsinline>. Without controls nobody can play it.
-- The section before it is the calmest on the page. The action comes straight after it. Everything else scrolls normally, with at most a soft rise (data-sc-in).
-- The first screen and its action must read before any scrolling.
-- Check it with view_frame, site: { width: 1440, act: 0, progress: 0.5 } and again at 390, plus the start and the end. Is the subject whole and are the words readable each time?
 
 Do not make
-- Purple or blue gradients on white, glowing blobs, glass cards everywhere, a pill label over each heading, everything centred, emoji as icons, or cards inside cards.
-- Boxes, gradients or grey tiles where a picture belongs. Without a fitting picture, lead with type and say so.
+- Decoration that says nothing about this subject: glows, glass, gradients, a pill label over each heading, emoji as icons, cards inside cards.
+- Boxes, gradients or grey tiles where a picture belongs. Without a fitting picture, choose a form that needs none and say what is missing.
 - Invented prices, reviews, logos of customers, numbers, addresses or people.
 - Copy such as "Elevate your", "Seamless", "Unlock" or "Reimagined". Say what the thing is and does.
 
@@ -48,13 +45,13 @@ Icons, when they help a list or a button: <i class="ios-icon text-[22px]">name</
 Changing a site that exists
 - Read it first with read_site, then change only what the user named with change_site. Everything they did not name stays as it is.
 - A small request gets a small change: one word, colour, size or picture. Do not restyle the section around it.
-- "Make it nicer" or "more premium": look with view_frame, name the two or three weakest things, fix those (usually picture, type scale and spacing) and say what you changed.`;
+- "Make it nicer" or "more premium": look with view_frame, name the two or three weakest things, fix those and say what you changed.`;
 
 export const remix = `Remix or restyle from a reference
 1. Look at the source with view_items or view_frame and write down what makes it work: structure, type contrast, colour balance, picture treatment, rhythm. Be concrete ("headline fills 70% of the width over a dark photo"), not "clean and modern".
 2. Say which two or three qualities you keep and what you change. Unless the user asks for an exact copy of their own work, a remix keeps the qualities and replaces the words, pictures, brand and arrangement.
 3. The new subject leads. Its content decides the layout; the reference decides the feel.
-4. When there are several references, take a different thing from each (palette from one, layout from another). Do not average them.
+4. When there are several references, decide which one leads and what each of the others adds. Leave out what does not go with it. Do not average them.
 5. Never copy another company's logo, name, text or characters into the result.
 - To keep the original site and change a copy, use duplicate_site first.
 - For a new picture made from a picture, prepare it with estimate_generation: name what stays the same, what changes, the light, the lens and the crop. The user presses Run.

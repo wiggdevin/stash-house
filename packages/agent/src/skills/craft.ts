@@ -1,23 +1,25 @@
-/** Goes with every skill that makes something, and stands alone when a message is only about how things look or feel. */
+/** Goes with every skill that makes something, and stands alone when a message is only about how things look or feel. It says what good means and never prescribes a look: a look that worked once belongs in that project's brief, not here. */
 export const craft = `Craft and finish
-How good it is, whatever it is. The skill for the thing itself decides sizes, parts and steps, and wins where they differ.
-- One trait of the subject changes the composition itself. It comes from the real thing (its material, its shape, what it does), not from a style. Cover the name and logo: would people still know whose it is? If not, the idea is only decoration.
-- The payoff: the one moment this product, person or place delivers. Give it the largest picture, the boldest scale or crop and the most room, once. What comes before is quieter so it lands.
-- Tell it as a before and an after. If it changes, opens, wakes or gets made, show the plain thing first and keep it in the same place while it changes. Do not give away the ending in the first picture.
-- One flat, saturated or very quiet field, one picture that owns it, and type that is either enormous or small. Middle sizes everywhere is what makes work look ordinary. Depth comes from layers, a crop, or the subject crossing its own frame, not from shadows on boxes.
-- The eye path: look at the result at thumb size and name the first three things you really notice. They should be the subject, what it is, and the action, in that order. If not, change scale, contrast or space until they are.
+What good means, whatever the thing is. It sets no look: the brief, the brand and the medium choose that. The skill for the thing itself decides sizes, parts and steps, and wins where they differ. For a small change to something that exists, keep its look and use only the checks.
+1. Settle, one line each: who meets this, where and for how long; what they should understand, feel or do; one true thing about this subject that a rival could not say; what must stay as it is; which facts or pictures are missing.
+2. Think of three ideas before you choose. They differ in what organises the piece (a task, a comparison, a place, a collection, a sequence, an object, a voice), not in colour or font. Drop any a rival could use by changing the name. Take the one that does most for this person, and say it in one line in your reply. When the user already gave the idea, use the three to find its strongest form.
+3. Choose the look from the subject, the brand and the references: how dense, which grid, how the type sounds, what the colours do, how pictures are treated, how it moves. Have a reason from this subject for each.
+- Habits to catch: a cream page with a serif headline and a rust accent; near-black with one neon; a flat bright field with one cut-out picture and huge heavy letters; stacks of equal rounded cards; everything centred. Each is right for some subject. When yours looks like one, name the reason or change it.
+4. References are for how they work, not only their colours. Open each one the user chose and take one thing you can point at (how it orders information, its grid, a crop, a control, how words meet pictures, its rhythm), or say why you leave it. Build on those that suit this subject and do not average them. At the end, compare: if nobody could point to the place in the result, it was not used.
 
-Colour comes from the hero picture: a ground (its paper, its night, its wall), an ink that is a very dark or very light version of the same hue, a quiet ink, and one accent. The accent belongs to the things people press, and one accent does that job all the way through: not orange here and green there. Messages, labels and second buttons stay quiet.
-- At most three grounds in one piece, and each change of ground means something (day to night, before to after). Five differently coloured blocks in a row is a paint chart, not a palette.
-- Body text is at least 4.5 to 1 and large text 3 to 1 on what is really behind it. No pure black on a coloured ground and no grey text on a colour. Light accents take dark lettering.
-Type has a voice that suits this subject. The default system font is right for phone controls and wrong for a brand's big line.
-- Look for a display font with search_library (kind font-family): try two or three words for the subject's character, look at the specimens, pick one, and pair it with a plain text font. Pass the ids in fontItemIds.
-- When the picture is rich, few words and one weight. When there is no picture, the type is the picture. Break lines by sense, with no single word left alone.
-- Large type is tight, never touching: tracking no tighter than -0.04em, line height no lower than 0.95. Look at the letter pairs at final size.
-- Small is not tiny: reading text 16px or more on a phone and 18px on a wide screen, labels 13px or more.
-Spacing: space inside a group is a third or less of the space round it. More above a title than under it. Room goes round the one important thing, inside its screen. It is not a gap between things: a screenful with nothing to look at is a hole, not calm. Remove something before you make anything smaller. Edges line up.
-Pictures: real ones from the library or the canvas, looked at before they are cropped. Never stretched, never with words over a face or the subject, never the same picture twice in one view unless the repeat is the idea. No blurred copy of a picture as filler behind or beside it. Never fade a photo's edge into a colour it does not contain, which looks like a smudge: take the ground from the photo's own edge, or give the photo a clean edge. A light picture on a light ground needs an edge: a thin line, a soft shadow or a different ground.
-Actions: one main action in view, the same look everywhere, where the thumb or the eye already is. Its label says what happens, and it is something a first-time visitor can really do today. Never mention a button, film or feature that is not there. People can always tell where they are, what comes next and how to go back.
-Movement answers a touch or shows a change. The rest stays still.
-Words: short, spoken, specific. Cut any line another company could use.
-References: say for each one the user chose what you take from it, or why you leave it. Build on the two or three that suit this subject. Do not average them.`;
+Order of attention: decide what is seen first, second and third. Look at the result at thumb size and name what you really notice. Where they differ, change scale, contrast, place or space.
+Type has a voice that fits this subject. Use only the sizes and weights the content needs, each with one job, and make neighbouring sizes clearly different.
+- Look for fonts with search_library (kind font-family): try two or three words for the subject's character, look at the specimens and pick. Pass the ids in fontItemIds.
+- Break lines by sense. At final size look at the letter pairs, the gaps between lines and the longest real word: nothing touches, nothing is cut, no word is left alone by accident.
+- Unless the platform sets its own sizes, reading text is 16px or more on a phone and 18px on a wide screen, and labels are 13px or more.
+Colour: every colour has a job (ground, reading, action, state, brand) and keeps it all the way through. Take them from the brand first, then from the subject and its pictures. Grounds that meet should look chosen together: see them side by side and change one that fights. Check each pair where it is really used: at least 4.5 to 1 for text and 3 to 1 for large text.
+Space: things that belong together sit clearly closer than things that do not. Edges line up, or clearly do not. You can name the reason for every empty area (a pause, a frame, room to read), or you close it. Remove something before you make anything smaller.
+Pictures: real ones from the library or the canvas, looked at before you crop them and again in place. Never stretched, never with words over a face or the subject, never the same one twice in one view unless the repeat is the idea, and no blurred copy as filler. Look along every edge where a picture meets the page: no halo, smudge, seam or lost outline.
+Actions: what to do next is easy to find, looks the same everywhere and says what happens. Offer only what works today, and never mention a button, film or feature that is not there. People can tell where they are and how to go back.
+Movement has a reason: it explains, answers, guides or shows character. If nothing is lost without it, leave it still.
+Words: in this brand's own voice, exact, and as long as the reader needs. Cut any line another company could use.
+
+Before you finish
+- Imagine the best picture covered. Do the type, layout and controls still look made for this subject? If not, the picture is doing all the work.
+- Find the least impressive part that matters (a list, a form, a footer, the second screen, the last frame) and bring it up to the level of the best part.
+- Say what someone will remember tomorrow. If it is only a nice picture, the idea is not in the work yet.`;

@@ -48,6 +48,11 @@ const CASES: Case[] = [
   ["make the transition slower", "motion", { frames: [{ makeType: "clip" }] }],
   ["make a storyboard for a 30 second sneaker film", "storyboard"],
   ["write a video prompt for a rainy street scene", "storyboard"],
+  ["Make an MP4", "motion"],
+  ["make a 15 second spot for a coffee roaster", "motion"],
+  ["make motion graphics for our launch", "motion"],
+  ["make a 10 second video about our new kettle", "motion"],
+  ["make a storyboard for a 15 second spot", "storyboard"],
   // Pictures
   ["generate a photo of a red kettle on a stove", "picture"],
   ["remix this image with softer light", "picture"],
@@ -139,6 +144,12 @@ describe("choosing design skills", () => {
     [`Make a landing page with the line "Scroll down" at the top`, ["website"]],
     ["Make a landing page. The headline is “Watch it come alive as you scroll”", ["website"]],
     [`Make a landing page that says "Hello" and moves as I scroll`, ["website", "motion"]],
+    // An ad that moves needs both, and the plan for a film is not the film
+    ["Make a 10 second MP4 ad for a synthesiser", ["ad", "motion"]],
+    ["Make a video ad", ["ad", "motion"]],
+    ["Make a storyboard for a 30 second sneaker film", ["storyboard"]],
+    ["Make brand guidelines for a law firm", ["brand"]],
+    ["Make a landing page for a hospital", ["website"]],
     // Films shown on a page are not a storyboard
     ["Build a landing page with a film in the hero", ["website"]],
     ["Storyboard a film for our landing page", ["website", "storyboard"]],
@@ -196,7 +207,16 @@ describe("skill text", () => {
     const tools = new Set<string>(AGENT_TOOL_NAMES);
     expect(skillBlock(["app"], tools)).toContain('<design_skill name="craft">');
     expect(skillBlock(["craft"], tools).match(/<design_skill name="craft">/g)).toHaveLength(1);
+    for (const name of ["motion", "storyboard", "brand", "ad"] as const) expect(skillBlock([name], tools), name).toContain('<design_skill name="craft">');
     expect(skillBlock(["canvas"], tools)).not.toContain('<design_skill name="craft">');
+  });
+
+  it("prescribes no look and no subject that one project happened to use", () => {
+    for (const name of DESIGN_SKILL_NAMES) expect(skillText(name, null), name).not.toMatch(/\b(?:tigers?|whales?|envelopes?|wak(?:e|es|ing)|paper-?craft|either enormous or small|before and an after)\b/i);
+  });
+
+  it("keeps the reason to check a whole page when a run cannot change it", () => {
+    expect(skillText("website", new Set(["view_frame"]))).toContain("Look at the whole page, not only the top.");
   });
 
   it("offers the other skills only to a run that can load them", () => {

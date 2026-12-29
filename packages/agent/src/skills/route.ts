@@ -15,6 +15,8 @@ const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5;
 const QUOTED = /"[^"]*"|“[^”]*”/g;
 /** What a page does as someone scrolls. Outside quoted copy it counts in full wherever a message says it. */
 const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
+/** A finished moving piece asked for by name. Not a page or an app that moves, and not the plan for a film (a storyboard, a video prompt). */
+const FILM = /\b(?:mp4s?|gifs?|motion (?:graphics?|pieces?|designs?|reels?)|(?:title|opening|end) (?:sequences?|cards?)|(?:logo|title) (?:reveals?|animations?|stings?)|(?:animated|moving|motion|video) (?:ads?|adverts?|posts?|posters?|logos?|titles?|banners?)|(?:\d+|five|six|ten|fifteen|twenty|thirty|sixty)[- ]?(?:s|secs?|seconds?) (?:[\w-]+ ){0,2}?(?:videos?|clips?|films?|spots?|ads?|teasers?|loops?|animations?|promos?)|(?:video|tv|promo|social|launch) (?:spots?|clips?|teasers?))\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
@@ -35,7 +37,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
   ],
   motion: [
-    [5, SCROLLS],
+    [6, FILM], [5, SCROLLS],
     [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll(?:ing)? (?:effects?|animations?|interactions?|stor(?:y|ies)|telling)|smooth(?:er|ly)? scroll(?:ing)?|micro-?interactions?|title sequence)\b/],
     [4, /\b(?:dynamic|(?:comes?|coming|bring(?:s|ing)?|springs?) (?:[\w']+ ){0,3}?(?:alive|to life))\b/],
     [3, /\b(?:loops?|moving|movement)\b/],
@@ -72,7 +74,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
 /** Which skill a frame of each make belongs to. */
 const MAKES: Record<string, DesignSkill> = { "ad": "ad", "brand-kit": "brand", "site": "website", "clip": "motion", "storyboard": "storyboard", "app-screen": "app", "motion": "motion", "board": "canvas" };
 /** What a message can ask to have made: naming one of these outranks what is selected. */
-const KINDS: readonly DesignSkill[] = ["app", "website", "brand", "ad", "storyboard"];
+const KINDS: readonly DesignSkill[] = ["app", "website", "brand", "ad", "motion", "storyboard"];
 /** Panels that design something. The others only list what is there. */
 const PANELS: Record<string, DesignSkill> = { Palette: "brand", CampaignBrief: "ad", CampaignBriefForm: "ad", AdContactSheet: "ad", MotionAudition: "motion", BeatSheet: "storyboard" };
 
@@ -121,6 +123,8 @@ function scoreWords(text: string, opening = OPENING): Scores {
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
   if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
+  // The plan for a film is asked for, not the film.
+  if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
   return out;
 }
 
