@@ -4,8 +4,8 @@ export const app = `App screens (phone app design)
 Goal: screens that pass for screenshots of a shipped, well-loved iPhone app. A poster, a wireframe or boxes with text is a failure, however bold the idea.
 1. Decide first, one line each: who uses it, the one thing each screen is for, and the idea. Three screens that differ in structure unless the user names a number; six at most.
 - The idea lives in colour, pictures, words and ONE small repeated detail. It never bends the parts people know: status bar, titles, tab bar, buttons, camera controls and sheets stay plain iPhone parts. Asked to be bold or to avoid the usual look? Do it with colour, picture crops and voice, not with giant, slanted, stretched, mirrored or 3D lettering, hard offset shadows or props over the controls.
-- Find the moment the app delivers what it promises, and give that one screen the whole picture, the deepest colour and almost no words. The screens before it are light, open and quiet, so it lands. Screens that are all equally rich feel flat.
-- Leave things out. If a screen still makes sense without a line, a box or a button, remove it. One picture, one title, one thing to tap is a finished screen.
+- Design one moment as a run of three: the screen just before the main action, the action, and what it brings. Keep one thing (a picture, a colour, a place on the screen) through all three, so people see what changed. The last one gets the whole picture and almost no words; the ones before it are lighter and quieter.
+- Leave out any line, box or button the task works without. Keep what people need to finish, go back or recover.
 2. Look before you draw, unless the user says not to. Find two to four real app screens or close references and take one concrete thing from each: a crop, a spacing rhythm, a control.
 - search_library (app, mobile, iOS and the subject), then view_items. Nothing close: search_web_references with source "inspo" and kind "component".
 - Pick large pictures that fit the subject. Look at each one before you crop it.

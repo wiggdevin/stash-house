@@ -102,9 +102,40 @@ describe("choosing design skills", () => {
     expect(routeSkills({ message: `${ramble} So can you create a better version of our iPhone app, do a few versions of it, and make a landing page as well so I can see them side by side.` })).toEqual(["app", "website"]);
   });
 
+  const RAMBLE = "I really want this to be the most useful thing we have ever made for people who love design and I keep thinking about how it should all feel when you use it every day. ".repeat(4);
+  it.each<[string, DesignSkill[]]>([
+    ["So ban out a new home screen", ["app"]], ["So can you build a site", ["website"]], ["So can you make an app", ["app"]],
+    ["So can you make a home screen and a landing page", ["app", "website"]], ["So can you make an iPhone app", ["app"]],
+  ])("hears it late: %s", (end, want) => {
+    expect([...routeSkills({ message: `${RAMBLE} ${end}` })].sort()).toEqual(want);
+    expect([...routeSkills({ message: "Go ahead.", earlier: [`${RAMBLE} ${end}`] })].sort()).toEqual(want);
+  });
+
+  it.each<[string, DesignSkill[], Omit<SkillRequest, "message">?]>([
+    // Finish and movement words go on with what the chat was making
+    ["Go for it", ["app"], { earlier: ["Design an iPhone app"] }],
+    ["Make it really clean", ["app"], { earlier: ["Design an iPhone app"] }],
+    ["Make the spacing tighter", ["website"], { earlier: ["Build a website"] }],
+    ["Make the scrolling interactions smoother", ["website", "motion"], { earlier: ["Build a website"] }],
+    ["Make the scroll interactions really smooth", ["website", "motion"], { earlier: ["Build a website"] }],
+    // A screen's name is not a phone app when a website is selected
+    ["Make the login screen darker", ["website"], { frames: [site] }],
+    ["Make the spacing tighter on the login screen", ["website"], { frames: [site] }],
+    ["Find my lock screen photos", []],
+    ["Can you knock out a login screen?", ["app"]],
+    ["Can you give me a settings screen?", ["app"]],
+    // Names that begin like a figure of speech
+    ["Make this look like New Balance", ["remix"]],
+    ["Make it look like Real Madrid", ["remix"]],
+    ["Make it look like Magic Spoon", ["remix"]],
+    ["Make it look like New Balance's website", ["website", "remix"]],
+    ["Make it feel like home", []],
+  ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
+
   it("does not take loose words late in pasted copy for a request", () => {
     const copy = "Make a poster for our spring concert, with this text on it. " + "Doors open at seven and the music starts at eight in the old hall by the river. ".repeat(6);
-    expect(routeSkills({ message: `${copy} Everything you need is on our site.` })).toEqual(["ad"]);
+    for (const end of ["Everything you need is on our site.", "Everything you need is on our website.", "They make websites and apps for schools."])
+      expect(routeSkills({ message: `${copy} ${end}` }), end).toEqual(["ad"]);
   });
 
   it("follows the panel a message opens", () => {

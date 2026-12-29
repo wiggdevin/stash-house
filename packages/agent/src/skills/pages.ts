@@ -2,12 +2,11 @@ export const website = `Website or landing page
 Goal: a page that could only belong to this subject. If the name could be swapped for another company's, start again.
 1. Settle in one line each: who lands here, the one action they should take, and the idea (the thing they will remember). Take facts only from the user, the library and the attached files.
 2. Look before you build.
-- Use the user's selected or attached references first: view_items, then name one concrete thing you take from each.
+- Use the user's selected or attached references first: view_items, then name one concrete thing you take from each, or why you leave it.
 - With none, find two to four with search_library (web, landing page and the subject).
 - Still nothing close: one search_web_references call.
 - Find the pictures the page needs with search_library, and choose the hero picture before the layout.
-3. Set a system: one background, one ink, one quiet ink, one accent; a display and a body font with a clear contrast; one spacing step; one corner radius. Use the palette slots (bg-p1, text-p2) so colours can change later.
-- Find fonts with search_library (kind font-family) when the default does not fit the subject.
+3. Set a system: the grounds, inks and accent; a display and a body font with a clear contrast; one spacing step; one corner radius. Use the palette slots (bg-p1, text-p2) so colours can change later.
 4. Build with build_site.
 5. Look at it with view_frame at 1440 and at 390, and fix what is wrong with change_site, at most two rounds.
 
@@ -18,12 +17,14 @@ Layout
 - Type has range: a display size of 56 to 120px on desktop against 16 to 18px body, tracking-tight on large type, body lines of 45 to 75 characters.
 - Phone width is designed, not shrunk: base classes are for 390px, then md: and lg:. No side scrolling, and tap targets of 44px.
 
-The scroll moment. When a video of the subject is saved, or a set of frames, give the page ONE place where scrolling makes the thing happen. This is what people remember.
-- A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage relative overflow-hidden bg-p1"><img class="sc-stage__poster" src="stash:ID#cover" alt="..."><video data-sc-scrub src="stash:ID" playsinline></video><h2 data-sc-cue="0 0.3" class="absolute ...">A short line</h2></div></section>. ID is the video's item id, with no part after it in the video src.
-- It works best full bleed, with one or two short lines that come and go (data-sc-cue) and never cover the subject. A tall film on a wide screen: put it in a tall stage at the side or the middle with its own dark ground filling the rest, never a crop that loses the subject.
-- The section before it is the calmest on the page, and the ground colour changes with it, so the change is felt. After it comes the action again.
-- With no film, a pinned picture that changes by scroll (data-sc-act="pin") can do the same job. The rest of the page scrolls normally, with at most a soft rise (data-sc-in) as things arrive.
+A scroll scene. None or one on a page, and only when what happens between its first and last picture shows something one photo cannot: a thing opening, coming alive, being made, turning round. When a film or a pair of pictures of the subject does that, use it.
+- A film the visitor plays by scrolling: <section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage bg-p1"><img class="sc-stage__poster" src="stash:ID" alt="What it shows"><video data-sc-scrub src="stash:ID" playsinline></video><div class="sc-copy sc-copy--lead" data-sc-cue="0 0.45"><h2 class="text-[40px] md:text-[72px]">A short line</h2></div></div></section>. ID is the video's item id, the same on both, with no part after it.
+- The film fills the stage and is cropped to fit. A tall film on a wide screen loses two thirds of itself, so put md:object-contain! on both the img and the video, over a ground taken from the film's own edges.
+- Two pictures instead of a film: data-sc-act="pin", both absolute inset-0 size-full object-cover in the stage, and data-sc-reveal="iris" (or left, up) with data-sc-reveal-at="0.2 0.8" on the second. A pinned picture on its own does nothing.
+- Words in the scene: one or two lines (sc-copy--lead low left, sc-copy--trail low right, sc-copy--center), never over the subject. Choose data-sc-cue after you have looked at the film: it fades at both ends, so give each line at least 0.4.
+- The section before it is the calmest on the page. The action comes straight after it. Everything else scrolls normally, with at most a soft rise (data-sc-in).
 - The first screen and its action must read before any scrolling.
+- Check it with view_frame, site: { width: 1440, act: 0, progress: 0.5 } and again at 390, plus the start and the end. Is the subject whole and are the words readable each time?
 
 Do not make
 - Purple or blue gradients on white, glowing blobs, glass cards everywhere, a pill label over each heading, everything centred, emoji as icons, or cards inside cards.

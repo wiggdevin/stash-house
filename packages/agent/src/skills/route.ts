@@ -11,12 +11,14 @@ export interface SkillRequest {
   /** The user's earlier messages, newest first. */ earlier?: readonly string[];
 }
 
-const FIRST = 3, SECOND = 4, CONTEXT = 3;
+const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
     [6, /\b(?:ios|iphone|ipad|android|smart ?phone|(?:mobile?|phone|native) ?(?:app|application)s?|app (?:screens?|designs?|mock[- ]?ups?|ui|ux|concepts?|ideas?|flows?)|onboarding (?:screens?|flow)|(?:mobile?|phone) (?:mock[- ]?ups?|screens?|ui|design))\b/],
-    [5, /\b(?:apps?|(?:home|lock|log ?in|sign ?[- ]?up|settings|welcome|splash|start) ?screens?)\b/],
+    [5, /\bapps?\b/],
+    // Websites have some of these too, so one of them alone never outranks a website that is selected.
+    [SCREEN, /\b(?:home|lock|log ?in|sign ?[- ]?up|settings|welcome|splash|start) ?screens?\b/],
   ],
   website: [
     [6, /\b(?:web ?sites?|web[ -]?pages?|web design|landing[ -]?pages?|home[ -]?pages?|micro ?sites?|one[- ]pagers?|portfolio (?:site|page)|(?:mobile?|phone) (?:web ?)?sites?)\b/],
@@ -42,7 +44,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [3, /\b(?:images?|pictures?|photos?|illustrations?|prompts?)\b/],
   ],
   remix: [
-    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like(?! (?:magic|real|home|new|fun))|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
+    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like(?! (?:magic|real|home|new|fun)(?:[.,!?;]|$| (?:and|but|when|to|for|again)\b))|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
   ],
   components: [
     [6, /\b(?:components?|widgets?|ui kits?|design systems?|component sets?)\b/],
@@ -57,9 +59,9 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [5, /\b(?:(?:exact|same) position|left-aligned|re-?lay ?out|(?:gap|space) between (?:rows|columns|sections|images)|the whole canvas)\b/],
     [4, /\b(?:arrange|organi[sz]e|tidy|align|labels?|grid|groups?|overlap(?:ping|s)?|lay (?:it|them|these|this) out)\b/],
   ],
-  // How it should look or feel, with no word for what it is.
+  // How it should look or feel, with no word for what it is. It never takes the place of a skill that says how to build the thing.
   craft: [
-    [4, /\b(?:spacing|white ?space|breathing room|contrast|(?:visual )?hierarchy|typography|(?:colou?rs?|palette)\b[^.!?]{0,30}\b(?:relationships?|harmon(?:y|ies)|work together|go together|pop)|(?:feels?|like) (?:like )?magic|magical|go (?:nuts|wild|crazy|all out|for it)|(?:super|really|insanely|so) (?:cool|smooth|beautiful|unique|clean)|stunning|gorgeous|breathtaking|jaw-?dropping|award[- ]winning|best designs?)\b/],
+    [4, /\b(?:spacing|white ?space|breathing room|contrast|(?:visual )?hierarchy|typography|(?:colou?rs?|palette)\b[^.!?]{0,30}\b(?:relationships?|harmon(?:y|ies)|work together|go together|pop)|(?:feels?|like) (?:like )?magic|magical|go (?:nuts|wild|crazy|all out)|(?:super|really|insanely|so) (?:cool|smooth|beautiful|unique|clean)|stunning|gorgeous|breathtaking|jaw-?dropping|award[- ]winning|best designs?)\b/],
   ],
 };
 /** Which skill a frame of each make belongs to. */
@@ -76,8 +78,12 @@ const ASKING = /^(?:(?:hi|hey|hello|ok|so|and|please)[,!]?\s+)*(?:what|how|why|w
 const LOOKUP = /^(?:(?:please|can you|could you)\s+)*(?:is there (?:any|some)\w*|are there (?:any|some)\w*|do (?:i|we) have|how many|count|find|search|list|show(?: me)?|where (?:is|are)|which|open|delete|remove|save|download|rename|undo)\b/;
 /** Trouble with Stash House, not a design request. */
 const TROUBLE = /\b(?:error|bug) reports?\b|\bwrite (?:me |up )?(?:a |an )?report\b|^(?:i )?(?:can'?t|cannot|unable to) (?:drag|upload|save|open|preview|select)\b/;
-/** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside. */
-const ASKED = /\b(?=((?:make|build|create|design|mock ?up|generate|turn|give me|(?:bang|knock|ban|whip) (?:out|up)|want|need|start)\b[^.!?;:\n]{0,80}))/g;
+/** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside, such as "everything you need is on our website". */
+const MAKE = String.raw`(?:re-?)?(?:make|build|create|design)|mock ?up|generate|turn|give me|(?:bang|knock|ban|whip) (?:out|up)`;
+const ASKED = new RegExp(String.raw`\b(?=((?:(?<!\b(?:they|who|that|which|(?<!\b(?:can|could|should|shall|if|do) )we) )(?:${MAKE}|start)|(?<!\b(?:you|they|people|users?|customers?|who) )(?:want|need))\b[^.!?;:\n]{0,80}))`, "g");
+/** Asks for a new one, not for a change to one that is there. */
+const NEW = new RegExp(String.raw`^(?:${MAKE}|start|want|need)(?: (?:out|up|me|us|this into|it into|you to \w+))* (?:an?|another|one|two|three|four|some|new)\b`);
+const MAKES_IT = new RegExp(String.raw`\b(?:${MAKE}|fix)\b`);
 /** A long message says what it wants first. What follows is mostly detail and copy. */
 const OPENING = 400, LATER = 3;
 const THANKS = /^(?:thanks?(?: you)?|thx|ok(?:ay)?|cool|great|perfect|nice|love it|hi|hey|hello)[.! ]*$/;
@@ -95,45 +101,63 @@ function scoreWords(text: string, opening = OPENING): Scores {
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
   }
+  const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said);
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
-  if (out.website === 6 && (out.app === 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   return out;
 }
 
 /** A question about the app, a search of the library or a problem report. */
 const notDesign = (text: string, own: Scores) =>
   THANKS.test(text) || TROUBLE.test(text) || (LOOKUP.test(text) && top(own) < 5)
-  || (ASKING.test(text) && PRODUCT.test(text) && !/\b(?:make|build|design|create|redesign|fix)\b/.test(text));
+  || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
+
+/** What a message is about, and the kinds it asks to have made. */
+function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
+  const own = scoreWords(message);
+  const clauses = [...plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]!);
+  const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
+  const wants = new Set<DesignSkill>();
+  // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
+  for (const k of KINDS) {
+    const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
+    if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
+  }
+  return { own, wants };
+}
+/** Words about the finish or the movement of a thing. On their own they are about what the chat was already making. */
+const FINISH: readonly DesignSkill[] = ["craft", "motion"];
+const subject = (s: Scores) => top(Object.fromEntries(entries(s).filter(([k]) => !FINISH.includes(k))) as Scores);
 
 /** The skills for one message, best first: at most two, and none when it is not about design. */
 export function routeSkills(req: SkillRequest): DesignSkill[] {
   if (req.panel) return PANELS[req.panel] ? [PANELS[req.panel]!] : [];
   const text = plain(req.message);
-  const own = scoreWords(req.message);
-  const asked = scoreWords([...text.replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]).join(". "), Infinity);
-  // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
-  for (const k of KINDS) if ((asked[k] ?? 0) >= 6) own[k] = Math.max(own[k] ?? 0, asked[k]!);
+  const { own, wants } = readMessage(req.message);
   const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
   // A short message that names nothing goes on with what was asked before.
-  if (top(own) < SECOND && text.split(" ").length <= 12)
+  if (subject(own) < SECOND && text.split(" ").length <= 12)
     for (const before of (req.earlier ?? []).slice(0, 3)) {
-      const then = scoreWords(before);
+      const then = readMessage(before).own;
       if (notDesign(plain(before), then)) continue;
       // Words such as "button" are details, so only a clear subject carries over.
-      const said = entries(then).filter(([, n]) => n > SECOND);
+      const said = entries(then).filter(([k, n]) => n > SECOND && k !== "craft");
       if (!said.length) continue;
-      for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1);
+      for (const [k, n] of said) scores[k] = Math.max(scores[k] ?? 0, n - 1, SECOND);
       break;
     }
   const about = new Set<DesignSkill>();
   for (const f of req.frames ?? []) { const s = skillOf(f); if (s) about.add(s); }
   if (req.siteStart) about.add("website");
   if (!about.size && req.lastBuilt) { const s = skillOf(req.lastBuilt); if (s) about.add(s); }
-  if (!KINDS.some((k) => (own[k] ?? 0) >= 5 && (asked[k] ?? 0) >= 5)) for (const s of about) {
+  if (!wants.size) for (const s of about) {
+    if (s !== "app" && scores.app === SCREEN) delete scores.app;
     for (const k of KINDS) if (k !== s && scores[k]) scores[k] = Math.min(scores[k]!, SECOND);
     scores[s] = (scores[s] ?? 1) + CONTEXT;
   }
-  const ranked = entries(scores).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
-  return ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+  const { craft = 0, ...rest } = scores;
+  const ranked = entries(rest).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
+  const picked = ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+  return picked.length || craft < FIRST ? picked : ["craft"];
 }
