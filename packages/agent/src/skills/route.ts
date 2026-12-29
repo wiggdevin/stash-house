@@ -12,6 +12,8 @@ export interface SkillRequest {
 }
 
 const FIRST = 3, SECOND = 4, CONTEXT = 3, SCREEN = 4.5;
+/** What a page does as someone scrolls. Nobody writes this as copy, so it counts in full wherever a message says it. */
+const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
 const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
   app: [
@@ -32,7 +34,9 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [6, /\b(?:ads?|adverts?|advertisements?|advertising|ad campaigns?|campaigns?|social (?:media )?(?:posts?|ads?|graphics?|media)|instagram|tik ?tok|facebook|linked ?in|billboards?|flyers?|flier|posters?|banners?|carousels?)\b/],
   ],
   motion: [
+    [5, SCROLLS],
     [5, /\b(?:animat(?:e|es|ed|ing|ions?)|motion|3d|parallax|transitions?|easings?|kinetic|lottie|scroll(?:ing)? (?:effects?|animations?|interactions?|stor(?:y|ies)|telling)|smooth(?:er|ly)? scroll(?:ing)?|micro-?interactions?|title sequence)\b/],
+    [4, /\b(?:dynamic|(?:comes?|coming|bring(?:s|ing)?|springs?) (?:[\w']+ ){0,3}?(?:alive|to life))\b/],
     [3, /\b(?:loops?|moving|movement)\b/],
   ],
   storyboard: [
@@ -44,7 +48,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [3, /\b(?:images?|pictures?|photos?|illustrations?|prompts?)\b/],
   ],
   remix: [
-    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like(?! (?:magic|real|home|new|fun)(?:[.,!?;]|$| (?:and|but|when|to|for|again)\b))|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
+    [5, /\b(?:remix(?:es|ed|ing)?|recreat(?:e|es|ed|ing)|re-?imagin(?:e|ed|ing)|restyl(?:e|ed|ing)|redesign(?:s|ed|ing)?|in the style of|inspired by|same (?:style|vibe|look|feel)|make (?:it|this|that|these|them|everything) (?:look|feel) (?:more )?like(?! (?:magic|real|home|new|fun)(?:[.,!?;:]|$| (?:and|but|when|to|for|again)\b))|(?:look|feel)s? like (?:this|these|that|the reference)|based on (?:this|these|that|the|my)|similar to|clone|turn (?:this|it|that|these) into|like (?:this|these|that) (?:one|reference|image|site|design))\b/],
   ],
   components: [
     [6, /\b(?:components?|widgets?|ui kits?|design systems?|component sets?)\b/],
@@ -109,9 +113,12 @@ function scoreWords(text: string, opening = OPENING): Scores {
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
   }
+  if (SCROLLS.test(said)) out.motion = Math.max(out.motion ?? 0, 5);
   const both = /\b(?:apps?|screens?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:[\w-]*pages?|web ?sites?|sites?)\b|\b(?:pages?|sites?|websites?),? (?:and|plus) (?:also |then )?(?:make |build |create |design )?(?:an?|the|its) (?:[\w-]+ ){0,2}(?:apps?|screens?)\b/.test(said) || BARE_BOTH.test(said);
   // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
   if (!both && out.website === 6 && ((out.app ?? 6) <= 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:(?:home|web)?page|one[- ]pager|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
+  if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
   return out;
 }
 

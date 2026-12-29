@@ -284,7 +284,7 @@ describe("overlapping saves, races, clipPoster, and fallback provenance/rights",
     // clipPoster unit checks.
     const video: MakeOutput = { kind: "mp4", media: { root: "store", path: "makes/m1/clip/clip-r2.mp4" }, width: 1920, height: 1080, bytes: 10, rev: 2, createdAt: "2026-12-07T00:00:00Z" };
     const tools = { ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe" };
-    const probe = vi.fn(async () => ({ durationS: 6.0004, width: 1920, height: 1080, hasVideo: true, hasAudio: true, videoCodec: "h264", audioCodec: "aac", formatName: "mp4" }));
+    const probe = vi.fn(async () => ({ durationS: 6.0004, width: 1920, height: 1080, hasVideo: true, hasAudio: true, videoCodec: "h264", audioCodec: "aac", pixelFormat: "yuv420p", formatName: "mp4" }));
     const run = vi.fn(async (_b: string, _a: readonly string[]) => ({ stdout: "", stderr: "" }));
     expect(await clipPoster(video, { tools, mediaHome: "/store", probe: probe as never, run })).toEqual({ durationS: 6, poster: { media: { root: "store", path: "makes/m1/clip/clip-r2-poster.jpg" }, width: 1920, height: 1080 } });
     expect([run.mock.calls[0]![1].includes("file:/store/makes/m1/clip/clip-r2.mp4"), run.mock.calls[0]![1].at(-1), run.mock.calls[0]![1][run.mock.calls[0]![1].indexOf("-i") - 1]]).toEqual([true, "file:/store/makes/m1/clip/clip-r2-poster.jpg", "file"]);

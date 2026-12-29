@@ -130,6 +130,14 @@ describe("choosing design skills", () => {
     ["Make it look like Magic Spoon", ["remix"]],
     ["Make it look like New Balance's website", ["website", "remix"]],
     ["Make it feel like home", []],
+    ["Make it feel like magic: when I tap a card on the iPhone, it wakes up", ["app"]],
+    // What a page does on scroll is asked for wherever it is said, and its buttons do not take that place
+    ["Make a landing page with big blue buttons where the envelope opens as I scroll", ["website", "motion"]],
+    [`Make a landing page with big blue buttons. ${"Keep the headline and the pictures as they are. ".repeat(12)} As I scroll, the envelope opens.`, ["website", "motion"]],
+    ["Make a landing site for a card company where the whole world comes to life", ["website", "motion"]],
+    // Films shown on a page are not a storyboard
+    ["Build a landing page with a film in the hero", ["website"]],
+    ["Storyboard a film for our landing page", ["website", "storyboard"]],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
   it.each<[string, DesignSkill[]]>([

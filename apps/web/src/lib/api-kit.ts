@@ -164,6 +164,8 @@ export function scopeOrStoreError(e: unknown): Response | null {
   return isStoreAccessError(e) ? Response.json({ error: storeAccessMessage(e.status) }, { status: e.status }) : null;
 }
 
+/** How long a primed stream may stay silent before it sends a space. */
+export const STREAM_QUIET_MS = 20_000;
 export function ndjsonStream<T>(
   req: Request,
   events: AsyncIterator<T>,
@@ -175,6 +177,8 @@ export function ndjsonStream<T>(
   return new Response(new ReadableStream<Uint8Array>({
     start(c) { if (opts?.prime) c.enqueue(enc.encode(" ")); },
     async pull(c) {
+      // An agent can think for minutes without a word, and a silent connection may be closed. A space before a line of JSON changes nothing.
+      const quiet = opts?.prime ? setInterval(() => { try { c.enqueue(enc.encode(" ")); } catch { /* closed */ } }, STREAM_QUIET_MS) : undefined;
       try {
         const r = await events.next();
         if (r.done) { req.signal.removeEventListener("abort", onStop); c.close(); }
@@ -182,7 +186,7 @@ export function ndjsonStream<T>(
       } catch (e) {
         req.signal.removeEventListener("abort", onStop);
         if (opts?.onError) { opts.onError(c, e); c.close(); } else c.error(e);
-      }
+      } finally { clearInterval(quiet); }
     },
     cancel() { onStop(); },
   }), { status: 200, headers: { ...NDJSON_HEADERS, ...opts?.headers } });
