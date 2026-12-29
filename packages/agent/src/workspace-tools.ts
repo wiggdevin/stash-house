@@ -1356,7 +1356,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.receiptId) return untrusted(await undoReceipt(ctx, input.receiptId));
     if (!input.runId || input.runId === ctx.config.runId) {
       const own = await revertRunEdits(ctx);
-      if (own) return untrusted({ undone: own.reverted.length + own.removed.length > 0, partial: own.skipped.length > 0, runId: ctx.config.runId, ...own });
+      if (own) return untrusted({ undone: own.reverted.length + own.removed.length > 0, runId: ctx.config.runId, ...own });
     }
     const runId = input.runId;
     if (!runId) {

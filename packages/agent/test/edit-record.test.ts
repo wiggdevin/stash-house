@@ -6,7 +6,9 @@ import { jsonRes, makeTestCtx } from "./helpers";
 
 // An agent's canvas edit goes on its run's receipt, and the run can take it back before that receipt exists.
 
-function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: true, changeId: 1 })) {
+const retired = () => jsonRes(200, { ok: true, cancelled: true, durable: true });
+const kept = () => jsonRes(503, { ok: false, cancelled: false, kept: true, durable: true, retryable: true, error: "the change could not be taken back" });
+function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: true, changeId: 1 }), cancel: () => Response = retired) {
   const doc = createCanvasDoc(), sent: { path: string; body: any }[] = [];
   const frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, "local-user");
   const id = addText(doc, { frameId: frame, text: "Person wrote this", x: 10, y: 10, width: 400, height: 80 }, "local-user");
@@ -15,7 +17,7 @@ function make(record: () => Response = () => jsonRes(200, { ok: true, recorded: 
     api: async (path, init) => {
       const body = init?.body ? JSON.parse(String(init.body)) : null;
       sent.push({ path, body });
-      return path === "/agent/undo" ? (body?.record ? record() : jsonRes(200, { ok: true })) : jsonRes(404, {});
+      return path === "/agent/undo" ? (body?.record ? record() : body?.cancel ? cancel() : jsonRes(200, { ok: true, receipts: [] })) : jsonRes(404, {});
     },
   });
   const text = () => (doc.getMap("artboards").get(id) as { get(k: string): unknown }).get("text");
@@ -52,6 +54,39 @@ describe("recording agent canvas edits for undo", () => {
     expect(out).toContain('"undone":true');
     expect(text()).toBe("Person wrote this");
     expect(sent.at(-1)!.body.cancel).toMatchObject({ changeId: 1 });
+  });
+
+  it("undo_run asks again when a record could not be retired at first", async () => {
+    let asked = 0;
+    const { ctx, id, sent } = make(undefined, () => (asked++ ? retired() : kept()));
+    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
+    expect(String(await H.undo_run(ctx, {}))).toContain('"partial":false');
+    expect(sent.filter((c) => c.body?.cancel)).toHaveLength(2);
+  });
+
+  it("undo_run says so while a record it took back is still on the receipt, and only retires it when asked again", async () => {
+    let down = true;
+    const { ctx, doc, id, text, sent } = make(undefined, () => (down ? kept() : retired()));
+    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
+    const first = String(await H.undo_run(ctx, {}));
+    expect(first).toContain('"undone":true');
+    expect(first).toContain('"partial":true');
+    expect(first).toMatch(/could not be cleared/);
+    // the same words, now a person's: asking again retires the record and touches neither them nor an earlier reply
+    setText(doc, id, "Agent words", "local-user");
+    const still = String(await H.undo_run(ctx, {}));
+    expect(still).toContain('"partial":true');
+    down = false;
+    const asked = sent.length, last = String(await H.undo_run(ctx, {}));
+    expect(last).toContain('"partial":false');
+    expect(text()).toBe("Agent words");
+    expect(sent.slice(asked).map((c) => c.body)).toEqual([{ cancel: { canvasId: expect.any(String), changeId: 1 } }]);
+  });
+
+  it("undo_run counts a record the run no longer holds as retired", async () => {
+    const { ctx, id } = make(undefined, () => jsonRes(404, { ok: false, cancelled: false, error: "the run holds no such prepared change" }));
+    await H.set_text(ctx, { nodeId: id, text: "Agent words" });
+    expect(String(await H.undo_run(ctx, {}))).toContain('"partial":false');
   });
 
   it("undo_run leaves alone what the canvas never received, though someone else holds the same value", async () => {
