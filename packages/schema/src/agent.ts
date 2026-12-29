@@ -199,7 +199,7 @@ export const AGENT_TOOL_INPUTS = {
   get_reference: z.strictObject({ nodeId }),
   get_canvas_history: z.strictObject({ threadId: convId.optional() }),
   get_app_guide: z.strictObject({ topic: z.enum(APP_GUIDE_TOPICS).optional() }),
-  get_design_skill: z.strictObject({ skill: z.enum(DESIGN_SKILL_NAMES) }),
+  get_design_skill: z.strictObject({ skill: z.enum(DESIGN_SKILL_NAMES, { error: `there is no design skill by that name. Pick one of: ${DESIGN_SKILL_NAMES.join(", ")}` }) }),
   set_reference: z.strictObject({ nodeId, note: ReferenceNoteSchema.nullable().optional(), role: ReferenceRoleSchema.nullable().optional() }),
   update_section: z.strictObject({ sectionId: nodeId, name: trimStr(GROUP_NAME_MAX).optional(), addNodeIds: nodeIds.optional(), removeNodeIds: nodeIds.optional() }),
   remove_nodes: z.strictObject({ nodeIds }),

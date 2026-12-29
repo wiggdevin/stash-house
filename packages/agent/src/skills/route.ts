@@ -91,8 +91,8 @@ function scoreWords(text: string): Scores {
     const n = Math.max(find(start), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
   }
-  // An "app landing page" is a page about an app, and a mobile site is still a site.
-  if (out.website === 6 && (out.app === 5 || /\b(?:page|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
+  // An "app landing page" is a page about an app, whatever kind of app, and a mobile site is still a site.
+  if (out.website === 6 && (out.app === 5 || /\bapp(?:'s)? (?:(?:landing|marketing|launch|promo|download)[ -]?pages?|web ?sites?)\b/.test(start) || /\b(?:page|site|website)s? for (?:[\w'-]+ ){0,4}apps?\b/.test(start))) delete out.app;
   return out;
 }
 

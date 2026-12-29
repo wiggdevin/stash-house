@@ -21,6 +21,11 @@ const CASES: Case[] = [
   ["design a landing page for my agency on a mobile phone, I should be able to scroll it", "website"],
   ["make a mobile site for a surf brand", "website"],
   ["landing page for our mobile app", "website"],
+  ["build an app landing page", "website"],
+  ["build a mobile app landing page", "website"],
+  ["build an iPhone app landing page", "website"],
+  ["design our mobile app's website", "website"],
+  ["design a mobile app with a landing screen", "app"],
   ["one-pager for a jazz festival", "website"],
   ["make the headline smaller and give it more room", "website", { frames: [site] }],
   ["i feel like the grey is too light, can it go darker", "website", { frames: [site] }],
@@ -130,6 +135,6 @@ describe("get_design_skill", () => {
   it("answers a name it does not know with the names it does", async () => {
     const got = await callMcpTool(makeTestCtx().ctx, "get_design_skill", { skill: "poster" });
     expect(got.isError).toBe(true);
-    for (const name of DESIGN_SKILL_NAMES) expect(got.text).toContain(`"${name}"`);
+    expect(got.text).toContain(`there is no design skill by that name. Pick one of: ${DESIGN_SKILL_NAMES.join(", ")}`);
   });
 });
