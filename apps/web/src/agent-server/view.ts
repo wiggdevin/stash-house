@@ -390,7 +390,8 @@ export async function viewFrames(
   if (!canvasId) throw new AgentHttpError(403, "view_frame works only in a canvas chat");
   if (timesMs && frameIds.length !== 1) throw new AgentHttpError(400, "give exactly one frameId when sampling motion");
   const reviews = siteReviews(run), review = !timesMs && frameIds.length === 1 ? reviews.frames.get(frameIds[0]!) : undefined;
-  if (siteView && !review) throw new AgentHttpError(400, "site requires one built site written this run without timesMs");
+  // A closer look goes wherever the first screen may: a site this run wrote, or one it was given to read.
+  if (siteView && !review && (timesMs || frameIds.length !== 1 || !(run.siteReads?.has(frameIds[0]!) || run.canvasSiteReads))) throw new AgentHttpError(400, "site requires one site without timesMs, built this run or selected by the user");
   if (!timesMs && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS && reviews.frames.size) {
     reviews.used++;
     if (!await builtThisRun(run, frameIds, canvasId, reviews.frames, deps.read ?? readFrame)) { reviews.used--; countView(run); }
@@ -421,6 +422,7 @@ export async function viewFrames(
       assertActive(run, signal);
       if (screen && owner && siteMakeOf(run, owner, canvasId, screen)) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
     }
+    if (siteView && !binding) { skip(`site looks only at a built site's own frame, so ${NOT_SEEN}`); continue; }
     if (!preview && snap.frame.makeType === "site") {
       if (isSitePageView(snap.frame)) { skip(`a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }
       if (snap.frame.makeId) { skip(`a built site: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }
