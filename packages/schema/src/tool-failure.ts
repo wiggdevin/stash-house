@@ -100,6 +100,8 @@ export const stripFailureMarker = (text: string): string => text.replace(MARKER,
 export const markFailure = (message: string, failure: ToolFailure): string => message.replaceAll("[stash-error", "[stash error") + failureMarker(failure);
 function parseText(text: string): ToolFailure {
   const marker = MARKER.exec(text);
+  // the SDK's refusal of a call's arguments quotes the caller's own keys, so a code line inside it is not ours
+  if (/Input validation error/.test(text)) return { message: marker ? text.slice(0, marker.index) : text };
   const fields = Object.fromEntries((marker?.[1] ?? "").trim().split(" ").filter(Boolean).map((p) => p.split("=")));
   return { message: marker ? text.slice(0, marker.index) : text, code: fields.code, status: fields.status ? Number(fields.status) : undefined, errorClass: fields.class };
 }
@@ -129,7 +131,7 @@ function namesOf(tool: string): Set<string> {
 /** The inputs a validation error names (" at frameId"), kept only when the tool's schema has every part of the path. */
 function badInputs(tool: string, message: string): string[] {
   const names = namesOf(tool), paths = [...message.matchAll(/ at ([A-Za-z0-9_.[\]]{1,80})(?=$|[\s;,])/gm)].map((m) => m[1]!);
-  const known = (path: string) => { const parts = path.split(/[.[\]]+/).filter(Boolean); return names.has(parts[0] ?? "") && parts.every((part) => /^\d{1,3}$/.test(part) || names.has(part)); };
+  const known = (path: string) => { const parts = path.split(/[.[\]]+/).filter(Boolean); return names.has(parts[0] ?? "") && parts.every((part, i) => names.has(part) || (/^\d{1,3}$/.test(part) && names.has(parts[i - 1] ?? ""))); };
   return [...new Set(paths.filter(known))].slice(0, 5);
 }
 function reasonFor(tool: string, code: ToolFailureCode, message: string, cls: string | undefined): string {
@@ -143,7 +145,7 @@ function reasonFor(tool: string, code: ToolFailureCode, message: string, cls: st
     const bad = badInputs(tool, message);
     if (bad.length) reason += ` (${bad.join(", ")})`;
   } else if (NAMES_IDS.has(code)) {
-    const ids = [...new Set(message.slice(0, 2000).match(ID) ?? [])].slice(0, 3);
+    const ids = [...new Set(message.slice(0, 2000).replace(/\S*[\/?=&]\S*/g, " ").match(ID) ?? [])].slice(0, 3);
     if (ids.length) reason += ` (${ids.join(", ")})`;
   }
   if (cls && code === "unknown") reason += ` (${cls})`;
@@ -156,7 +158,8 @@ export function describeFailure(tool: string, failure: string | ToolFailure): To
     const message = typeof f.message === "string" ? f.message.slice(0, 4000) : "", status = knownStatus(f.status);
     const carried = knownCode(f.code);
     const match = (table: typeof BY_TEXT) => table.find(([re]) => re.test(message))?.[1];
-    let code = carried ?? match(BY_TEXT) ?? (status ? BY_STATUS[status] : match(BY_WORD)) ?? "unknown";
+    // on a server error the status is the fact; a sentence that happens to match may be quoting the caller
+    let code = carried ?? (status && status >= 500 ? BY_STATUS[status] : undefined) ?? match(BY_TEXT) ?? (status ? BY_STATUS[status] : match(BY_WORD)) ?? "unknown";
     // the web API answers an item outside the run's allowlist as 403 source_not_found
     if (code === "source_not_found" && status === 403) code = /mock placeholder/i.test(message) ? "placeholder_item" : "source_not_allowed";
     return { code, status, reason: reasonFor(tool, code, message, knownClass(f.errorClass)) };

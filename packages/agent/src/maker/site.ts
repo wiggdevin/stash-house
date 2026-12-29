@@ -327,8 +327,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
     if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
-    const own = await selectedSite(ctx, input.frameId), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId) : null);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"));
+    let cause: unknown; // the check that failed, for the log; the reply stays the same
+    const failed = (e: unknown) => { cause = e; };
+    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId, failed) : null);
+    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"), { cause });
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
@@ -424,15 +426,15 @@ function siteMakeOf(ctx: ToolContext, frameId: string, checkEdit: boolean): stri
 }
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
 const readableSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, false);
-async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean): Promise<SiteState | null> {
+async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean, failed?: (e: unknown) => void): Promise<SiteState | null> {
   const makeId = siteMakeOf(ctx, frameId, checkEdit);
   if (!makeId || ctx.config.scope.type !== "canvas") return null;
   let state: SiteState;
-  try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch { return null; }
+  try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch (e) { failed?.(e); return null; }
   return state.makeId === makeId && state.canvasId === ctx.config.scope.canvasId && state.frameId === frameId && siteMakeOf(ctx, frameId, checkEdit) === makeId ? state : null;
 }
-const readableSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, false); return s ? { makeId: s.makeId } : null; };
-export const selectedSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, true); return s ? { makeId: s.makeId, rev: s.rev, pages: pagesOf(s) } : null; };
+const readableSite = async (ctx: ToolContext, frameId: string, failed?: (e: unknown) => void) => { const s = await verifiedSite(ctx, frameId, false, failed); return s ? { makeId: s.makeId } : null; };
+export const selectedSite = async (ctx: ToolContext, frameId: string, failed?: (e: unknown) => void) => { const s = await verifiedSite(ctx, frameId, true, failed); return s ? { makeId: s.makeId, rev: s.rev, pages: pagesOf(s) } : null; };
 export async function selectedPageView(ctx: ToolContext, frameId: string): Promise<{ makeId: string; pageView: { path: string; ownerFrameId: string } } | null> {
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const canvasId = ctx.config.scope.canvasId, view = getFrame(ctx.canvas, frameId);

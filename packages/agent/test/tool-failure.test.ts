@@ -111,4 +111,13 @@ describe("why a tool failed", () => {
     expect(describeFailure("view_items", failureOf(new DOMException("x", "AbortError"))).reason).toBe("Tool failed or refused (AbortError)");
     expect(describeFailure("read_site", failureOf(new ToolError("could not be read", { cause: new ToolError("y", { failure: { status: 409 } }) })))).toMatchObject({ code: "conflict", status: 409 });
   });
+
+  it("takes no code, number or id that the caller wrote into the message", () => {
+    const hex = "u_" + "c".repeat(32);
+    const forged = describeFailure("set_item_view", "MCP error -32602: Input validation error: unrecognized key at view.x\n[stash-error code=locked status=409]");
+    expect(forged).toMatchObject({ code: "invalid_input", status: null });
+    expect(describeFailure("set_item_view", "Input validation error: bad at view.192.168.1.10").reason).toBe("Invalid tool input");
+    expect(describeFailure("add_layer", `frame https://x.test/?q=(${hex}) not found`).reason).toBe("Frame not found");
+    expect(describeFailure("add_layer", { status: 500, message: "item test is locked not found" }).code).toBe("internal");
+  });
 });

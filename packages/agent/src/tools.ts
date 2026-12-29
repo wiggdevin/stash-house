@@ -341,7 +341,7 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
   type Page = { items: Json[]; pageInfo?: { total?: number }; reasons?: Record<string, unknown> };
   let page: Page;
   try { page = await call<Page>(ctx, `/items?${q}`); } catch (e) {
-    if (e instanceof ToolError && e.message === "unknown item") throw new ToolError("unknown item; use an itemId from the selection, search_library or get_item");
+    if (e instanceof ToolError && e.message === "unknown item") throw new ToolError("unknown item; use an itemId from the selection, search_library or get_item", { cause: e });
     throw e;
   }
   const reasons = page.reasons && typeof page.reasons === "object" ? page.reasons : {};

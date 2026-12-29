@@ -26,11 +26,14 @@ export function registeredTools(config: ToolContext["config"]): AgentToolName[] 
   );
 }
 const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
-export function explainErrors(transport: Transport, names: string[], canvas: boolean, access?: ConnectionAccess) {
+export function explainErrors(transport: Transport, names: string[], canvas: boolean, access?: ConnectionAccess, unrun?: (name: string, message: string) => void) {
   const send = transport.send.bind(transport);
   transport.send = (message, options) => {
     if ("result" in message && Array.isArray(message.result.content)) {
       const content = message.result.content;
+      // arguments the SDK refused never reach a handler, so the door that has no CLI to report them logs them here
+      const bad = message.result.isError && typeof content[0]?.text === "string" ? /Input validation error: Invalid arguments for tool (\w{1,64})/.exec(content[0].text) : null;
+      if (bad) try { unrun?.(bad[1]!, content[0]!.text as string); } catch { /* telemetry never changes a result */ }
       if (message.result.isError && typeof content[0]?.text === "string") content[0].text = teach(content[0].text, names, canvas, !!access);
       const warnings = access?.warnings();
       if (warnings?.length) content.push({ type: "text", text: warnings.join(". ") });
