@@ -301,6 +301,30 @@ describe("targeted style writes", () => {
   ])("V2 refuses recolor whose colour stays in %s", (cls, from) =>
     withFixture(`<section><p class="${cls}">Hi</p></section>`, (f) => f.refuse([{ op: "text", page: "index", stashId: f.id("p"), text: "Hey" }, { op: "palette", recolor: [{ from, to: "#445566" }] }], "bad_value", 1)));
 
+  it.skipIf(!testChromium())("a value too long for one class draws the same once its parts have their own names", async () => {
+    // Three values from pages the agent built, each too long as one class: layered pictures, a drawn outline and a moving corner.
+    const values = [
+      { prop: "background-image", parts: ["radial-gradient(25px 16px at 26px 50%,#D90429 95%,transparent)", "radial-gradient(25px 16px at 78px 50%,#fff 95%,transparent)", "linear-gradient(transparent 15px,#0A1F1E 15px,#0A1F1E 19px,transparent 19px)"], whole: "@,@,@" },
+      { prop: "clip-path", parts: ["line to 100% 0%,line to 100% 63%,curve to 74% 75% with 90% 85% / 85% 54%", "curve to 44% 82% with 64% 98% / 55% 65%,curve to 14% 88% with 33% 96% / 23% 63%", "curve to 0% 100% with 8% 100% / 3% 90%,close"], whole: "shape(from 0% 0%,@,@,@)" },
+      { prop: "border-radius", parts: ["calc((3 + var(--a)*2 + var(--b)*15)*var(--u))", "calc((3.5 + var(--a)*21.5 - var(--b)*17)*var(--u))"], whole: "50% / @ @ @ @" },
+    ];
+    const css = (v: string) => v.replaceAll(" ", "_"), fill = (whole: string, part: (i: number) => string, n: number) => { let i = 0; return whole.replaceAll("@", () => part(n === 2 ? Math.floor(i++ / 2) : i++)); };
+    const long = values.map((v) => `[${v.prop}:${css(fill(v.whole, (i) => v.parts[i]!, v.parts.length))}]`);
+    const split = values.map((v) => [...v.parts.map((p, i) => `[--p${i}:${css(p)}]`), `[${v.prop}:${css(fill(v.whole, (i) => `var(--p${i})`, v.parts.length))}]`].join(" "));
+    expect(long.every((c) => c.length > 160)).toBe(true);
+    const browser = await launchSiteBrowser();
+    try {
+      await withFixture(`<section class="[--a:0.4] [--b:0.7] [--u:1px]">${split.map((c) => `<p class="h-40 w-80 ${c}">x</p>`).join("")}</section>`, async (f) => {
+        const tab = await browser.newPage();
+        await tab.goto("file://" + join(f.root, "r1", "index.html"));
+        const got = await tab.evaluate(`(${JSON.stringify(values.map((v) => ({ prop: v.prop, whole: fill(v.whole, (i) => v.parts[i]!, v.parts.length) })))}).map((v, i) => {
+          const el = document.querySelectorAll("p")[i], bare = el.cloneNode(true); bare.className = "h-40 w-80"; el.after(bare); const none = getComputedStyle(bare).getPropertyValue(v.prop);
+          bare.style.setProperty(v.prop, v.whole); const want = getComputedStyle(bare).getPropertyValue(v.prop), have = getComputedStyle(el).getPropertyValue(v.prop); bare.remove(); return { same: want === have, drawn: have !== none };
+        })`);
+        expect(got).toEqual(values.map(() => ({ same: true, drawn: true })));
+      });
+    } finally { await browser.close(); }
+  }, 30_000);
   it.skipIf(!testChromium())("computed heading sizes across breakpoints and bound font families in Chromium", async () => {
     const browser = await launchSiteBrowser();
     try {
