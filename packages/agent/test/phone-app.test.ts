@@ -142,6 +142,9 @@ describe("checking that screens look like an iPhone app", () => {
     expect(one(good.replace("text-[34px]", "text-[8px]"))).toMatch(/8px is too small/);
     expect(one(good.replace("h-[844px]", "h-full"))).toMatch(/not 844px high/);
     expect(one("<div class='h-[844px]'>Hi</div>")).toMatch(/no icons[\s\S]*no way back/);
+    // a film that follows the thumb is taller than the phone, so its screen is not held to one phone's height
+    const scene = good.replace('<div class="relative h-[844px]', '<section data-sc-act="scrub" data-sc-span="3" class="relative').replace("</div>", "</section>");
+    expect([one(scene), one(scene.replace('data-sc-act="scrub"', "")).includes("not 844px high")]).toEqual(["", true]);
   });
 
   it("tells the agent with the build, for an app only", async () => {

@@ -24,7 +24,7 @@ export const ad = `Ads and social posts
 - When a picture carries it, find it with search_library and look at it with view_items before you place it. Do not use a flat box or a gradient in its place.
 4. Use the fewest parts that do the job, and give each a clear rank. Someone who sees it for one second should still know what is offered and who it is from: plain words close to the main line and a look of its own, not only a logo or a strip at the foot.
 5. A set has one thing that never changes (a crop, an arrangement, a voice, a colour with a job) and a different argument in each piece. Put them in a row: one family, and no two the same ad. Prove only with facts the user gave: no invented offers, prices, reviews, counts or deadlines.
-- Build it with compose_ad, or in a create_frame ad frame when the layout needs to be your own.
+- Build a still with compose_ad, or in a create_frame ad frame when the layout needs to be your own. An ad that moves is built in a motion frame from the start (create_frame with motion-wide, motion-vertical or motion-square): an ad frame cannot be animated or made into an MP4.
 6. Design each size again instead of cropping one. On 9:16 keep words and logos out of the top 14% and the bottom 20%, where the app puts its own buttons. Check that it reads at the size of a thumb.
 7. Words over a picture sit on a calm part of it, or on something that belongs to the design and keeps them readable.
 8. A moving ad: something happens in the first second, it makes sense without sound, and it ends on a still frame with the name and what to do.

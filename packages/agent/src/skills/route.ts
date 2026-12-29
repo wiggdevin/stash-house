@@ -19,8 +19,11 @@ const unquoted = (s: string) => s.replace(QUOTED, (q, at: number) => (/^ (?:scro
 const SCROLLS = /\b(?:as|when|while) (?:i|you|we|they|people|someone|visitors?) scrolls?\b|\bscroll(?:ing)? (?:back|through|down|past)\b/;
 /** A finished moving piece asked for by name. Not a page or an app that moves, and not the plan for a film (a storyboard, a video prompt). */
 const FILM = /\b(?:mp4s?|gifs?|motion (?:graphics?|pieces?|designs?|reels?)|(?:title|opening|end) (?:sequences?|cards?)|(?:logo|title) (?:reveals?|animations?|stings?)|(?:animated|moving|motion|video) (?:ads?|adverts?|posts?|posters?|logos?|titles?|banners?)|(?:\d+|five|six|ten|fifteen|twenty|thirty|sixty)[- ]?(?:s|secs?|seconds?) (?:[\w-]+ ){0,2}?(?:videos?|clips?|films?|spots?|ads?|teasers?|loops?|animations?|promos?)|(?:video|tv|promo|social|launch) (?:spots?|clips?|teasers?))\b/;
-/** A film asked for as the thing to make, with no plan for one named. */
-const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[^.!?]{0,40}\b(?:videos?|films?|trailers?|clips?|reels?)\b/;
+/** A film asked for as the thing to make, with no plan for one named. "Clip" is also a verb and a hair clip, so it needs a word before it that fits a film. */
+const MAKE_FILM = /\b(?:make|create|build|design|produce|render|animate|edit)\b[^.!?]{0,40}\b(?:videos?|films?|trailers?|reels?|(?:an?|some|two|three|four|\d+|short|quick|little|video|film|social|promo|looping|silent|funny) clips?(?![- ](?:art|path|mask)))\b/;
+/** A film named only as what a still thing is for, about or taken from: "a poster for a film", "a still image from this video". */
+const FILM_NAMED = String.raw` (?:(?:an?|the|this|that|these|those|my|our|your|their|its|his|her)\b )?(?:[\w'-]+ ){0,3}?(?:videos?|films?|movies?|trailers?|clips?|reels?|gifs?|mp4s?)\b`;
+const FOR_FILM = new RegExp(String.raw`\b(?:for|about|of)${FILM_NAMED}`, "g"), FROM_FILM = new RegExp(String.raw`\b(?:for|about|of|from)${FILM_NAMED}`, "g");
 /** A brand guide that is one page to read online. */
 const GUIDE_PAGE = /\bbrand[- ](?:guidelines?|guides?|books?|manuals?) (?:web ?)?(?:page|site)\b/;
 /** The first match in each list counts, once, so repeating a word does not add up. */
@@ -49,7 +52,7 @@ const WORDS: Record<DesignSkill, readonly (readonly [number, RegExp])[]> = {
     [3, /\b(?:loops?|moving|movement)\b/],
   ],
   storyboard: [
-    [6, /\b(?:story ?boards?|shot ?lists?|beat ?sheets?|video prompts?|prompts? for (?:a |an |the |this |my )?(?:[\w-]+ )?(?:video|film|clip|scene)|seedance|kling|veo|sora|runway|higgsfield|hailuo)\b/],
+    [6, /\b(?:story ?boards?|shot ?lists?|beat ?sheets?|video prompts?|prompts? for (?:a |an |the |this |my )?(?:[\w-]+ ){0,2}(?:video|film|clip|scene|movie|mp4|gif|reel)s?|seedance|kling|veo|sora|runway|higgsfield|hailuo)\b/],
     [4, /\b(?:shots?|scenes?|films?|movies?|trailers?|cinematic|screenplay|scripts?|videos?|reels?)\b/],
   ],
   picture: [
@@ -89,6 +92,8 @@ const DENIED = /\b(?:not|no|without|instead of|don'?t (?:want|need|make|build)|n
 const PRODUCT = /\b(?:stash house|autonomous mode|extension|chat history|new chat|credits?|shortcuts?|log ?(?:in|out)|sign ?(?:in|out)|undo|which models?|what models?|this button|settings?|drag(?:ging)? (?:and|n|&) drop|save button|upload(?:ing)?|full ?screen|layering)\b/;
 const ASKING = /^(?:(?:hi|hey|hello|ok|so|and|please)[,!]?\s+)*(?:what|how|why|where|when|who|which|can|could|does|do|is|are|did)\b/;
 const LOOKUP = /^(?:(?:please|can you|could you)\s+)*(?:is there (?:any|some)\w*|are there (?:any|some)\w*|do (?:i|we) have|how many|count|find|search|list|show(?: me)?|where (?:is|are)|which|open|delete|remove|save|download|rename|undo)\b/;
+/** The user's own saves of some kind, asked for by name and nothing more: "find my gifs". */
+const FIND_MINE = /^(?:(?:please|can you|could you)\s+)*(?:find|search(?: for)?|list|count|where (?:is|are)|how many of)\s+(?:me\s+)?(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:my|our|saved)\s+(?:[\w-]+\s+){0,2}[\w-]+[.?! ]*$/;
 /** Trouble with Stash House, not a design request. */
 const TROUBLE = /\b(?:error|bug) reports?\b|\bwrite (?:me |up )?(?:a |an )?report\b|^(?:i )?(?:can'?t|cannot|unable to) (?:drag|upload|save|open|preview|select)\b/;
 /** The part of a message that asks for something to be made. A kind named elsewhere may only be copy or an aside, such as "everything you need is on our website". */
@@ -116,10 +121,14 @@ const BARE_BOTH = (() => {
 })();
 
 function scoreWords(text: string, opening = OPENING): Scores {
-  const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), out: Scores = {}, asked = unquoted(said);
+  const said = plain(text).replace(DENIED, " "), start = said.slice(0, opening), out: Scores = {};
+  const scores = (name: DesignSkill, n: number) => WORDS[name].some(([m, re]) => m >= n && re.test(start));
+  // A still thing is not a film because a film is what it is for. Same length, so the opening stays where it was.
+  const beside = scores("picture", 5) ? FROM_FILM : scores("ad", 6) ? FOR_FILM : null, filmed = beside ? said.replace(beside, (m) => " ".repeat(m.length)) : said;
+  const asked = unquoted(filmed);
   for (const name of DESIGN_SKILL_NAMES) {
     // Copy to put on the page, such as "Scroll down", asks for no movement.
-    const all = name === "motion" ? asked : said, rest = all.slice(opening);
+    const all = name === "motion" ? asked : name === "storyboard" && !WORDS.storyboard[0]![1].test(said) ? filmed : said, rest = all.slice(opening);
     const find = (part: string) => WORDS[name].find(([, re]) => re.test(part))?.[0] ?? 0;
     const n = Math.max(find(all.slice(0, opening)), rest ? find(rest) - LATER : 0);
     if (n > 0) out[name] = n;
@@ -131,7 +140,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
   // A page or an app may show films, or be about people filming. Only a clear word for a storyboard asks for one.
   if (Math.max(out.website ?? 0, out.app ?? 0) === 6 && (out.storyboard ?? 0) <= 4) delete out.storyboard;
   // "Make a video" asks for the film. A plan helps, so it comes second.
-  else if (out.storyboard === 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
+  else if ((out.storyboard ?? 0) <= 4 && MAKE_FILM.test(asked)) out.motion = Math.max(out.motion ?? 0, 5);
   if (GUIDE_PAGE.test(said)) out.website = Math.max(out.website ?? 0, SECOND);
   // The plan for a film is asked for, not the film.
   if (out.storyboard === 6 && out.motion === 6) out.motion = FIRST;
@@ -140,7 +149,7 @@ function scoreWords(text: string, opening = OPENING): Scores {
 
 /** A question about the app, a search of the library or a problem report. */
 const notDesign = (text: string, own: Scores) =>
-  THANKS.test(text) || TROUBLE.test(text) || (LOOKUP.test(text) && top(own) < 5)
+  THANKS.test(text) || TROUBLE.test(text) || FIND_MINE.test(text) || (LOOKUP.test(text) && top(own) < 5)
   || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
 
 /** What a message is about, and the kinds it asks to have made. */

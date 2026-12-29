@@ -22,7 +22,7 @@ What different screens need
 - First open: shows what it is good for and lets people start with as little as possible.
 - Something new to learn, such as a gesture, has a visible cue and another way to do it.
 - When the task can be empty, loading, wrong or done, show the state that matters most.
-- A film that plays on its own: <video src="stash:ID" poster="stash:STILL" autoplay muted playsinline class="absolute inset-0 size-full object-cover">. One that follows the thumb: mode: "scroll", a section data-sc-act="scrub" data-sc-span="3", the still and <video data-sc-scrub src="stash:ID" playsinline> in its data-sc-stage. Always with a visible way out.
+- A film that plays on its own: <video src="stash:ID" poster="stash:STILL" autoplay muted playsinline class="absolute inset-0 size-full object-cover">. One that follows the thumb: mode: "scroll", and that screen's root is the scene itself, because a fixed, clipped root cuts the scroll: <section data-sc-act="scrub" data-sc-span="3" class="relative w-full bg-p1 text-p2"> with the still and <video data-sc-scrub src="stash:ID" playsinline> in its data-sc-stage. Always with a visible way out.
 
 iPhone parts, for where they fit (change colours and words, keep the sizes)
 Status bar: <div class="absolute inset-x-0 top-0 z-20 flex h-[54px] items-end justify-between px-8 pb-2 text-[16px] font-semibold"><span>9:41</span><span class="flex items-center gap-1.5">${icon("chart_bar_fill", "text-[12px]")}${icon("wifi", "text-[16px]")}${icon("battery_100")}</span></div>. Over a picture: white letters on a dark picture, ink on a light one. Still hard to read? A short fade in the picture's own colour, never grey.

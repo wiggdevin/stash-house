@@ -86,6 +86,19 @@ describe("AwwwardsClient & fetchScreenshot", () => {
     expect([down.mock.calls.length, refused.mock.calls.length]).toEqual([2, 1]);
   });
 
+  it("keeps one spare try and one time limit for a page, however many redirects it takes", async () => {
+    const drop = () => { throw new TypeError("fetch failed"); };
+    const moved = () => new Response(null, { status: 301, headers: { location: "/websites/portfolio/" } });
+    const flaky = vi.fn<typeof fetch>().mockImplementationOnce(drop).mockResolvedValueOnce(moved()).mockImplementation(drop);
+    await expect(client(flaky).page("/websites/portfolio")).rejects.toThrow("fetch failed");
+    expect(flaky).toHaveBeenCalledTimes(3);
+
+    const signals = new Set<unknown>();
+    const slow = vi.fn<typeof fetch>(async (_, init) => { signals.add(init?.signal); await new Promise((r) => setTimeout(r, 40)); return moved(); });
+    await expect(new AwwwardsClient(new RateLimiter(0), slow, 60).page("/websites/portfolio")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect([signals.size, slow.mock.calls.length]).toEqual([1, 2]);
+  });
+
   it("downloads valid screenshots and refuses bad paths, redirects, hosts, types, sizes, or corrupt bytes", async () => {
     const f = vi.fn<typeof fetch>(async () => image(jpeg(880, 660)));
     expect(await fetchScreenshot(PATH, 880, f)).toMatchObject({ mime: "image/jpeg", ext: "jpg", width: 880, height: 660 });
