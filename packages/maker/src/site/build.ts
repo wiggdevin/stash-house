@@ -365,6 +365,14 @@ const POPOVER_PLACEMENT_CSS = `
 }
 `;
 
+/** Classes put a panel in the middle, not a rule here: every stored page's stylesheet is checked against these words, by this release and the one before it. */
+function offCentreWarnings(d: { file: string; html: string }): string[] {
+  if (!d.html.includes(' popover="auto"')) return [];
+  return elementsInOrder(parse(d.html) as unknown as HtmlNode)
+    .filter((n) => { const c = (attrVal(n, "class") ?? "").split(/\s+/); return attrVal(n, "popover") !== undefined && c.includes("m-auto") && !c.includes("[position-area:none]"); })
+    .map((n) => `page "${d.file.replace(/\.html$/, "")}": panel "${attrVal(n, "id")}" has m-auto but opens beside its button, partly off the screen if it is large. To centre it, use class="inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none]"`);
+}
+
 export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
   (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
 
@@ -374,6 +382,7 @@ export async function finishSite(
 ): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
+    addWarnings(warnings, offCentreWarnings(doc));
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {

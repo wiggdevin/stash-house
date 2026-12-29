@@ -162,10 +162,10 @@ const notDesign = (text: string, own: Scores) =>
   THANKS.test(text) || TROUBLE.test(text) || FIND_MINE.test(text) || (LOOKUP.test(text) && top(own) < 5)
   || (ASKING.test(text) && PRODUCT.test(text) && !MAKES_IT.test(text));
 
-/** What a message is about, and the kinds it asks to have made. */
-function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill> } {
-  const own = scoreWords(message);
-  const clauses = [...plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ").matchAll(ASKED)].map((m) => m[1]!);
+/** What a message is about, the kinds it asks to have made, and whether it asks for movement and does not only name it in its facts. */
+function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignSkill>; moves: boolean } {
+  const own = scoreWords(message), said = plain(message).replace(/"[^"]*"/g, " ").replace(DENIED, " ");
+  const clauses = [...said.matchAll(ASKED)].map((m) => m[1]!);
   const asked = scoreWords(clauses.join(". "), Infinity), fresh = scoreWords(clauses.filter((c) => NEW.test(c)).map((c) => c.slice(0, 50)).join(". "), Infinity);
   const wants = new Set<DesignSkill>();
   // People who dictate often get to what they want at the end, so a kind they clearly ask for counts in full there too.
@@ -173,7 +173,8 @@ function readMessage(message: string): { own: Scores; wants: ReadonlySet<DesignS
     const n = Math.max((asked[k] ?? 0) >= 6 ? asked[k]! : 0, (fresh[k] ?? 0) >= SCREEN ? fresh[k]! : 0);
     if (n) { wants.add(k); own[k] = Math.max(own[k] ?? 0, n); }
   }
-  return { own, wants };
+  const moves = (scoreWords([said.split(/[.!?]/, 1)[0]!.slice(0, 160), ...clauses].join(". "), Infinity).motion ?? 0) >= 5;
+  return { own, wants, moves };
 }
 /** Whether it asks for a page to be made without saying of what kind. A page of an app or a storyboard is a part of that. */
 function asksForPage(message: string, own: Scores): boolean {
@@ -184,11 +185,11 @@ function asksForPage(message: string, own: Scores): boolean {
 const FINISH: readonly DesignSkill[] = ["craft", "motion"];
 const subject = (s: Scores) => top(Object.fromEntries(entries(s).filter(([k]) => !FINISH.includes(k))) as Scores);
 
-/** The skills for one message, best first: at most two, and none when it is not about design. */
+/** The skills for one message, best first: at most two, one more for a page asked to move, and none when it is not about design. */
 export function routeSkills(req: SkillRequest): DesignSkill[] {
   if (req.panel) return PANELS[req.panel] ? [PANELS[req.panel]!] : [];
   const text = plain(req.message);
-  const { own, wants } = readMessage(req.message);
+  const { own, wants, moves } = readMessage(req.message);
   const scores: Scores = { ...own };
   if (notDesign(text, own)) return [];
   const about = new Set<DesignSkill>();
@@ -216,6 +217,11 @@ export function routeSkills(req: SkillRequest): DesignSkill[] {
   const { craft = 0, ...rest } = scores;
   const ranked = entries(rest).sort((a, b) => b[1] - a[1] || DESIGN_SKILL_NAMES.indexOf(a[0]) - DESIGN_SKILL_NAMES.indexOf(b[0]));
   const picked = ranked.filter(([, n], i) => n >= (i ? SECOND : FIRST)).slice(0, SKILLS_PER_MESSAGE).map(([k]) => k);
+  // A page asked to move gets one place more. Words alone cannot tell a logo that is asked for from one its facts name, so neither it nor the movement puts the other out.
+  if (moves && picked.includes("website")) {
+    const more = picked.includes("motion") ? ranked.find(([k, n]) => n >= SECOND && KINDS.includes(k) && !picked.includes(k))?.[0] : "motion";
+    if (more) picked.push(more);
+  }
   // These take a place that is free, never the place of something else.
   const add = (k: DesignSkill) => { if (picked.length < SKILLS_PER_MESSAGE && !picked.includes(k)) picked.push(k); };
   const said = unquoted(text.replace(DENIED, " "));

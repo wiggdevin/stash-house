@@ -306,13 +306,27 @@ describe("W5-E5 panels (popover)", () => {
     expect(make(s.id).rev).toBe(1);
   });
 
+  const css = (id: string) => readFileSync(join(makePath(id, "site/r1").abs, "styles.css"), "utf8");
+
   it("fix 4: a site with panels gets the placement rule (below its button, flipped when it does not fit); one without is unchanged", async () => {
-    const css = (id: string) => readFileSync(join(makePath(id, "site/r1").abs, "styles.css"), "utf8");
     const s = await bound(withPanel(PAIR));
     expect(css(s.id)).toContain("position-area: block-end span-inline-end");
     expect(css(s.id)).toContain("position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline");
     const plain = await bound();
     expect(css(plain.id)).not.toMatch(/popover|position-area/);
+  });
+
+  it("a panel is centred by its own classes, so the stylesheet keeps the end every release checks it against; one centred by m-auto alone gets a warning", async () => {
+    const panel = (cls: string) => bound(withPanel(`<button popovertarget="anchor-p1" class="underline">Open</button><div popover="auto" id="anchor-p1" class="${cls}"><p>Inside</p></div>`));
+    const warned = (s: Awaited<ReturnType<typeof bound>>) => JSON.stringify(siteState(s.id, store()).versions.map((v: { warnings?: string[] }) => v.warnings ?? [])).includes("opens beside its button");
+    const tail = (id: string) => css(id).slice(css(id).indexOf("\n/* stash panels"));
+    const beside = await bound(withPanel(PAIR)), auto = await panel("m-auto p-6"), centred = await panel("inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none] p-6");
+    expect([beside, auto, centred].map(warned)).toEqual([false, true, false]);
+    const two = await bound(withPanel(["one", "two"].map((n) => `<button popovertarget="anchor-${n}">Open</button><div popover="auto" id="anchor-${n}" class="m-auto p-6"><p>Inside</p></div>`).join("")));
+    expect(siteState(two.id, store()).versions.at(-1)!.warnings!.filter((w: string) => w.includes("opens beside its button")).map((w: string) => /panel "([^"]+)"/.exec(w)![1])).toEqual(["anchor-one", "anchor-two"]);
+    expect(css(centred.id)).toMatch(/\{\s*position-area: none;/);
+    expect([auto, centred].map((s) => tail(s.id))).toEqual([tail(beside.id), tail(beside.id)]);
+    expect(tail(beside.id)).toMatch(/^\n\/\* stash panels: open beside the button that opens them \*\/\n@layer base \{[^/]*\}\n$/);
   });
 
   it("Build again of a stored spec whose panels are broken draws them as plain blocks with a warning, never refused", async () => {

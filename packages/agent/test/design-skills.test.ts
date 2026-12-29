@@ -96,10 +96,13 @@ describe("choosing design skills", () => {
     expect(routeSkills({ message, ...more })[0] ?? null).toBe(first);
   });
 
-  it("never picks more than two, and never one twice", () => {
+  it("never picks more than two, or three for a page asked to move, and never one twice", () => {
     const got = routeSkills({ message: "Design an iPhone app, a landing page, a logo, an instagram ad and a storyboard", frames: [site, phone, { makeType: "ad" }] });
     expect(got).toHaveLength(SKILLS_PER_MESSAGE);
     expect(new Set(got).size).toBe(got.length);
+    const moving = routeSkills({ message: "Design an animated landing page, a logo, an instagram ad, an iPhone app and a storyboard", frames: [site, phone, { makeType: "ad" }] });
+    expect(moving).toHaveLength(SKILLS_PER_MESSAGE + 1);
+    expect(new Set(moving).size).toBe(moving.length);
   });
 
   it("finds what is asked for at the end of a long dictated message", () => {
@@ -232,7 +235,27 @@ describe("choosing design skills", () => {
     ["Make a title sequence", ["motion", "brand"], { frames: [{ makeType: "brand-kit" }] }],
     // Two things asked for by name are both kept
     ["Make a website. Write a video prompt for an animated hero.", ["website", "storyboard"]],
-    ["Rebrand our company and build a landing page with scroll animations", ["website", "brand"]],
+    ["Rebrand our company and build a landing page with scroll animations", ["website", "brand", "motion"]],
+    // A page asked to move has a third place: neither the movement nor a brand or an ad puts the other out, whichever words name them
+    ["Make a landing page for our library. I want it dark, sleek and modern with lots of motion. Big type.\n\nWhat is true: it holds fonts, palettes and brand guidelines. There is a design agent: describe what to make, and it builds pages, ads and brand kits.", ["website", "brand", "motion"]],
+    ["Landing page for our library, dark with lots of motion. It makes brand kits and ads from what you saved.", ["website", "brand", "motion"]],
+    ["Make a landing page for our brand kit tool with lots of motion", ["website", "brand", "motion"]],
+    ["Make a landing page with motion. We want our brand kit tool to look bold.", ["website", "brand", "motion"]],
+    ["Make a landing page with motion for our logo and print studio", ["website", "brand", "motion"]],
+    ["Make a landing page with lots of motion. I also need a logo.", ["website", "brand", "motion"]],
+    ["Make a landing page with parallax. Our team will design our logo separately.", ["website", "brand", "motion"]],
+    ["Make a brand kit and a landing page with lots of motion", ["website", "brand", "motion"]],
+    ["Build an animated website for our bakery and design our logo", ["website", "brand", "motion"]],
+    ["Build an animated website for our bakery and include our existing logo in the header", ["website", "brand", "motion"]],
+    ["Build an animated website for our bakery and a set of Instagram ads", ["website", "ad", "motion"]],
+    ["Make a landing page with parallax and a pair of Instagram ads", ["website", "ad", "motion"]],
+    ["Make a landing page with parallax and a batch of Instagram ads", ["website", "ad", "motion"]],
+    ["Landing page with motion for a logo generator", ["website", "brand", "motion"], { frames: [site] }],
+    // The third place is for something to make, not for a detail of the page
+    ["Make a landing page with parallax, big buttons and a slider", ["website", "motion"]],
+    // Without movement asked for, nothing changes
+    ["Make a landing page for our library. It holds fonts, motion and brand guidelines.", ["website", "brand"]],
+    ["Make a landing page with no animation for our brand kit tool", ["website", "brand"]],
   ])("%s gives exactly %j", (message, want, more) => expect(routeSkills({ message, ...more })).toEqual(want));
 
   it.each<[string, DesignSkill[]]>([
@@ -321,6 +344,12 @@ describe("skill text", () => {
     expect(text).not.toContain("build the pages with make_brand_kit");
     // six frames and their fixes fit in one message's calls, and add_elements places no pictures
     expect(text).toMatch(/create_frame \(brand-kit, brand-page\), six at most\. .*add_elements call\. It takes no pictures: .*with add_layer\./);
+  });
+
+  it("still tells a run without web references how to choose its website", () => {
+    const text = skillText("website", new Set<string>(SEAT_RUN_TOOLS));
+    expect(text).toContain("It is the one the user selected, attached or named.");
+    expect(text).not.toContain("search_web_references");
   });
 
   it("stays short enough to send with every message", () => {
