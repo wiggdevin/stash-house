@@ -2,7 +2,7 @@ import { WritePathError } from "@stash/data";
 import { MakeIdSchema } from "@stash/schema";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
 import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors";
-import { checkRunSources, refusePlaceholders } from "@/agent-server/jobs";
+import { checkLocalUse } from "@/agent-server/jobs";
 import { liveRun } from "@/agent-server/state";
 import { guarded, notFound, rejectForeignCaller } from "@/library/server/http";
 import { siteReviews } from "./review";
@@ -41,7 +41,5 @@ export async function checkSiteRunItems(req: Request, itemIds: readonly string[]
   if (!runId) return;
   const run = liveRun(runId);
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
-  refusePlaceholders(run, itemIds);
-  const rest = [...new Set(itemIds)].filter((id) => !run.siteSourceItemIds?.has(id));
-  if (rest.length) await checkRunSources(run, rest.map((itemId) => ({ itemId })));
+  await checkLocalUse(run, [...new Set(itemIds)].map((itemId) => ({ itemId })));
 }

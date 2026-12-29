@@ -427,6 +427,9 @@ export function researchPayloadOf(text: string): ResearchToolPayload | null {
   return results.length || warnings.length ? { results, warnings } : null;
 }
 
+/** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds). */
+const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "create_item", "save_web_asset"]);
+
 const storeResolver = (itemId: string, store: Store): ReturnType<ItemResolver> => { const s = findSummary(itemId, store); return s ? { title: s.title, cover: s.cover?.media ?? null } : null; };
 
 export function resultItems(name: AgentToolName, text: string, resolve: ItemResolver): ToolResultItem[] | undefined {
@@ -628,7 +631,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       sourceItemIds: realSourceSet(storeScope, req.context.itemIds), selectedNodeIds: req.context.selectedNodeIds,
       ...(fence ? { fenceFrameId: fence } : {}), ...(resumeSession ? { resumeSession } : {}),
       ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round }, canvasSiteReads: true } : {}),
-      siteSourceItemIds: recentSourceSet(storeScope, history.flatMap((m) => m.events.flatMap((e) => (e.type === "tool_result" && e.ok && e.name === "search_library" ? (e.items ?? []).map((i) => i.itemId) : [])))),
+      siteSourceItemIds: recentSourceSet(storeScope, history.flatMap((m) => m.events.flatMap((e) => (e.type === "tool_result" && e.ok && LOCAL_SOURCE_TOOLS.has(e.name) ? (e.items ?? []).map((i) => i.itemId) : [])))),
       tools: allowed,
       ...(attachments.length ? { attachments: { handles: attachments, deliveries: new Map(), views: 0 } } : {}),
       shutdown() { for (const p of own) killGroup(p, "SIGKILL"); if (child) killGroup(child, "SIGKILL"); finish(interrupted); if (!child) cleanup(); },
@@ -850,7 +853,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       const i = openEstimates.indexOf(callId);
       if (i >= 0) openEstimates.splice(i, 1);
       const items = ok ? resultItems(name, text, (id) => storeResolver(id, store.store)) : undefined;
-      if (ok && name === "search_library") for (const it of items ?? []) live.siteSourceItemIds?.add(it.itemId);
+      if (ok && LOCAL_SOURCE_TOOLS.has(name)) for (const it of items ?? []) live.siteSourceItemIds?.add(it.itemId);
       if (ok && name === "compose_ad" && panel) { const made = parseResult(text); if (made && typeof made === "object" && typeof (made as { frameId?: unknown }).frameId === "string") panel.composed((made as { frameId: string }).frameId); }
       const film = ok && name === "render_motion" ? parseResult(text) : null;
       const ref = film?.job?.status === "done" && film.output ? MotionRenderRefSchema.safeParse({ makeId: film.makeId, jobId: film.job.id }) : null;
@@ -929,7 +932,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     }, "awareness failed");
     if (!entry.vision && inspiration.digest) inspiration.digest.note = inspiration.digest.note.replace("; view_items shows the images.", ".");
     for (const id of inspiration.allowed) live.sourceItemIds.add(id);
-    if (inspiration.refresh) { const refresh = inspiration.refresh; live.refreshSources = () => refresh(live.sourceItemIds); }
+    if (inspiration.refresh) { const refresh = inspiration.refresh; live.localItemIds = inspiration.onCanvas; live.refreshSources = () => refresh(live.sourceItemIds, live.localItemIds); }
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: inspiration.chip as AgentInspiration };
     stored.push(start); queue.push(start);
 

@@ -1,0 +1,101 @@
+// @vitest-environment node
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { ChatRequest, StashItem } from "@stash/schema";
+import { fixtureScope } from "../../fixture-store";
+import { tempStore } from "./helpers";
+
+const dir = tempStore("run-sources");
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// An empty library: the canvas digest looks up each card's item, and CI has no stash-library-data.
+const library = join(dir, "library");
+mkdirSync(library);
+writeFileSync(join(library, "library.json"), JSON.stringify({ version: 1, generated: "", boards: [], items: [] }));
+process.env.STASH_DATA_HOME = library;
+
+const { buildUserItem, getStore } = await import("@stash/data");
+const { StashItemSchema } = await import("@stash/schema");
+const { buildInspiration } = await import("@/agent-server/inspiration");
+const { checkLocalUse, checkRunSources } = await import("@/agent-server/jobs");
+const { agentGlobals } = await import("@/agent-server/state");
+const { realSourceSet } = await import("@/agent-server/placeholders");
+const { checkSiteRunItems } = await import("@/maker/site/route-kit");
+
+const scope = fixtureScope(), store = getStore(scope);
+let n = 0;
+function item(provenance: Partial<StashItem["provenance"]> = {}): string {
+  const base = buildUserItem({ kind: "image", title: `item ${++n}`, payload: { media: { root: "store", path: `uploads/${n}.png` }, width: 10, height: 10 } } as never);
+  return store.putItem(StashItemSchema.parse({ ...base, provenance: { ...base.provenance, ...provenance } })).id;
+}
+const crop = (of: string) => item({ origin: "derived", derivedFrom: { itemId: of, part: null } });
+const generated = (sources: string[], canvasId: string, provider = "kie") => item({ generation: {
+  jobId: `g_${n}`, mode: sources.length ? "remix" : "generate", provider, model: "m", prompt: "p", sourceItemIds: sources,
+  canvasId, width: 10, height: 10, quotedCredits: 1, chargedCredits: 1,
+} as never });
+const saved = (canvasId: string, from: string[]) => item({ madeFrom: from.map((itemId) => ({ itemId, part: null, role: "media" })), sourceMeta: { makeId: "m_1", canvasId } });
+
+/** A run as the runner sets it up: the message's context, then the canvas as read when a check first misses. */
+async function run(entries: { itemId: string; createdBy: string | null }[], itemIds: string[] = []) {
+  const req = { scope: { type: "canvas", canvasId: "c" }, message: "m", context: { surface: "canvas", selectedNodeIds: [], itemIds } } as ChatRequest;
+  const nodes = entries.map((e, i) => ({ nodeId: `n${i}`, ...e }));
+  const ins = await buildInspiration(scope, req, { agentOrigin: "agent:chat.now", readCanvas: async () => nodes });
+  const live = {
+    runId: `r_${(++n).toString(16).padStart(32, "0")}`, scope: "canvas:c", storeScope: scope, sourceItemIds: realSourceSet(scope, ins.allowed),
+    siteSourceItemIds: new Set<string>(), localItemIds: ins.onCanvas,
+    refreshSources: () => ins.refresh!(live.sourceItemIds, live.localItemIds!),
+  };
+  agentGlobals().runs.set(live.runId, live as never);
+  return live as unknown as import("@/agent-server/state").LiveRun;
+}
+/** add_layer reads its item with GET /api/items/:id?use=make, and this is that read's check. */
+const addLayer = (live: { runId: string }, id: string) =>
+  checkSiteRunItems(new Request(`http://127.0.0.1:5351/api/items/${id}?use=make`, { headers: { "x-stash-agent-run": live.runId } }), [id]).then(() => 200, (e: { status?: number }) => e.status);
+const generate = (live: Parameters<typeof checkRunSources>[0], id: string) => checkRunSources(live, [{ itemId: id }]).then(() => true, () => false);
+
+describe("what a run may use", () => {
+  it("takes a crop of an allowed item, as a layer and as a generation source", async () => {
+    const picked = item(), child = crop(picked), grandchild = crop(child), live = await run([], [picked]);
+    for (const id of [child, grandchild]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([200, true]);
+  });
+
+  it("refuses a crop of an item the run may not use, however deep", async () => {
+    const hidden = item(), child = crop(hidden), live = await run([], [item()]);
+    for (const id of [hidden, child, crop(child)]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([403, false]);
+  });
+
+  it("uses an earlier agent run's cards as layers, never as generation sources", async () => {
+    const placed = item(), other = item(), cropped = crop(placed);
+    const live = await run([{ itemId: placed, createdBy: "agent:chat.now" }, { itemId: other, createdBy: "agent:chat.before" }]);
+    for (const id of [placed, other, cropped]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([200, false]);
+  });
+
+  it("does not launder an agent-placed crop into a generation source", async () => {
+    const hidden = item(), child = crop(hidden), live = await run([{ itemId: child, createdBy: "agent:chat.now" }]);
+    expect(await generate(live, child)).toBe(false);
+  });
+
+  it("generates from a person's card, and from what an agent generated on this canvas from allowed sources", async () => {
+    const mine = item(), made = generated([mine], "c"), textOnly = generated([], "c"), elsewhere = generated([], "d"), private_ = generated([item()], "c");
+    const live = await run([mine, made, textOnly, elsewhere, private_].map((itemId) => ({ itemId, createdBy: itemId === mine ? "local-user" : "agent:chat.before" })));
+    expect(await Promise.all([mine, made, textOnly, elsewhere, private_].map((id) => generate(live, id)))).toEqual([true, true, true, false, false]);
+  });
+
+  it("stops generating from an agent's generation once it is edited: its media could have been swapped", async () => {
+    const made = generated([], "c");
+    store.putItem({ ...store.getItem(made)!, updatedAt: "2099-01-01T00:00:00.000Z" });
+    const live = await run([{ itemId: made, createdBy: "agent:chat.now" }]);
+    expect([await addLayer(live, made), await generate(live, made)]).toEqual([200, false]);
+  });
+
+  it("uses a make saved from this canvas as a layer only", async () => {
+    const live = await run([]), here = saved("c", [item()]), there = saved("d", []);
+    expect([await addLayer(live, here), await generate(live, here), await addLayer(live, there)]).toEqual([200, false, 403]);
+  });
+
+  it("refuses placeholders and their crops", async () => {
+    const mock = generated([], "c", "mock"), child = crop(mock), live = await run([{ itemId: mock, createdBy: "agent:chat.now" }]);
+    for (const id of [mock, child]) expect([await addLayer(live, id), await generate(live, id)]).toEqual([403, false]);
+    await expect(checkLocalUse(live, [{ itemId: mock }])).rejects.toThrow(/placeholder/);
+  });
+});

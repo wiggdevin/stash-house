@@ -25,7 +25,9 @@ interface DigestRow { id: string; kind: string; title: string; colors: string[];
 export interface Inspiration {
   chip: AgentInspiration;
   digest: { source: AgentInspiration["source"]; total: number; shown: number; note: string; board?: { id: string; title: string }; frames?: DigestFrame[]; framesOmitted?: number; items: DigestRow[] } | null;
-  grantFrameIds: string[]; allowed: Set<string>; refresh: ((allowed: Set<string>) => Promise<void>) | null;
+  grantFrameIds: string[]; allowed: Set<string>;
+  /** Every item on the canvas, whoever placed it: for local use only, never a generation source. */
+  onCanvas?: Set<string>; refresh: ((allowed: Set<string>, onCanvas?: Set<string>) => Promise<void>) | null;
 }
 interface DigestCutHint { origin?: "direct" | "group" | "frame" | "mixed"; canvasTotal?: number; canvasHasMore?: boolean; frameReadableOmitted?: number; directOmitted?: number; unlistedOmitted?: number; }
 
@@ -199,14 +201,30 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     const canvasId = req.scope.canvasId;
     let read: CanvasRead | null = null;
     try { read = asRead(await o.readCanvas(canvasId, ctx.selectedNodeIds)); } catch {}
-    const refresh = async (set: Set<string>) => { for (const e of asRead(await o.readCanvas(canvasId)).entries) if (e.createdBy !== o.agentOrigin) set.add(e.itemId); };
+    // A card an agent run placed (this conversation's or another's) is not the user's choice of a generation source, unless
+    // the picture was generated on this canvas, has not been edited since (an edit can swap its media) and everything it
+    // was generated from is allowed.
+    const onCanvas = new Set<string>();
+    const admit = (list: readonly CanvasEntry[], set: Set<string>, local: Set<string>, selected: ReadonlySet<string> = new Set()) => {
+      const agents: string[] = [];
+      for (const e of list) {
+        local.add(e.itemId);
+        if (!e.createdBy?.startsWith("agent:") || selected.has(e.nodeId)) set.add(e.itemId);
+        else agents.push(e.itemId);
+      }
+      for (const id of agents) {
+        const item = store.getItem(id), g = item?.provenance.generation;
+        if (g?.canvasId === canvasId && item!.updatedAt === item!.createdAt && g.sourceItemIds.every((s) => set.has(s))) set.add(id);
+      }
+    };
+    const refresh = async (set: Set<string>, local: Set<string> = onCanvas) => admit(asRead(await o.readCanvas(canvasId)).entries, set, local);
     const entries = read?.entries ?? null, focus = read?.focus ?? null, selectedNodes = new Set(ctx.selectedNodeIds);
     if (!entries) {
       const { chip, digest } = inspirationOf(storeScope, "selection", unique(ctx.itemIds));
       if (digest) digest.note += " (The canvas could not be read; call get_canvas.)";
-      return { chip, digest, allowed, refresh, grantFrameIds: none };
+      return { chip, digest, allowed, onCanvas, refresh, grantFrameIds: none };
     }
-    for (const e of entries) if (e.createdBy !== o.agentOrigin || selectedNodes.has(e.nodeId)) allowed.add(e.itemId);
+    admit(entries, allowed, onCanvas, selectedNodes);
     const inFocus = new Set([...selectedNodes, ...(focus?.layerIds ?? [])]);
     const focused = entries.filter((e) => inFocus.has(e.nodeId) || (e.groupId !== undefined && selectedNodes.has(e.groupId)));
     const picked = unique(focused.map((e) => e.itemId)), noted = focused.some((e) => e.role || e.note);
@@ -236,12 +254,12 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
           const listed = new Set(entries.filter((e) => !e.unlisted).map((e) => e.itemId)), unlistedOmitted = focusIds.filter((id) => !shownIds.has(id) && !listed.has(id)).length;
           return { canvasTotal: Math.max(focusIds.length, entries.length), ...(unlistedOmitted ? { unlistedOmitted } : {}) };
         });
-    if (!focus) return withRule({ chip: r.chip, digest: r.digest, allowed, refresh, grantFrameIds: none });
+    if (!focus) return withRule({ chip: r.chip, digest: r.digest, allowed, onCanvas, refresh, grantFrameIds: none });
     const frameEdits = o.frameEdits ?? process.env.STASH_AUTH_MODE !== "google";
     const frames = frameEdits ? focus.frames : focus.frames.map((f) => ({ ...f, makeId: null, layersEditable: false })), framesOmitted = focus.scope.frameCount - frames.length;
     const note = focusNote(focus.scope, { items: r.digest?.source === "selection" ? r.digest.items.length : 0, canvasItems: r.digest?.source === "canvas" ? r.digest.items.length : 0, editable: frames.filter((f) => f.layersEditable).length, viewFrame: o.viewFrame ?? false, listed: frames.length });
     const digest = { ...(r.digest ?? { source: "selection" as const, total: 0, shown: 0, items: [] }), note: `${note}${r.digest ? digestCutNote(r.digest.source, r.digest.shown, r.digest.total, r.cutHint) : ""}`, ...(frames.length ? { frames } : {}), ...(framesOmitted > 0 ? { framesOmitted } : {}) };
-    return withRule({ chip: { ...r.chip, scope: focus.scope }, digest, allowed, refresh, grantFrameIds: frameEdits ? focus.grantFrameIds : none });
+    return withRule({ chip: { ...r.chip, scope: focus.scope }, digest, allowed, onCanvas, refresh, grantFrameIds: frameEdits ? focus.grantFrameIds : none });
   }
 
   const board = ctx.boardId ? findBoard(ctx.boardId, store) : null, listed = board ? listItems({ board: board.id, limit: BOARD_ALLOWED_MAX }, store) : null;

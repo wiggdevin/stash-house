@@ -1,7 +1,7 @@
 import { MakeRevConflict } from "@stash/data";
 import type { ClipTimeline } from "@stash/schema";
 import { AgentHttpError, agentRunOf, errorResponse } from "@/agent-server/errors";
-import { checkRunSources } from "@/agent-server/jobs";
+import { checkLocalUse } from "@/agent-server/jobs";
 import { liveRun, type LiveRun } from "@/agent-server/state";
 import { guarded, rejectForeignCaller, safeDecode } from "@/library/server/http";
 
@@ -13,7 +13,7 @@ export function agentRun(req: Request): LiveRun | null {
   return run;
 }
 export const timelineItemIds = (t: ClipTimeline) => [...t.segments.map((s) => ({ itemId: s.itemId })), ...t.overlays.flatMap((o) => (o.fontItemId ? [{ itemId: o.fontItemId }] : []))];
-export const checkAgentSources = async (run: LiveRun | null, ids: readonly { itemId: string }[]): Promise<void> => { if (run && ids.length) await checkRunSources(run, ids); };
+export const checkAgentSources = async (run: LiveRun | null, ids: readonly { itemId: string }[]): Promise<void> => { if (run && ids.length) await checkLocalUse(run, ids); };
 export const clipRoute = (handler: (req: Request, makeId: string) => Promise<Response>) => guarded(async (req: Request, ctx: { params: Promise<{ makeId: string }> }) => {
   const denied = rejectForeignCaller(req);
   if (denied) return denied;
