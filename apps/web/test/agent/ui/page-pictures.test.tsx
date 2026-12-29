@@ -12,6 +12,7 @@ import { pageOffer, pagePicture, pictureNames, placedInPage, putInPageText, type
 import { __resetRunAll, keyTiming } from "@/agent-ui/run-all";
 import { __resetAgentStores, openThread } from "@/agent-ui/store";
 import type { AssistantTurn, Turn, TurnPart } from "@/agent-ui/thread";
+import { addPick, clearPicks } from "@/maker/picks";
 import { setSiteSelection } from "@/maker/site/selection-store";
 import { CONV, controlledBody, estimateOf, jobOf, json, MOCK_OPTIONS, mockFetch, ndjson } from "./helpers";
 import { renderLayer } from "./layer";
@@ -153,6 +154,7 @@ describe("the page rows in the canvas chat", () => {
       "GET /api/generate/*": ({ url }) => (url.includes("/g_") ? json({ job: job(n(url)) }) : json({ key: made.has(n(url)) ? { status: "job", job: job(n(url)) } : { status: "unused" } })),
       "POST /api/generate": ({ body }) => { const i = n((body as { approved: { key: string } }).approved.key); made.add(i); return json({ job: { ...job(i), status: "initiated" } }, 202); },
       "POST /api/agent/chat": o.chat ?? (() => ndjson(controlledBody().body)),
+      "POST /api/picks": () => json({}), "DELETE /api/picks": () => json({}),
       "GET /api/saves": () => json({ saved: [] }), "GET /api/boards": () => json({ boards: [] }),
     });
     const doc = createCanvasDoc(), frameId = o.frame === false ? "" : createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Bakery", x: 0, y: 0, makeId: MAKE }, LOCAL);
@@ -168,7 +170,7 @@ describe("the page rows in the canvas chat", () => {
   const saved = (parent: number, cards: FollowUp[], good: string[] = []) => writeHistory(historyKey(null, CONV, uid(parent, "a")), { cards, good });
 
   beforeEach(() => { __resetAgentStores(); __resetRunAll(); resetGenOptionsCache(); resetDrafts(); setSiteSelection(null); Object.assign(keyTiming, { pollMs: 10, retryMs: 10, backoffMs: 10, maxBackoffMs: 20 }); localStorage.clear(); });
-  afterEach(() => { cleanup(); __resetRunAll(); setSiteSelection(null); vi.unstubAllGlobals(); });
+  afterEach(() => { cleanup(); __resetRunAll(); setSiteSelection(null); clearPicks("main"); vi.unstubAllGlobals(); });
 
   it("starts no picture by itself, runs both on one press and then offers them to the page", async () => {
     const s = await open({ made: [] });
@@ -201,6 +203,7 @@ describe("the page rows in the canvas chat", () => {
     const s = await open();
     await waitFor(() => expect(row()).not.toBeNull());
     setSiteSelection({ makeId: OTHER, rev: 2, page: "index", stashId: "s3", tag: "h1", text: "Hello" }, { surface: "canvas", canvasId: "main", frameId: "elsewhere" });
+    act(() => addPick("main", { itemId: uid(80), part: null, role: "component" }));
     const box = screen.getByTestId<HTMLTextAreaElement>("agent-composer");
     fireEvent.change(box, { target: { value: "half a thought" } });
     const press = button();
