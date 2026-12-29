@@ -123,12 +123,20 @@ it.skipIf(!resolveChromium())("lets the lines of a tight heading stand close, an
   const seen = () => motionOff(f);
   await f.write(heading("leading-[0.75]", "house"));
   expect(await seen()).toBeUndefined();
-  await f.write(heading("leading-[0.75]", "house", "uppercase"));
-  expect(await seen()).toBeUndefined();
   await f.write(heading("leading-[0.75]", "house", "scale-50"));
   expect(await seen()).toBeUndefined();
   await f.write(heading("leading-[0.4]", "house"));
   expect(await seen()).toEqual(['With motion off, "It is in the" lies on "house".']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("goes by the capitals a heading shows, not the small letters it is written in", async () => {
+  const f = setup();
+  // the tails of "Jumping" reach into "house", and capitals have no tails
+  const heading = (more: string) => `<h2 class="text-[160px] leading-[0.65] ${more}"><span class="block">Jumping</span><span class="block">house</span></h2>`;
+  await f.write(heading(""));
+  expect(await motionOff(f)).toEqual(['With motion off, "Jumping" lies on "house".']);
+  await f.write(heading("uppercase"));
+  expect(await motionOff(f)).toBeUndefined();
 }, 60000);
 
 it.skipIf(!resolveChromium())("judges the page motion off leads to, not one still on its way there", async () => {
@@ -188,9 +196,10 @@ it.skipIf(!resolveChromium())("still names words that pile up in cards that stic
   expect(await motionOff(f)).toEqual(piled);
   await f.write(cards("header"));
   expect(await motionOff(f)).toEqual(piled);
-  // sticking alone does not make a bar
-  await f.write(over('<article class="sticky top-0">Lone card</article>'));
-  expect((await motionOff(f))?.[0]).toMatch(/^With motion off, "Lone card" lies on "Line \d+ of a long page"\.$/);
+  // neither sticking nor a header inside makes a bar of a card, a section or the page itself
+  await f.write(over(["article", "section", "main"].map((tag, i) => `<${tag} class="sticky ${["top-0", "top-24", "top-48"][i]}"><header>Lone ${tag}</header></${tag}>`).join("")));
+  const lone = (await motionOff(f)) ?? [];
+  expect([...new Set(lone.map((line) => /^With motion off, "Lone (\w+)" lies on "Line \d+ of a long page"\.$/.exec(line)?.[1]))].sort()).toEqual(["article", "main", "section"]);
   await f.write('<div class="relative h-96 text-2xl"><div class="translate-x-0"><p class="fixed left-0 top-20">Carried</p></div><p class="absolute left-0 top-20">Under it</p></div>');
   expect(await motionOff(f)).toEqual(['With motion off, "Carried" lies on "Under it".']);
 }, 60000);
@@ -203,6 +212,21 @@ it.skipIf(!resolveChromium())("lets a second label that waits for a hover be, an
   // "Shop" can be read, but not in the box that closed over it
   await f.write(`${button}<div class="h-0 overflow-hidden"><p>Shop</p><p>Opening hours</p></div>`);
   expect(await motionOff(f)).toEqual(['With motion off, "Shop" is cut away and cannot be seen.', 'With motion off, "Opening hours" is cut away and cannot be seen.']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("names words a box closes over on one side, though it could scroll the other way", async () => {
+  const f = setup();
+  // the browser lets a box scroll one way when it is only told to hide the other
+  const rail = '<div class="flex w-60 overflow-x-auto overflow-y-hidden"><p class="w-60 shrink-0">In view</p><p class="shrink-0">Further along</p></div>';
+  await f.write(`<div class="h-0 overflow-y-hidden"><p>Closed upwards</p></div><div class="h-20 w-0 overflow-x-hidden whitespace-nowrap"><p>Closed sideways</p></div>${rail}`);
+  expect(await motionOff(f)).toEqual(['With motion off, "Closed upwards" is cut away and cannot be seen.', 'With motion off, "Closed sideways" is cut away and cannot be seen.']);
+}, 60000);
+
+it.skipIf(!resolveChromium())("sees words whose own element has no box, unless they are hidden", async () => {
+  const f = setup();
+  const under = (words: string, word: string) => `<div class="relative h-40 text-6xl">${words}<p class="absolute left-0 top-0">${word} lies across</p></div>`;
+  await f.write(under('<p class="contents">Title</p><p class="contents invisible">Hidden</p>', "This") + under('<div class="contents overflow-hidden"><p>Wrapped</p></div>', "That"));
+  expect(await motionOff(f)).toEqual(['With motion off, "Title" lies on "This lies across".', 'With motion off, "Wrapped" lies on "That lies across".']);
 }, 60000);
 
 it.skipIf(!resolveChromium())("finds words on the words they are nested in, and lets a heading with a coloured span be", async () => {
@@ -224,10 +248,57 @@ it.skipIf(!resolveChromium())("takes the same words in the same place for an eff
   expect(await motionOff(f)).toEqual(['With motion off, "Glow" lies on "Glow".']);
 }, 60000);
 
-it.skipIf(!resolveChromium())("stays quick and brief on a thousand words in one place", async () => {
+/** A page written by hand, for what a built site does not hold or does not let a test reach. */
+async function byHand(html: string, run: (page: Awaited<ReturnType<Awaited<ReturnType<typeof launchSiteBrowser>>["newPage"]>>) => Promise<void>) {
   const browser = await launchSiteBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.setContent(html);
+    await run(page);
+  } finally { await browser.close(); }
+}
+const unfinished = "The motion-off check could not be finished, so there may be problems it does not name.";
+
+it.skipIf(!resolveChromium())("keeps the sheet when the motion-off check fails, and says the check was not finished", async () => {
+  await byHand("<p>Page</p>", async (page) => {
+    const broken = { evaluate: page.evaluate.bind(page), screenshot: page.screenshot.bind(page), emulateMedia: async () => { throw new Error("gone"); } } as unknown as PageLike;
+    const { bytes, facts } = await pageSheet(broken, { width: 1440, height: 900 });
+    expect([(await sharp(bytes).metadata()).format, facts.motionOff]).toEqual(["jpeg", [unfinished]]);
+  });
+}, 60000);
+
+it.skipIf(!resolveChromium())("says so when a page has too much to compare, even with nothing found", async () => {
+  const at = (left: number, top: number, word: string) => `<i style="position:absolute;left:${left}px;top:${top}px">${word}</i>`;
+  // the labels stand side by side, so none lies on another, and the words that do are further down
+  await byHand(Array.from({ length: 2100 }, (_, i) => at(i * 60, 0, `L${i}`)).join("") + at(0, 200, "First") + at(0, 200, "Second"), async (page) => {
+    expect(await motionOffProblems(page as unknown as PageLike)).toEqual([unfinished]);
+  });
+}, 60000);
+
+it.skipIf(!resolveChromium())("stops when its time is up, and does not call words cut away that it had yet to find", async () => {
+  const label = '<a style="position:relative;display:block;height:20px;overflow:hidden;line-height:20px"><span style="position:absolute;top:100%">Shop</span>Shop</a>';
+  await byHand(label, async (page) => {
+    const within = (ms: number) => motionOffProblems(page as unknown as PageLike, ms);
+    // each look at the clock takes one ms, so this stops after the hidden label and before the one that shows
+    await page.evaluate(() => { let now = 0; performance.now = () => now++; });
+    expect([await within(2), await within(1000)]).toEqual([[unfinished], []]);
+  });
+}, 60000);
+
+it.skipIf(!resolveChromium())("measures each text once, only its beginning, and in its own font", async () => {
+  // tabular-nums leaves the browser's short form of the font empty
+  await byHand(`<p style="width:40px;font:20px serif">${"Long words ".repeat(400)}</p><p style="font:20px monospace;font-variant-numeric:tabular-nums">1234</p>`, async (page) => {
+    await page.evaluate(() => {
+      const seen: [number, string][] = ((window as unknown as { seen: unknown }).seen = []), measure = CanvasRenderingContext2D.prototype.measureText;
+      CanvasRenderingContext2D.prototype.measureText = function (text) { seen.push([text.length, this.font]); return measure.call(this, text); };
+    });
+    await motionOffProblems(page as unknown as PageLike);
+    expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual([[200, "20px serif"], [4, "20px monospace"]]);
+  });
+}, 60000);
+
+it.skipIf(!resolveChromium())("stays quick and brief on a thousand words in one place", async () => {
+  await byHand("", async (page) => {
     const check = async (words: string[]) => {
       await page.setContent(words.map((w) => `<i style="position:absolute;inset:0">${w}</i>`).join(""));
       let sent = 0;
@@ -240,5 +311,5 @@ it.skipIf(!resolveChromium())("stays quick and brief on a thousand words in one 
     expect(await check([...same, "Other"])).toEqual({ lines: ['With motion off, "Word" lies on "Other".'], brief: true, quick: true });
     const { lines, ...cost } = await check(same.map((w, i) => w + i));
     expect([lines.length, lines[8], cost]).toEqual([9, "And more like these.", { brief: true, quick: true }]);
-  } finally { await browser.close(); }
+  });
 }, 60000);

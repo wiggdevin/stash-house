@@ -1,7 +1,7 @@
 import sharp, { type OverlayOptions } from "sharp";
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
 import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
-import { motionOffProblems } from "./motion-off";
+import { MOTION_OFF_UNFINISHED, motionOffProblems } from "./motion-off";
 import type { SiteFacts } from "./position";
 import { finishEntrances, SETTLE_MS, settlePage, SHEET_SETTLE_MS } from "./settle";
 
@@ -98,7 +98,8 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
   const { viewport, scrollWidth } = await measure();
   const grid = sheetGrid(shots.length, view, sheetScale(view.width, close));
   const bytes = await sheetJpeg(await laySheet(await Promise.all(shots.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
-  const note = unseen(travel, stops, view.height), motionOff = close ? [] : await motionOffProblems(page);
+  // The sheet is made by now, and a check that goes wrong must not cost the picture.
+  const note = unseen(travel, stops, view.height), motionOff = close ? [] : await motionOffProblems(page).catch(() => [MOTION_OFF_UNFINISHED]);
   const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: wanted[i]!, percent: Math.round(share * 100) }] : []));
   return {
     bytes,

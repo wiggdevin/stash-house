@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
 import { resolveFfmpeg } from "@stash/maker/clip";
-import { resolveChromium } from "@stash/maker/export";
+import { type PageLike, resolveChromium } from "@stash/maker/export";
 import type { SiteFacts } from "@/maker/site/position";
+import { settlePage } from "@/maker/site/settle";
+import { launchSiteBrowser } from "../../../../../packages/maker/test/site-browser";
 import { getStore, MakeStore, setup, T, useFilm } from "./scroll-lab";
 import { siteSave } from "@/library/server/export/make-save-payloads";
 import { FileJournal } from "@/library/server/export/file-journal";
@@ -125,6 +127,32 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     expect(seen.slice(0, 5)).toEqual(Array(5).fill(["4200"]));
   }, 30_000);
 
+  it("pictures a page with a count the runtime itself cannot write", async () => {
+    const { f, seen } = counters();
+    // a number has 100 decimals at most, and the check on built pages lets more through
+    await f.write(`<p><b data-sc-count="0 1.${"0".repeat(101)}">1.0</b></p>`);
+    await look(f);
+    expect(seen).toEqual([["1.0"]]);
+  }, 30_000);
+
+  it("leaves an animation that stands still be, ends the others, and always stops watching", async () => {
+    const browser = await launchSiteBrowser();
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<style>@keyframes grow { from { width: 0 } } i { display: block; width: 9px; animation: grow 9s }</style><i></i><i></i>');
+      await page.evaluate(() => { document.getAnimations()[0]!.playbackRate = 0; });
+      await settlePage(page as unknown as PageLike);
+      expect(await page.evaluate(() => Array.from(document.querySelectorAll("i"), (el) => el.offsetWidth))).toEqual([0, 9]);
+      await page.evaluate(() => {
+        const stop = IntersectionObserver.prototype.disconnect;
+        IntersectionObserver.prototype.disconnect = function () { document.title = "stopped"; stop.call(this); };
+        document.getAnimations = () => { throw new Error("odd page"); };
+      });
+      await expect(settlePage(page as unknown as PageLike)).rejects.toThrow("odd page");
+      expect(await page.title()).toBe("stopped");
+    } finally { await browser.close(); }
+  }, 30_000);
+
   it("leaves a counter part-way through a scroll position where the scroll put it", async () => {
     const texts: (string | null)[] = [];
     const f = setup({ atShot: async (tab) => texts.push(await tab.locator("b").textContent()) });
@@ -174,18 +202,30 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
     expect((await look(f, { width: 1440 })).site).toMatchObject({ viewport: 1440, scrollWidth: 1440 });
   }, 30_000);
 
-  it("does not call it too wide on a whole-page sheet either", async () => {
-    const f = setup();
-    await f.write(fromSide);
+  it("does not call it too wide on a whole-page sheet either, when it arrives only once it is scrolled to", async () => {
+    const widths: number[] = [];
+    const f = setup({ atShot: async (tab) => widths.push(await tab.evaluate(() => document.documentElement.scrollWidth)) });
+    await f.write('<div class="h-[1700px]"></div><div data-sc-in class="h-40 bg-black translate-x-[600px] [&.sc-in]:translate-x-0"></div>');
     expect((await look(f, { width: 1440, whole: true })).site).toMatchObject({ viewport: 1440, scrollWidth: 1440 });
+    expect([widths[0], widths.at(-1)]).toEqual([2040, 1440]);
   }, 30_000);
 
-  it("keeps a saved site's picture at rest too, though that page runs no scripts", async () => {
+  /** The picture a saved site gets. That page runs no scripts. */
+  const saved = async (html: string) => {
     const f = setup();
-    await f.write(`<div class="h-[1200px] ${slow}"></div>`);
+    await f.write(html);
     const store = getStore(f.run.storeScope), journal = new FileJournal(store.scope), pictures: Buffer[] = [];
     const render: typeof f.render = async (req) => { expect(req.javaScript).toBe(false); const shot = await f.render(req); pictures.push(shot.bytes); return shot; };
     await siteSave(new MakeStore(store).get(f.makeId)!, "http://127.0.0.1:5550", { store, journal, render });
-    expect([pictures.length, await light(pictures[0]!) < 4]).toEqual([1, true]);
+    expect(pictures).toHaveLength(1);
+    return light(pictures[0]!);
+  };
+  it("keeps a saved site's picture at rest too, though that page runs no scripts", async () => {
+    expect(await saved(`<div class="h-[1200px] ${slow}"></div>`)).toBeLessThan(4);
+  }, 30_000);
+
+  it("ends a reveal's own fade in a saved picture, where no runtime plays it", async () => {
+    // white on the runtime's dark page
+    expect(await saved('<div data-sc-in class="h-[1200px] bg-white starting:opacity-0! duration-[2400ms]!"></div>')).toBeGreaterThan(250);
   }, 30_000);
 });

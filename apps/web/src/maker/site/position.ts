@@ -49,7 +49,8 @@ export async function positionSite(page: PageLike, view: SiteFrameView): Promise
         : target > document.documentElement.scrollHeight - innerHeight ? "Scroll clamped at the bottom of the page."
         : Number(el?.dataset.scDwell) > 0 ? "Dwell remaps raw progress."
         : here !== null && Math.abs(here - progress) <= 0.02 ? "Something above or in this scene changed height after the page loaded, so the scene runs out of step, for visitors too. Let it move or fade in without changing height."
-        : "Scroll rounded to a whole pixel."
+        : travel && 1 / travel > 0.02 ? "Scroll rounded to a whole pixel."
+        : "The scene did not hold the requested position."
       : undefined;
     const scrollWidth = document.documentElement.scrollWidth;
     return {
