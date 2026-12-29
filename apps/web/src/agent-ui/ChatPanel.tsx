@@ -252,7 +252,7 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const cards = turn.parts.flatMap((p) => (p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : [])), jobs = cards.flatMap((e) => results.get(e) ?? []);
   const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration), skills = skillsText(turn.skills);
   const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : [])), offer = pageOffer(turn);
-  const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
+  const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart, made = completed && <GenerationSummary results={completed} />;
   return (
     <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
       {(model || using || skills) && <p className="agent-meta -mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}{(model || using) && skills && <span aria-hidden>·</span>}{skills && <span data-testid="agent-skills" className="min-w-0 truncate" title={skills}>{skills}</span>}</p>}
@@ -266,8 +266,11 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
           <div className="grid gap-stack">{group.map((step) => <Part key={step.callId} part={step} live={false} hideCards />)}</div>
         </details>
       ) : p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />)}
-      {frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : offer && offer.keys.length >= 2 ? <RunAllRow page keys={offer.keys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
-      {offer && <PutInPage offer={offer} results={results} className={cn(CARD_BOX, "flex items-center justify-end gap-2")} />}
+      {offer ? <>
+        {offer.keys.length >= 2 ? <RunAllRow page keys={offer.keys} completed={completed} summary={made} /> : made}
+        <PutInPage offer={offer} results={results} className={cn(CARD_BOX, "flex items-center justify-end gap-2")} />
+        {replyStart}
+      </> : frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
       {turn.status !== "running" && turn.receipt && <ReceiptBar receipt={turn.receipt} canvasId={canvasId} onUndone={onUndoReceipt} />}
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" && <span className="sr-only">Thinking…</span>}
       {turn.error && <p data-testid="agent-turn-error" role={turn.status === "error" ? "alert" : undefined} className={cn("text-xs", turn.status === "error" ? "text-destructive" : "text-muted-foreground")}>{turn.error}</p>}
@@ -338,7 +341,7 @@ function ReceiptBar({ receipt, canvasId, onUndone }: { receipt: TurnReceipt; can
   );
 }
 
-function RunAllRow({ keys, page = false, completed, summary, children }: { keys: string[]; page?: boolean; completed: GenerationResults[] | null; summary: ReactNode; children: ReactNode }) {
+function RunAllRow({ keys, page = false, completed, summary, children }: { keys: string[]; page?: boolean; completed: GenerationResults[] | null; summary: ReactNode; children?: ReactNode }) {
   const id = `run:${keys[0]}`, { cards, state } = useRunAll(id, keys), running = state.phase === "running", offer = !running && cards.length >= 2;
   if ((!offer && state.phase === "idle") || (!offer && !running && completed?.some((r) => r.fixes.length || r.retries.length))) return summary;
   const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
