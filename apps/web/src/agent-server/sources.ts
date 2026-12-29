@@ -20,7 +20,7 @@ export interface ResolvedSource { itemId: string; part: string | null; title: st
 export const resolveLocalRef = (ref: Exclude<MediaRef, { root: "remote" }>, store: Store) =>
   ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path);
 
-const assetAt = (item: StashItem, part: string) => { const m = /^assets\[(\d+)\]$/.exec(part); return m ? item.assets[Number(m[1])] : undefined; };
+export const assetAt = (item: StashItem, part: string) => { const m = /^assets\[(\d+)\]$/.exec(part); return m ? item.assets[Number(m[1])] : undefined; };
 
 function refFor(item: StashItem, part: string | null): MediaRef | null {
   if (part) { const a = assetAt(item, part); return a ? (a.kind === "image" ? a.media : (a.kind === "gif" && (!a.poster || a.poster.root === "remote") ? a.media : (a.poster ?? null))) : part === "cover" ? (item.cover?.media ?? null) : null; }

@@ -5,7 +5,7 @@ import {
   AGENT_DEFAULT_MODEL, AGENT_MESSAGE_MAX, AGENT_MODEL_REGISTRY, AGENT_TOOL_INPUTS, AGENT_TOOL_NAMES,
   AgentContextSchema, AgentInspirationSchema, AgentModelsResponseSchema, CanvasItemNodeSchema, ChatEventSchema,
   ChatMessageSchema, ChatRequestSchema, ConversationResponseSchema, FavoriteResponseSchema,
-  GenEstimateRequestSchema, GenJobSchema, GenerateRequestSchema, ListItemsQuerySchema, StashItemSchema,
+  GenEstimateRequestSchema, GenJobSchema, GenerateRequestSchema, ListItemsQuerySchema, StashItemSchema, ViewItemSchema,
   WORLD_LIMIT, agentModelFor, agentToolFullName, generatedRights, parseScopeKey, readStoredEvents, scopeKey, unreviewedRights,
 } from "../src/index";
 import { FIXTURES } from "../src/fixtures";
@@ -106,6 +106,8 @@ describe("tools, events, stored events and frame scope", () => {
     ok(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops: [3] }, { itemId: "a", part: "assets[1]", stops: [4, 1, 2, 3] }] });
     for (const stops of [[], [0], [-1], [1.5], [201], ["1"], [1, 2, 3, 4, 5], 3]) bad(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops }] });
     bad(AGENT_TOOL_INPUTS.view_items, { items: [{ itemId: "a", stops: [1], motion: { startMs: 0, endMs: 100 } }] });
+    bad(ViewItemSchema, { itemId: "a", stops: [1], motion: { startMs: 0, endMs: 100 } });
+    ok(ViewItemSchema, { itemId: "a", part: null, stops: [1] }); ok(ViewItemSchema, { itemId: "a", motion: { startMs: 0, endMs: 100 } });
     bad(AGENT_TOOL_INPUTS.get_board, { boardId: "b1", limit: 51 });
   });
 

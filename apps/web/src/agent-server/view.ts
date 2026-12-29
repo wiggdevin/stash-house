@@ -23,7 +23,7 @@ import { AgentHttpError } from "./errors";
 import { longPageOf, longPageSheet, type LongPage } from "./long-page";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
-import { resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
+import { assetAt, resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
 import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
@@ -180,6 +180,7 @@ function acceptJpeg(
 
 /** Room one long page may always use, so a full call skips it to the next call rather than showing it unreadably small. */
 const LONG_PAGE_MIN_BYTES = 180_000;
+const CLIP_KINDS: ReadonlySet<string> = new Set(["video", "motion", "gif"]);
 const NOT_LONG = "stops works only on a long picture, which this is not. View it in another call without stops";
 
 /** `shrink` is for tests: a caller that brings its own gets exactly that for every still, long pages included. */
@@ -203,7 +204,9 @@ export async function viewItems(
     let tempDir: string | null = null;
     try {
       const video = resolveVideoMedia(item, part, store);
-      if (video && it.stops) { skip(NOT_LONG); continue; }
+      // The declared kind counts too, so a clip whose file is missing is still a clip. A clip's cover is its poster, never a page.
+      const clip = !!video || CLIP_KINDS.has((part ? assetAt(item, part)?.kind : item.kind) ?? ""), poster = clip || (part === "cover" && CLIP_KINDS.has(item.kind));
+      if (poster && it.stops) { skip(NOT_LONG); continue; }
       const sampled = video?.kind === "local" ? await sampleMotion(video.file, it.motion, stop).catch(() => null) : null;
       assertActive(run, stop);
       let jpeg: Uint8Array | undefined, motion: MotionEvidence | undefined, longPage: ViewedImage["longPage"];
@@ -212,7 +215,7 @@ export async function viewItems(
         skip(video?.kind === "local" ? "sampling this window failed or returned no frames. Retry a shorter window inside the clip" : "this window has no accessible local source. Motion was not inspected");
         continue;
       } else {
-        if (video || (!part && ["video", "motion", "gif"].includes(item.kind))) {
+        if (clip) {
           motion = {
             kind: "still",
             reason: video?.kind === "local" ? "motion sampling failed or found only one frame (size, time or decode limit). Only a still was returned. Try a shorter motion window"
@@ -233,7 +236,7 @@ export async function viewItems(
             tempDir = grabbed.dir; imageFile = grabbed.framePath;
           }
         }
-        const page = shrink || motion ? null : await longPageOf(imageFile, VIEW_MAX_SIDE, VIEW_MAX_INPUT_BYTES);
+        const page = shrink || poster ? null : await longPageOf(imageFile, VIEW_MAX_SIDE, VIEW_MAX_INPUT_BYTES);
         assertActive(run, stop);
         if (it.stops && !page) { skip(NOT_LONG); continue; }
         if (page) {

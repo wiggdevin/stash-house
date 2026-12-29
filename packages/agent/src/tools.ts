@@ -924,7 +924,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const tried = (ctx.budget.tried ??= new Set());
     for (const k of skipped) if (!k.part && typeof k.itemId === "string" && !/another call/.test(String(k.reason))) tried.add(k.itemId);
     const { note: unseen, ...rest } = notViewedFields(ctx, MAX_VIEW_CALLS - ctx.budget.views), balance = makerSite.viewBalance(ctx), remaining = balance.siteViewsLeft && !balance.viewsLeft ? " Only site reviews remain." : "";
-    const long = images.some((i) => i.longPage && !i.longPage.shownStops) ? " An entry with longPage is a very tall picture, such as a whole web page, on one sheet: its `stops` screens run left to right, then down, `columns` to a row. To read its type, spacing and detail, call view_items again with stops on that item, such as stops: [2]." : "";
+    const close = images.some((i) => i.longPage?.shownStops);
+    const long = images.some((i) => i.longPage && !i.longPage.shownStops) ? ` An entry with longPage${close ? " and no shownStops" : ""} is a very tall picture, such as a whole web page, on one sheet: its \`stops\` screens run left to right, then down, \`columns\` to a row.${balance.viewsLeft ? " To read its type, spacing and detail, call view_items again with stops on that item, such as stops: [2]." : ""}${close ? " An entry with shownStops is a close look at only those stops." : ""}` : "";
     const meta: Json = {
       note: `One image block follows per entry of \`shown\`, in this order. Say in your reply which references you used.${long}${unseen ? ` ${unseen}` : ""}${remaining}`,
       shown: images.map((i) => ({ itemId: i.itemId, part: i.part ?? null, title: clip(i.title, 200), width: i.width, height: i.height, ...(i.motion ? { motion: i.motion } : {}), ...(i.longPage ? { longPage: i.longPage } : {}) })),

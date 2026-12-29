@@ -160,6 +160,15 @@ describe("view_items & get_board", () => {
     const each = (await H.view_items(cPage.ctx, { items: [{ itemId: "a", stops: [1] }, { itemId: "a", stops: [2] }] })) as ImageResult;
     expect(cPage.calls[2]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [1] }, { itemId: "a", part: null, stops: [2] }] });
     expect([each.images.length, (each.meta as { shown: { longPage: { shownStops: number[] } }[] }).shown.map((s) => s.longPage.shownStops)]).toEqual([2, [[1], [2]]]);
+    // A sheet and a close look in one answer are told apart, and the last view does not send the agent back for more.
+    const noteOf = async (items: { itemId: string; stops?: number[] }[]) => ((await H.view_items(cPage.ctx, { items })) as ImageResult).meta as { note: string; viewsLeft: number };
+    const both = [{ itemId: "a" }, { itemId: "a", stops: [2] }];
+    expect((await noteOf(both)).note).toMatch(/longPage and no shownStops is a very tall picture.*call view_items again with stops.*shownStops is a close look at only those stops/);
+    cPage.ctx.budget.views = MAX_VIEW_CALLS - 1;
+    const last = await noteOf(both);
+    expect(last).toMatchObject({ viewsLeft: 0, note: expect.stringMatching(/very tall picture.*shownStops is a close look/) });
+    expect(last.note).not.toContain("view_items again");
+    cPage.ctx.budget.views = 0;
     // Asking for a stop the page does not have is not a failed item: it can still be viewed.
     await H.view_items(cPage.ctx, { items: [{ itemId: "b", stops: [99] }] });
     expect(cPage.ctx.budget.tried?.has("b")).toBe(false);

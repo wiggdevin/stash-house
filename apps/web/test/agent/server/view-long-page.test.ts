@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { PICTURE_STOPS_MAX, type StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
 import { post, tempStore } from "./helpers";
 
@@ -85,6 +86,26 @@ describe("long pages in view_items", () => {
     expect(out.images.map((i) => i.longPage?.shownStops)).toEqual([[7]]);
   });
 
+  it("never cuts a clip's poster, even when the clip's own file is missing", async () => {
+    const s = getStore(scope), store = (bytes: Uint8Array) => ({ root: "store" as const, path: saveUpload(bytes, s).path });
+    const poster = store(await ramp(390, 8000).png().toBuffer()), gone = { root: "store" as const, path: "gone.mp4" };
+    const asset = (kind: "video" | "gif" | "image", media: typeof poster) => ({ label: kind, role: "shot", kind, media, poster, width: 390, height: 8000, durationS: null, sourceUrl: null, chapterStart: null, tags: [] });
+    const cover = { media: poster, width: 390, height: 8000 }, assets = [asset("video", gone), asset("gif", gone), asset("image", poster)];
+    const clip = s.putItem({ ...buildUserItem({ kind: "video", title: "Clip", payload: { media: { root: "remote", url: "https://cdn.example.test/clip.mp4" } } }), cover, assets } as unknown as StashItem).id;
+    const still = s.putItem({ ...s.getItem(await page(1000, 700))!, cover } as StashItem).id;
+
+    const posters = [null, "cover", "assets[0]", "assets[1]"], close = await viewItems(scope, run(), posters.map((part) => ({ itemId: clip, part, stops: [1] })));
+    expect(close.images).toEqual([]);
+    expect(close.skipped).toEqual(posters.map((part) => ({ itemId: clip, part, reason: expect.stringMatching(/only on a long picture/) })));
+    // A picture among the clip's assets, and the cover of an item that is no clip, are still pages.
+    const pages = await viewItems(scope, run(), [{ itemId: clip, part: "assets[2]" }, { itemId: still, part: "cover", stops: [1] }]);
+    expect(pages.images.map((i) => i.longPage?.height)).toEqual([8000, 8000]);
+    if (!converter) return;
+    const plain = Buffer.from(await downscale(resolveItemImage(s.getItem(clip)!, "cover", s, VIEW_IMAGE_MIMES).file));
+    const { images } = await viewItems(scope, run(), posters.map((part) => ({ itemId: clip, part })));
+    expect(images.map((i) => [i.part, i.motion?.kind, i.longPage, bytesOf(i).equals(plain)])).toEqual([[null, "still", undefined, true], ["cover", undefined, undefined, true], ["assets[0]", "still", undefined, true], ["assets[1]", "still", undefined, true]]);
+  });
+
   it.runIf(converter)("leaves every other picture exactly as it was", async () => {
     // Wide, square, a 20:9 phone screenshot, and a narrow picture short enough to stay readable.
     for (const [w, h] of [[1600, 900], [1200, 1200], [1080, 2400], [500, 1500]] as const) {
@@ -133,7 +154,7 @@ describe("long pages in view_items", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
     expect(await longPageOf(join(dir, "nothing.png"), VIEW_MAX_SIDE, 1e9)).toBeNull();
-    expect(cutPage(1000, 200_000, VIEW_MAX_SIDE)).toBeNull();
+    expect(cutPage(1000, 300_000, VIEW_MAX_SIDE)).toBeNull();
   });
 
   it("answers through the route, and refuses stops it cannot mean", async () => {
@@ -143,10 +164,41 @@ describe("long pages in view_items", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).images[0]).toMatchObject({ itemId: id, longPage: { stops: 7, columns: 1, shownStops: [2] } });
     for (const stops of [[], [0], [1, 2, 3, 4, 5], "2"]) expect((await ask([{ itemId: id, stops }])).status).toBe(400);
+    // Stops and a motion window cannot both be meant, so the request is refused before it costs a view.
+    const live = agentGlobals().runs.get(RUN)!, views = live.views;
+    expect((await ask([{ itemId: id, stops: [2], motion: { startMs: 0, endMs: 100 } }])).status).toBe(400);
+    expect([views, live.views]).toEqual([1, 1]);
   });
 });
 
 describe("cutting a page", () => {
+  it("cuts a page into as many as 200 stops, and leaves a taller one whole", () => {
+    for (const height of [102_400, 102_401, 204_800]) {
+      const { stops, columns } = cutPage(390, height, VIEW_MAX_SIDE)!;
+      expect(stops).toBeGreaterThanOrEqual(Math.ceil(height / VIEW_MAX_SIDE));
+      expect(stops).toBeLessThanOrEqual(PICTURE_STOPS_MAX);
+      expect(columns).toBeGreaterThan(0);
+    }
+    expect(cutPage(390, 204_801, VIEW_MAX_SIDE)).toBeNull();
+  });
+
+  it("reads only the screens a close look asks for, however far apart they are", async () => {
+    const file = join(dir, "apart.png"), size = { side: VIEW_MAX_SIDE, maxBytes: VIEW_MAX_BYTES };
+    await ramp(390, 30_000).png().toFile(file);
+    const cut = (await longPageOf(file, VIEW_MAX_SIDE, 1e9))!, extract = vi.spyOn(sharp.prototype, "extract");
+    try {
+      const { jpeg, columns } = await longPageSheet(file, cut, size, [1, cut.stops]), { width, height } = await sharp(jpeg).metadata();
+      const image = { data: Buffer.from(jpeg).toString("base64"), width: width!, height: height! }, rows = 2 / columns;
+      expect(await depth(image, columns, rows, 0)).toBeCloseTo(0.5 / cut.stops, 1);
+      expect(await depth(image, columns, rows, 1)).toBeCloseTo(1 - 0.5 / cut.stops, 1);
+      expect(extract.mock.calls.map(([r]) => (r as { height: number }).height <= Math.ceil(30_000 / cut.stops))).toEqual([true, true]);
+      // The whole sheet still reads the page in one pass.
+      extract.mockClear();
+      await longPageSheet(file, cut, size);
+      expect(extract.mock.calls.map(([r]) => (r as { height: number }).height)).toEqual([30_000]);
+    } finally { extract.mockRestore(); }
+  });
+
   it("keeps every sheet inside the side limit and no screen taller than a close look shows near full size", async () => {
     for (const [w, h] of [[1366, 13623], [1366, 9374], [2400, 10947], [390, 8000], [1170, 20000], [700, 1600], [1366, 60000], [90, 4000]] as const) {
       const cut = cutPage(w, h, VIEW_MAX_SIDE)!;

@@ -16,9 +16,9 @@ export interface LongPage { width: number; height: number; stops: number; column
 export function cutPage(width: number, height: number, side: number): LongPage | null {
   if (height <= width * LONG_RATIO || height <= side * LONG_HEIGHT) return null;
   const least = Math.ceil(height / Math.max(width, side));
-  if (least * 2 > PICTURE_STOPS_MAX) return null;
+  if (least > PICTURE_STOPS_MAX) return null;
   let best = { stops: 0, columns: 0, width: 0 };
-  for (let stops = least; stops <= least * 2; stops++) {
+  for (let stops = least; stops <= Math.min(least * 2, PICTURE_STOPS_MAX); stops++) {
     const grid = sheetGrid(stops, { width, height: height / stops }, 1, side);
     if (grid.width > best.width) best = { stops, columns: grid.columns, width: grid.width };
   }
@@ -42,16 +42,24 @@ export async function longPageOf(file: string, side: number, maxInputBytes: numb
 /** The whole page on one sheet, or with `wanted` only those stops, in page order and much larger. Always a new JPEG, with its own `columns`. */
 export async function longPageSheet(file: string, page: LongPage, size: { side: number; maxBytes: number }, wanted?: readonly number[], signal?: AbortSignal): Promise<{ jpeg: Uint8Array; columns: number }> {
   signal?.throwIfAborted();
-  const shown = wanted ?? Array.from({ length: page.stops }, (_, i) => i + 1), first = shown[0]! - 1, last = shown.at(-1)!;
+  const shown = wanted ?? Array.from({ length: page.stops }, (_, i) => i + 1);
   const edge = (stop: number) => Math.round((stop * page.height) / page.stops);
   const { columns, width } = sheetGrid(shown.length, { width: page.width, height: page.height / page.stops }, 1, size.side);
   const height = Math.max(1, Math.floor((width * page.height) / page.stops / page.width));
+  /** The stops after `from`, up to and including `to`, one under the other. */
+  const strip = (from: number, to: number) => open(file).extract({ left: 0, top: edge(from), width: page.width, height: edge(to) - edge(from) })
+    .resize(width, height * (to - from), { fit: "fill" }).flatten({ background: "#ffffff" }).toColourspace("srgb").raw().toBuffer();
   const work = async () => {
-    // One pass over the page however many stops there are; each is then a run of whole rows.
-    const strip = await open(file).extract({ left: 0, top: edge(first), width: page.width, height: edge(last) - edge(first) })
-      .resize(width, height * (last - first), { fit: "fill" }).flatten({ background: "#ffffff" }).toColourspace("srgb").raw().toBuffer();
-    const bytes = width * height * 3;
-    const pictures = shown.map((stop) => ({ input: strip.subarray((stop - 1 - first) * bytes, (stop - first) * bytes), raw: { width, height, channels: 3 as const } }));
+    const screens: Buffer[] = [];
+    if (wanted) {
+      // One at a time, so stops far apart never bring in the page between them.
+      for (const stop of wanted) { signal?.throwIfAborted(); screens.push(await strip(stop - 1, stop)); }
+    } else {
+      // One pass over the page however many stops there are; each is then a run of whole rows.
+      const whole = await strip(0, page.stops), bytes = width * height * 3;
+      for (const stop of shown) screens.push(whole.subarray((stop - 1) * bytes, stop * bytes));
+    }
+    const pictures = screens.map((input) => ({ input, raw: { width, height, channels: 3 as const } }));
     return sheetJpeg(await laySheet(pictures, { columns, width, height }), size.maxBytes);
   };
   return { jpeg: new Uint8Array(await unlessStopped(work(), signal)), columns };
