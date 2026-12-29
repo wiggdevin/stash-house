@@ -176,13 +176,13 @@ export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_
   if (used?.[key]) used[key] = Math.max(0, used[key]! - n);
 }
 export async function apiFetch(ctx: ToolContext, path: string, init?: RequestInit): Promise<Response> {
-  try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
+  try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable", { failure: { code: "web_api_unreachable" } }); }
 }
 async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code: typeof body?.code === "string" ? body.code : undefined, status: res.status } });
   }
   return { body: body as T, status: res.status };
 }

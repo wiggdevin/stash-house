@@ -24,8 +24,8 @@ type Reference = { id: string; kind: string; colors: string[] };
 const siteReview = (ctx: ToolContext, frameId: string, makeId: string) => ((ctx.budget.reviewSites ??= new Map()).set(frameId, makeId), viewBalance(ctx));
 export const viewBalance = (ctx: ToolContext) => ({ viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0), siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0 });
 class SiteRefusal extends ToolError {
-  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null) {
-    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message);
+  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number) {
+    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status } });
   }
 }
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
@@ -41,7 +41,7 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
     const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null);
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
@@ -256,7 +256,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     catch (e) {
       if (!(e instanceof SiteRefusal)) throw await unknownBuild(e);
       if (e.code === "source_not_found" && e.message.includes("not allowed:"))
-        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so."));
+        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.", { cause: e }));
       return fail(e);
     }
     try { await link(); } catch (e) {
@@ -327,14 +327,16 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
     if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
-    const own = await selectedSite(ctx, input.frameId), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId) : null);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"));
+    let cause: unknown; // the check that failed, for the log; the reply stays the same
+    const failed = (e: unknown) => { cause = e; };
+    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId, failed) : null);
+    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"), { cause });
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
     try { read = await api(ctx, `/makes/${site.makeId}/site?${q}`, SiteReadThemedSchema); } catch (e) {
-      if (e instanceof SiteRefusal && own && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`);
-      throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`);
+      if (e instanceof SiteRefusal && own && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`, { cause: e });
+      throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`, { cause: e });
     }
     if (read.makeId !== site.makeId || bound() !== site.makeId) throw new ToolError(`the site of frame ${input.frameId} changed while it was read. Nothing was read.`);
     return cappedRead(read, input.stashId !== undefined);
@@ -424,15 +426,15 @@ function siteMakeOf(ctx: ToolContext, frameId: string, checkEdit: boolean): stri
 }
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
 const readableSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, false);
-async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean): Promise<SiteState | null> {
+async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean, failed?: (e: unknown) => void): Promise<SiteState | null> {
   const makeId = siteMakeOf(ctx, frameId, checkEdit);
   if (!makeId || ctx.config.scope.type !== "canvas") return null;
   let state: SiteState;
-  try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch { return null; }
+  try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch (e) { failed?.(e); return null; }
   return state.makeId === makeId && state.canvasId === ctx.config.scope.canvasId && state.frameId === frameId && siteMakeOf(ctx, frameId, checkEdit) === makeId ? state : null;
 }
-const readableSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, false); return s ? { makeId: s.makeId } : null; };
-export const selectedSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, true); return s ? { makeId: s.makeId, rev: s.rev, pages: pagesOf(s) } : null; };
+const readableSite = async (ctx: ToolContext, frameId: string, failed?: (e: unknown) => void) => { const s = await verifiedSite(ctx, frameId, false, failed); return s ? { makeId: s.makeId } : null; };
+export const selectedSite = async (ctx: ToolContext, frameId: string, failed?: (e: unknown) => void) => { const s = await verifiedSite(ctx, frameId, true, failed); return s ? { makeId: s.makeId, rev: s.rev, pages: pagesOf(s) } : null; };
 export async function selectedPageView(ctx: ToolContext, frameId: string): Promise<{ makeId: string; pageView: { path: string; ownerFrameId: string } } | null> {
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const canvasId = ctx.config.scope.canvasId, view = getFrame(ctx.canvas, frameId);

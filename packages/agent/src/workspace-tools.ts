@@ -109,7 +109,7 @@ const SAVE_CARD_SLOTS = 32;
 async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_asset", body: Json): Promise<Json> {
   const res = await apiFetch(ctx, "/agent/research", post(body));
   const out: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out));
+  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out), { failure: { code: (out as { code?: string } | null)?.code, status: res.status } });
   return out && typeof out === "object" && !Array.isArray(out) ? (out as Json) : {};
 }
 
@@ -333,7 +333,7 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
   // without a known outcome, a failure that still says undone: true undid the data but not (confirmed) the canvas
   const partly = known ? known.lead === "only partly undid" : outcome !== "already-undone" && body?.undone === true;
   if (outcome === "already-undone" || (!known && !partly && !retryable)) {
-    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`);
+    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`, { failure: { status: res.status } });
   }
   const hint = known?.hint ?? (partly
     ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
@@ -349,7 +349,7 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
     dataUndone: partly,
     ...(ids.length ? { unconfirmedNodeIds: ids.slice(0, 50), ...(ids.length > 50 ? { moreUnconfirmed: ids.length - 50 } : {}) } : {}),
   };
-  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`);
+  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`, { failure: { status: res.status } });
 }
 
 const CHROME_REFRESH_WAIT_MS = 1500;
@@ -1118,7 +1118,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     }));
     const body: unknown = await res.json().catch(() => null);
     const problem = clientAckProblem(res.status, body);
-    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem));
+    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem), { failure: { code: problem.reason ?? problem.status, status: res.status } });
     return untrusted(body);
   },
 

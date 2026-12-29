@@ -1,8 +1,8 @@
-import type { AgentToolName, FrictionReport } from "@stash/schema";
-import { ToolError } from "./errors";
+import type { AgentToolName, FrictionReport, ToolFailure } from "@stash/schema";
+import { failureOf } from "./errors";
 import type { ToolContext, ToolHandlers } from "./tools";
 
-export type ToolLog = { report(input: FrictionReport): string | null; call(name: AgentToolName, durationMs: number, error?: string): void };
+export type ToolLog = { report(input: FrictionReport): string | null; call(name: AgentToolName, durationMs: number, error?: string | ToolFailure): void };
 const reports = new WeakMap<object, number>();
 
 export async function reportFriction(ctx: ToolContext, input: FrictionReport) {
@@ -22,8 +22,11 @@ export function withTelemetry(handlers: ToolHandlers): ToolHandlers {
       const log = ctx.budget.telemetry;
       if (!log) return handler(ctx, input);
       const start = Date.now();
-      try { const res = await handler(ctx, input); log.call(key, Date.now() - start); return res; }
-      catch (e) { log.call(key, Date.now() - start, e instanceof ToolError ? e.message : "failed"); throw e; }
+      const done = (error?: ToolFailure) => { try { log.call(key, Date.now() - start, error); } catch { /* telemetry never interrupts a tool */ } };
+      let res: unknown;
+      try { res = await handler(ctx, input); } catch (e) { done(failureOf(e)); throw e; }
+      done();
+      return res;
     };
   }
   return handlers;

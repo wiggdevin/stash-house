@@ -66,7 +66,7 @@ const DOC_MAX_CHARS = 20_000, TEXT_MAX = 400, REFERENCE_READ_BUDGET = 10_000, RE
 const CARD_READ_BUDGET = 40_000, CARD_PREVIEW_ROWS = 10, CARD_PREVIEW_TEXT = 200, CARD_PREVIEW_BODY = 1000, GROUP_READ_MAX = 1_000;
 const SECTION_MEMBERS_SHOWN = 50, SECTION_MEMBERS_TOTAL = 200, MAX_LANDING_FRAMES = 24, REASONS_MAX = 8, REASON_MAX = 120;
 export class ImageResult { constructor(readonly meta: unknown, readonly images: readonly { data: string; mimeType: "image/jpeg" | "image/png" }[]) {} }
-class HttpToolError extends ToolError { constructor(message: string, readonly status: number) { super(message); } }
+class HttpToolError extends ToolError { constructor(message: string, readonly status: number, code?: string) { super(message, { failure: { code, status } }); } }
 
 const clip = (s: unknown, n = TEXT_MAX) => (typeof s === "string" ? (s.length > n ? `${s.slice(0, n)}…` : s) : s);
 const quoted = (v: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(v))) - 2;
@@ -82,7 +82,7 @@ const RECORD_ERROR_MAX = 300;
  * recorded removal only when the canvas holds them: a removal that was recorded but never applied is never undone.
  */
 type RemovalClocks = Record<string, number>;
-type RecordAnswer = { refusal: string } | { refusal: null; changeId: number | null };
+type RecordAnswer = { refusal: string; status?: number } | { refusal: null; changeId: number | null };
 /** Records a canvas removal on this run's undo list (POST /agent/undo) before the canvas changes. */
 async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, clocks: RemovalClocks): Promise<RecordAnswer> {
   if (ctx.config.scope.type !== "canvas") return { refusal: "not a canvas conversation" };
@@ -98,7 +98,7 @@ async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, cloc
   const body: any = await res.json().catch(() => null);
   if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 1 ? body.changeId : null };
   const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
-  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
+  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}`, status: res.status };
 }
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
@@ -113,7 +113,7 @@ function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): 
 }
 async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status);
+  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status, typeof body?.code === "string" ? body.code : undefined);
   return body as T;
 }
 function fitRead(out: Json, keys: readonly string[]): Json {
@@ -341,7 +341,7 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
   type Page = { items: Json[]; pageInfo?: { total?: number }; reasons?: Record<string, unknown> };
   let page: Page;
   try { page = await call<Page>(ctx, `/items?${q}`); } catch (e) {
-    if (e instanceof ToolError && e.message === "unknown item") throw new ToolError("unknown item; use an itemId from the selection, search_library or get_item");
+    if (e instanceof ToolError && e.message === "unknown item") throw new ToolError("unknown item; use an itemId from the selection, search_library or get_item", { cause: e });
     throw e;
   }
   const reasons = page.reasons && typeof page.reasons === "object" ? page.reasons : {};
@@ -426,7 +426,7 @@ async function readRestoreItems(ctx: ToolContext, rg: RestoreGate, ids: readonly
       if (res.status === 404) { rg.items.set(id, null); return; }
       const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
       if (!res.ok || !body?.item || typeof body.item.kind !== "string") {
-        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`);
+        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`, { failure: { status: res.status } });
       }
       rg.items.set(id, body.item);
     }));
@@ -544,7 +544,7 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   if (undo) { refund(); throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`); }
   if (clock < 1) { refund(); throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)"); }
   const answer = await recordRemoval(ctx, dry.inverse, { [String(writer)]: clock });
-  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`); }
+  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`, { failure: { status: answer.status } }); }
   // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn under
   // the same writer, so a peer edit to these nodes while the record was in flight leaves them in place rather than
   // remove something else, and the clocks the record carries are the ones this write reaches.

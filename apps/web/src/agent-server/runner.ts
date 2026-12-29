@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentChangeMarks, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
-import {
+import { stripFailureMarker,
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
   LOOP_BUSY_MESSAGE, MAKER_TOOL_INPUTS, MotionRenderRefSchema, ReportSchema, scopeKey, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS,
@@ -833,6 +833,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       calls.delete(callId);
       const { name, at, report } = call;
       record((l) => l.tool(runId, name, Date.now() - at, ok ? undefined : text), storeScope.workspaceId);
+      if (!ok) text = stripFailureMarker(text); // the log's code line is not for the thread
       if (name === "report_friction") {
         const key = report && JSON.stringify([report.kind, report.feature, report.what]);
         if (ok && report && key && !reportsWritten.has(key)) { reportsWritten.add(key); record((l) => l.report(runId, report), storeScope.workspaceId); }

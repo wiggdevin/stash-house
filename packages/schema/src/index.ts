@@ -10,6 +10,7 @@ export * from "./insights";
 export * from "./user-items";
 export * from "./generation";
 export * from "./telemetry";
+export * from "./tool-failure";
 export * from "./loop";
 export * from "./agent-refs";
 export * from "./genui";
