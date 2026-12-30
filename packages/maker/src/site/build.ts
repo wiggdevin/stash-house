@@ -329,6 +329,7 @@ export function linkTargetWarnings(docs: readonly { path: string; html: string }
 
 /** The files of one family a site ships, and the weight each one really has. */
 export const siteFontFiles = (files: SiteFontSource["files"]) => chooseFontFiles(files, 4);
+export const siteFontName = (f: Pick<SiteFontSource["files"][number], "file" | "format">): string => `f-${hash(f.file)}.${f.format}`;
 export const siteFontWeight = (f: SiteFontSource["files"][number]): string => f.weight ?? (f.variable ? "100 900" : "400");
 
 export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont" | "mediaDir" | "bindings">): PreparedFonts {
@@ -340,7 +341,7 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
   const faces: SiteFontFace[] = [], itemIds: string[] = [], families: string[] = [], warnings: string[] = [], copies = new Map<string, string>();
   const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
     if (faces.length >= SITE_FONT_FILES_MAX) return;
-    const name = `f-${hash(file)}.${format}`;
+    const name = siteFontName({ file, format });
     copies.set(name, file);
     faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
   };

@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX } from "@stash/schema";
-import { planSiteFonts, siteFontFiles, siteFontWeight, SiteBuildError, type PreparedFonts, type SiteBoundFonts, type SiteBuildInput, type SiteFontSource } from "./build";
+import { planSiteFonts, siteFontFiles, siteFontName, siteFontWeight, SiteBuildError, type PreparedFonts, type SiteBoundFonts, type SiteBuildInput, type SiteFontSource } from "./build";
 import type { SiteFontFace } from "./tailwind";
 
 const FORMAT = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" } as const;
 export class FontBundleError extends Error {}
 const cssFamily = (f: string) => f.replace(/[^\p{L}\p{N} _-]/gu, "").trim().toLowerCase();
 const descriptor = (f: SiteFontFace) => JSON.stringify([f.style, f.weight, f.format]);
+
+const targetFontName = (id: string, f: SiteFontSource["files"][number]) => "f-" + createHash("sha256").update(id).update("\0").update(readFileSync(f.file)).digest("hex").slice(0, 16) + "." + f.format;
 
 interface Slot { id: string; family?: string; missing: SiteFontFace[]; ordered?: SiteFontFace[] }
 interface TargetFontPlan { slots: Slot[]; defaultFamily: string; defaults: SiteFontFace[]; freshIds: string[] }
@@ -48,14 +50,18 @@ export function prepareTargetFonts(plan: TargetFontPlan, fresh: readonly SiteFon
     families.push(family);
     const missing = [...slot.missing], replacements = new Map<SiteFontFace, SiteFontFace>();
     if (resolved && (!slot.family || missing.length)) {
-      const files = siteFontFiles(resolved.files.filter((f) => existsSync(f.file) && statSync(f.file).isFile() && f.file.toLowerCase().endsWith("." + f.format)));
+      const usable = resolved.files.filter((f) => existsSync(f.file) && statSync(f.file).isFile() && f.file.toLowerCase().endsWith("." + f.format));
+      const files = slot.family ? usable : siteFontFiles(usable);
       if (!files.length) throw new FontBundleError(`"${slot.id}" has no usable local font files`);
       const descOf = (f: SiteFontSource["files"][number]): SiteFontFace => ({ family, src: "", format: FORMAT[f.format], style: f.style, weight: siteFontWeight(f) });
-      // Sites built before files carried their weight call every variable file "100 900" and every other one "400".
-      const old = (f: SiteFontSource["files"][number]): SiteFontFace => ({ ...descOf(f), weight: f.variable ? "100 900" : "400" });
+      // The stored name says which file a face came from. Without that, only the same weight, or the one variable file
+      // of a site built when each was called "100 900", is a safe stand-in: a neighbouring weight never is.
+      const sourceNames = new Map(files.map((f) => [f, [siteFontName(f), targetFontName(slot.id, f)]]));
       const filesFor = (m: SiteFontFace) => {
+        const own = files.filter((f) => sourceNames.get(f)!.includes(m.src.slice(6)));
+        if (own.length) return own;
         const exact = files.filter((f) => descriptor(descOf(f)) === descriptor(m));
-        return exact.length ? exact : files.filter((f) => descriptor(old(f)) === descriptor(m));
+        return exact.length ? exact : files.filter((f) => f.variable && descriptor({ ...descOf(f), weight: "100 900" }) === descriptor(m));
       };
       for (const f of files) {
         const face = descOf(f);
@@ -69,7 +75,7 @@ export function prepareTargetFonts(plan: TargetFontPlan, fresh: readonly SiteFon
         }
         sourceBytes += statSync(f.file).size;
         if (sourceBytes > max) throw new SiteBuildError("the site is larger than its byte limit");
-        const name = "f-" + createHash("sha256").update(slot.id).update("\0").update(readFileSync(f.file)).digest("hex").slice(0, 16) + "." + f.format;
+        const name = targetFontName(slot.id, f);
         face.src = "media/" + name;
         if (replace) replacements.set(replace, face); else faces.push(face);
         copies.set(name, f.file);

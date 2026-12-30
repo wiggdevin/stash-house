@@ -3,7 +3,7 @@ import { GenerationProvenanceSchema } from "./generation";
 import { MadeFromSchema } from "./maker/picks";
 import { AssetSchema, ChapterSchema, HexSchema, ItemRefSchema, LinkSchema, MediaRefSchema, RightsSchema, SizedMediaSchema, SwatchSchema, TypefaceSchema } from "./primitives";
 import { PACKET_TYPES } from "./mapping";
-import { FontPickSchema } from "./fonts";
+import { FontPickSchema, FontWeightSchema } from "./fonts";
 
 export const ITEM_KINDS = [
   "image", "video", "gif", "link", "font-family", "design-kit", "motion",
@@ -49,7 +49,7 @@ export const FontFamilyPayloadSchema = z.object({
   family: str, classification: strNull, designer: strNull, licence: strNull, variable: z.boolean(),
   weights: z.array(z.number()), styles: z.array(str),
   axes: z.array(z.object({ tag: str, min: z.number(), max: z.number(), default: z.number() })),
-  files: z.array(z.object({ label: str, media: MediaRefSchema, style: z.enum(["normal", "italic"]), format: z.enum(["ttf", "otf", "woff", "woff2"]), variable: z.boolean(), /** CSS font-weight, when known: "700", or "300 800" for a variable file. */ weight: str.optional() })),
+  files: z.array(z.object({ label: str, media: MediaRefSchema, style: z.enum(["normal", "italic"]), format: z.enum(["ttf", "otf", "woff", "woff2"]), variable: z.boolean(), /** When known. */ weight: FontWeightSchema.optional() })),
   specimens: z.array(SizedMediaSchema), pairsWith: z.array(z.object({ family: str, role: strNull })),
   cssFamily: strNull, sampleText: strNull, pick: FontPickSchema.optional(),
 });

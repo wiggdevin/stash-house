@@ -18,7 +18,7 @@ export interface AssistantRow {
 const few = (list: readonly string[]) => list.slice(0, 6).map((t) => t.slice(0, 60));
 const fontRow = (f: FontPick): NonNullable<AssistantRow["font"]> => ({
   score: f.score, roles: few(f.roles), voice: few(f.voice), bestFor: few(f.bestFor), avoid: few(f.avoid),
-  pairsWith: f.pairsWith.slice(0, 3).map((p) => ({ id: p.itemId, family: p.family.slice(0, 80), role: p.role?.slice(0, 40) ?? null })),
+  pairsWith: f.pairsWith.filter((p) => p.itemId.length <= 200).slice(0, 3).map((p) => ({ id: p.itemId, family: p.family.slice(0, 80), role: p.role?.slice(0, 40) ?? null })),
 });
 export function assistantRow(item: StashItem, store: Store): AssistantRow {
   const lib = getLibrary(), s = lib.summary(item.id) ?? summaryFromItem(item), srcUrl = item.provenance.sourceUrl;

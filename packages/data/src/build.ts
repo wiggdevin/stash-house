@@ -1,5 +1,5 @@
 import {
-  HexSchema, canvasRepresentation, joinLibraryPath, kindForLibraryRow,
+  FontWeightSchema, HexSchema, canvasRepresentation, joinLibraryPath, kindForLibraryRow,
   type Asset, type AssetKind, type Chapter, type FontPick, type ItemKind, type ItemSummary, type MediaRef,
   type PacketType, type Provenance, type SizedMedia, type StashItem, type Swatch, type Typeface,
 } from "@stash/schema";
@@ -36,7 +36,7 @@ function fontPick(v: unknown): FontPick | null {
     pairsWith: arr(v.pairsWith).flatMap((p) => (isObj(p) && str(p.family) && str(p.slug) ? [{ itemId: `fonts-${str(p.slug)!}`, family: str(p.family)!, role: str(p.role) }] : [])),
   };
 }
-const fontWeight = (v: unknown): string | null => { const s = typeof v === "number" ? String(v) : str(v); return s && /^\d{1,4}( \d{1,4})?$/.test(s) ? s : null; };
+const fontWeight = (v: unknown): string | null => { const s = typeof v === "number" ? String(v) : str(v); return s && FontWeightSchema.safeParse(s).success ? s : null; };
 
 export function buildSummary(row: RawLibraryItem): ItemSummary {
   const isVideo = row.kind === "video", own = mediaFor(row.file, row.remote);
@@ -118,7 +118,7 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
         const fmt = ext === "ttf" || ext === "otf" || ext === "woff" || ext === "woff2" ? ext : null;
         if (!fmt) return [];
         const own = recorded.get(path), weight = fontWeight(own?.weight);
-        const italic = own?.style ? own.style === "italic" : /italic/i.test(path) || /italic/i.test(a.label);
+        const italic = own?.style ? /italic|oblique/i.test(own.style) : /italic/i.test(`${path} ${a.label}`);
         return [{ label: a.label, media: a.media, style: italic ? "italic" : "normal", format: fmt, variable: own?.variable ?? /\[[^\]]+\]/.test(path), ...(weight && { weight }) }];
       });
       const css = isObj(meta.css) ? meta.css : {};
