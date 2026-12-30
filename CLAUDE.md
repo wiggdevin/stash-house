@@ -36,8 +36,8 @@ boards. They can also be placed and worked with on an infinite canvas.
   the integrator. Builders add no dependencies. Record decisions in the PR with their rationale.
 - Use conventional commits without attribution. Open a PR against `main` and include verification results,
   outstanding checks and any Studio work. During a cloud run the coordinator lands
-  reviewed PRs with `land`, following [cloud run](architecture/cloud-run.md). Any agent or person may merge a
-  reviewed PR that is ready and green. Keep a PR that must wait as a draft. No cloud session deploys.
+  reviewed PRs with `land`, following [cloud run](architecture/cloud-run.md). Outside a cloud run, whoever
+  sees a reviewed PR that is ready and green merges it. Keep a PR that must wait as a draft. No cloud session deploys.
 - Canvas changes go through `@stash/doc` transactions. Keep stable IDs, ordering, newest-request-wins
   behavior and media access rules intact. Follow [canvas operations](architecture/canvas-ops.md).
 
