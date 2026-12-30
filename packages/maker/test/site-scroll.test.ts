@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SCROLL_ALLOWED_ATTRS, SiteSpecSchema, type SiteSpec } from "@stash/schema";
 import { testChromium, testFfmpeg } from "./render-tools";
 import {
-  addRuntimeIntegrity, buildSite, cssProblems, PLAY_FALLBACK_WARNING, ScrubEncodeError, encodePlayVideo, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
+  addRuntimeIntegrity, buildSite, cssProblems, PLAY_FALLBACK_WARNING, ScrubEncodeError, encodePlayVideo, encodeScrubVideo, exportSite, isHeavyFilm, htmlProblems, isScrollSiteDir, readScrollRuntime,
   readStoredScrollRuntime, rebuildSiteSection, runtimeIntegrity, sanitizeFragment, SCROLL_BODY_TAGS, SCROLL_FALLBACK_CSS,
   SCROLL_HEAD_TAGS, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_SITE_FILES,
   scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs, verifySiteBase, writeSiteChange,
@@ -317,7 +317,7 @@ describe("scrub encode", () => {
     const root = tmpDir(), src = join(root, "in.mp4"), cache = join(root, "cache");
     execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1", "-f", "lavfi", "-i", "sine=duration=1", "-shortest", "-c:v", "libx264", "-g", "240", "-c:a", "aac", src], { timeout: 60_000, killSignal: "SIGKILL" });
     const a = await encodeScrubVideo(src, cache);
-    expect([/scrub-[0-9a-f]{24}-gop8-v1\.mp4$/.test(a.video), statSync(a.poster).size > 0, readFileSync(a.video).subarray(0, 64).toString("latin1").includes("moov")]).toEqual([true, true, true]);
+    expect([/scrub-[0-9a-f]{24}-gop8-v2\.mp4$/.test(a.video), statSync(a.poster).size > 0, readFileSync(a.video).subarray(0, 64).toString("latin1").includes("moov")]).toEqual([true, true, true]);
     const mtime = statSync(a.video).mtimeMs;
     expect([await encodeScrubVideo(src, cache, { ffmpeg: "/nonexistent/ffmpeg" }), statSync(a.video).mtimeMs, readdirSync(cache).filter((f) => f.startsWith("."))]).toEqual([a, mtime, []]);
 
@@ -338,6 +338,23 @@ describe("scrub encode", () => {
     const sound = join(root, "sound.mp4");
     execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", sound], { timeout: 60_000, killSignal: "SIGKILL" });
     await expect(encodePlayVideo(sound, cache)).rejects.toThrow("no picture");
+  }, 60_000);
+});
+
+describe("films too heavy for a slow connection", () => {
+  const film = { durationS: 6, width: 1080, height: 1920, hasVideo: true, hasAudio: false, videoCodec: "h264", audioCodec: null, pixelFormat: "yuv420p", formatName: "mp4" };
+  it("picks out heavy short H.264 films only, never a WebM that may be see-through", () => {
+    expect([isHeavyFilm(film, 4_500_000), isHeavyFilm(film, 1_500_000), isHeavyFilm({ ...film, videoCodec: "vp9" }, 4_500_000), isHeavyFilm({ ...film, durationS: 300 }, 400_000_000), isHeavyFilm({ ...film, durationS: null }, 4_500_000)]).toEqual([true, false, false, false, false]);
+  });
+  it.skipIf(!ffmpeg)("serves a clearly lighter copy at the same size and length with its sound, and the original when a copy saves nothing or fails", async () => {
+    const root = tmpDir(), heavy = join(root, "heavy.mp4"), noisy = join(root, "noisy.mp4"), cache = join(root, "cache");
+    const make = (src: string, out: string, crf: string) => execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=duration=1", "-shortest", "-c:v", "libx264", "-crf", crf, "-pix_fmt", "yuv420p", "-c:a", "aac", out], { timeout: 60_000, killSignal: "SIGKILL" });
+    make("testsrc2=size=640x360:rate=24:duration=1,noise=alls=12:allf=t", heavy, "4"); make("testsrc2=size=640x360:rate=24:duration=1,noise=alls=40:allf=t", noisy, "23");
+    const light = (await encodePlayVideo(heavy, cache))!, facts = (f: string) => execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,width,height,nb_frames", "-of", "csv=p=0", f], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim().split("\n");
+    expect([statSync(light).size < statSync(heavy).size * 0.8, facts(light)[0], facts(light)[1]!.startsWith("aac")]).toEqual([true, facts(heavy)[0], true]);
+    expect(await encodePlayVideo(heavy, cache)).toBe(light);
+    expect([await encodePlayVideo(noisy, cache), await encodePlayVideo(noisy, cache)]).toEqual([null, null]);
+    expect(await encodePlayVideo(heavy, join(root, "other"), { timeoutMs: 1 })).toBeNull();
   }, 60_000);
 });
 
