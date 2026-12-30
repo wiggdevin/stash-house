@@ -2,7 +2,7 @@ import { getLibrary, getStore, MakeStore, type AgentStore, type Library, type St
 import { listCards, listFrames, listGroups, listItemNodes } from "@stash/doc";
 import { CANVAS_WRITE_TOOLS, type ChatMessage, type StoreScope } from "@stash/schema";
 import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
-import { MAKE_MARK, SITE_MAKE_TOOLS } from "./last-built";
+import { MAKE_MARK, SITE_MAKE_TOOLS } from "@/lib/make-mark";
 import { agentModels } from "./models";
 import { agentStore } from "./state";
 

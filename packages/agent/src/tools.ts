@@ -28,7 +28,7 @@ import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
 import { withWriteMarks } from "./write-marks";
 import * as workspaceTools from "./workspace-tools";
-import { skillText } from "./skills";
+import { skillExtra, skillText } from "./skills";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
 export interface ToolContext {
@@ -824,7 +824,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     return untrusted(clipDeep(await call<Json>(ctx, `/agent/history${input.threadId ? `?threadId=${encodeURIComponent(input.threadId)}` : ""}`)));
   },
   async get_app_guide(_ctx, input) { return JSON.stringify(appGuide(input.topic)); },
-  async get_design_skill(ctx, input) { return skillText(input.skill, ctx.config.tools ?? null); },
+  async get_design_skill(ctx, input) { const tools = ctx.config.tools ?? null; return [skillText(input.skill, tools), skillExtra(input.skill, tools)].filter(Boolean).join("\n\n"); },
   async get_reference(ctx, input) {
     const doc = needCanvas(ctx), sec = mapJson(doc, "sections", input.nodeId);
     if (sec) {

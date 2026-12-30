@@ -24,6 +24,7 @@ import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
+import { PutInPage, usePageFrame, usePageOffer } from "./PutInPage";
 import { ResearchResults } from "./ResearchResults";
 import { researchOf } from "./research-results";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
@@ -249,8 +250,8 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const [results, setResults] = useState(() => new Map<GenEstimate, GenerationResults>()), settled = useCallback((estimate: GenEstimate, result: GenerationResults) => setResults((prev) => new Map(prev).set(estimate, result)), []);
   const cards = turn.parts.flatMap((p) => (p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : [])), jobs = cards.flatMap((e) => results.get(e) ?? []);
   const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration), skills = skillsText(turn.skills);
-  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
-  const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart;
+  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : [])), offer = usePageOffer(turn), pageHere = !!usePageFrame(offer?.makeId);
+  const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart, made = completed && <GenerationSummary results={completed} />;
   return (
     <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
       {(model || using || skills) && <p className="agent-meta -mb-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="agent-turn-meta">{model && <span data-testid="agent-turn-model" className="shrink-0 text-muted-foreground">{model}</span>}{model && using && <span aria-hidden>·</span>}{using && <span data-testid="agent-inspiration" className="min-w-0 truncate">{using}</span>}{(model || using) && skills && <span aria-hidden>·</span>}{skills && <span data-testid="agent-skills" className="min-w-0 truncate" title={skills}>{skills}</span>}</p>}
@@ -264,7 +265,11 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
           <div className="grid gap-stack">{group.map((step) => <Part key={step.callId} part={step} live={false} hideCards />)}</div>
         </details>
       ) : p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />)}
-      {frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
+      {offer ? <>
+        {offer.keys.length >= 2 ? <RunAllRow page here={pageHere} keys={offer.keys} completed={completed} summary={made} /> : made}
+        <PutInPage offer={offer} results={results} className={cn(CARD_BOX, "flex items-center justify-end gap-2")} />
+        {replyStart}
+      </> : frameKeys.length >= 2 ? <RunAllRow keys={frameKeys} completed={completed} summary={summary}>{replyStart}</RunAllRow> : summary}
       {turn.status !== "running" && turn.receipt && <ReceiptBar receipt={turn.receipt} canvasId={canvasId} onUndone={onUndoReceipt} />}
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" && <span className="sr-only">Thinking…</span>}
       {turn.error && <p data-testid="agent-turn-error" role={turn.status === "error" ? "alert" : undefined} className={cn("text-xs", turn.status === "error" ? "text-destructive" : "text-muted-foreground")}>{turn.error}</p>}
@@ -335,8 +340,9 @@ function ReceiptBar({ receipt, canvasId, onUndone }: { receipt: TurnReceipt; can
   );
 }
 
-function RunAllRow({ keys, completed, summary, children }: { keys: string[]; completed: GenerationResults[] | null; summary: ReactNode; children: ReactNode }) {
-  const id = `run:${keys[0]}`, { cards, state } = useRunAll(id, keys), running = state.phase === "running", offer = !running && cards.length >= 2;
+/** `here`: a page's pictures are only offered together while the page is on the canvas. */
+function RunAllRow({ keys, page = false, here = true, completed, summary, children }: { keys: string[]; page?: boolean; here?: boolean; completed: GenerationResults[] | null; summary: ReactNode; children?: ReactNode }) {
+  const id = `run:${keys[0]}`, { cards, state } = useRunAll(id, keys), running = state.phase === "running", offer = !running && here && cards.length >= 2;
   if ((!offer && state.phase === "idle") || (!offer && !running && completed?.some((r) => r.fixes.length || r.retries.length))) return summary;
   const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
   return (
@@ -344,7 +350,7 @@ function RunAllRow({ keys, completed, summary, children }: { keys: string[]; com
       {state.phase === "running" ? <div className="flex items-center gap-2"><Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /><p role="status" className="min-w-0 flex-1 truncate text-gray-200">{state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}</p>{!state.stopping && state.waiting > 0 && <Button size="sm" type="button" data-testid="agent-run-all-stop" onClick={() => stopRunAll(id)} variant="secondary">Stop</Button>}</div>
         : state.phase === "refused" ? <p role="status" data-testid="agent-run-all-refused" className="text-destructive">{state.message}</p>
         : state.phase === "done" ? <p role="status" data-testid="agent-run-all-summary" className="text-gray-200">{state.summary}</p> : null}
-      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards)} variant="primary">Run all · {plural(credits, "credit")}</Button></div>}
+      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}{page && " for the page"}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards, { page })} variant="primary">Run all · {page && "about "}{plural(credits, "credit")}</Button></div>}
       {children}
     </div>
   );
@@ -397,16 +403,18 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
   const { generation, openActorKey, authorityKey } = useAgentCapabilities(), storage = historyKey(openActorKey ?? authorityKey, conversationId, estimate.approvalKey);
   const [restored] = useState(() => readHistory(storage)), [history, setHistory] = useState(restored), [jobs, setJobs] = useState(() => new Map<GenEstimate, GenJob>());
   useLayoutEffect(() => { if (history !== restored) writeHistory(storage, history); }, [storage, history, restored]);
+  // Follow-ups known to have nothing under way. One not in here may still bring a newer picture.
+  const [idle, setIdle] = useState<ReadonlySet<GenEstimate>>(() => new Set()), onIdle = useCallback((card: GenEstimate, is: boolean) => setIdle((prev) => { if (prev.has(card) === is) return prev; const next = new Set(prev); if (is) next.add(card); else next.delete(card); return next; }), []);
   const settle = useCallback((card: GenEstimate, job: GenJob) => setJobs((prev) => (prev.get(card) === job ? prev : new Map(prev).set(card, job))), []);
   useEffect(() => {
     const original = jobs.get(estimate);
     if (!original || !onSettled) return;
-    const result: GenerationResults = { original, fixes: [], retries: [] };
+    const result: GenerationResults = { original, fixes: [], retries: [], good: history.good, waiting: history.cards.some((c) => !jobs.has(c.estimate) && !idle.has(c.estimate)) };
     for (const c of history.cards) { const j = jobs.get(c.estimate); if (j?.status === "success") (c.action === "fix" ? result.fixes : result.retries).push(j); }
     onSettled(estimate, result);
-  }, [estimate, jobs, history.cards, onSettled]);
+  }, [estimate, jobs, idle, history, onSettled]);
   if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.</div>;
-  const controls = { settle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
+  const controls = { settle, onIdle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
   return (
     <>
       <ActiveEstimateCard reference={reference} estimate={estimate} request={request} live={live} {...controls} />
@@ -415,7 +423,7 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
   );
 }
 
-function ActiveEstimateCard({ estimate, request, reference, live = false, settle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
+function ActiveEstimateCard({ estimate, request, reference, live = false, settle, onIdle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; onIdle: (estimate: GenEstimate, idle: boolean) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
   const collection = useContext(Collection), followUp = !!dismiss, gen = useGeneration(), options = useGenOptions(), { flow } = gen;
   const [fromHistory] = useState(!live), [fresh, setFresh] = useState(live), cardKey = estimate.approvalKey;
   const shown = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
@@ -436,7 +444,7 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
     void startKey({ key: runEst.approvalKey, req: runReq, estimate: runEst }).then((s) => { if (s.state === "unused" && s.changed) void gen.reprice(runReq, cardKey); });
   };
   const offers = idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
-  const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas?.frameId && !!key;
+  const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas && !!key;
   useEffect(() => { if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null); }, [cardKey, canRun, runReq, shown, key]);
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
   const finished = job && (job.status === "success" || job.status === "failure") && job.outcome !== "unknown" && rec?.state !== "unconfirmed" ? job : null;
@@ -448,6 +456,8 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useEffect(() => { if (!collection?.key || !job || (job.status !== "success" && job.status !== "failure") || reported.current === job.id) return; reported.current = job.id; const known = reference ?? collection.references?.job(job); if (!known || known.status === "pending") collection.refresh(); }, [collection, job, reference]);
 
   const running = rec?.state === "starting" || flow.phase === "starting" || job?.status === "initiated" || job?.status === "in_progress";
+  const underWay = running || rec?.state === "checking" || rec?.state === "unconfirmed";
+  useEffect(() => { onIdle(estimate, !underWay); }, [estimate, underWay, onIdle]);
   const preserveHeight = !!request && !expired && (!fromHistory || running), height = useRef(0);
   useLayoutEffect(() => { const el = card.current; if (!el) return; if (offers) { el.style.minHeight = ""; height.current = el.offsetHeight; } else el.style.minHeight = (preserveHeight || finished) && height.current ? `${height.current}px` : ""; }, [offers, options, shown, req, preserveHeight, finished]);
   useEffect(() => { if (followUp && !fromHistory) { card.current?.focus({ preventScroll: true }); card.current?.scrollIntoView?.({ block: "nearest" }); } }, [followUp, fromHistory]);

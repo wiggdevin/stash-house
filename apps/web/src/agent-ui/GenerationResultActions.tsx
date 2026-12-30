@@ -45,7 +45,8 @@ function ResultButtons({ jobs, batch = false, editing = false }: { jobs: GenJob[
     </>
   );
 }
-export interface GenerationResults { original: GenJob; fixes: GenJob[]; retries: GenJob[]; }
+/** `good` holds the job ids marked Good. `waiting`: a fix or second try is being made, or its state is not known yet. */
+export interface GenerationResults { original: GenJob; fixes: GenJob[]; retries: GenJob[]; good?: readonly string[]; waiting?: boolean; }
 export function GenerationSummary({ results, children }: { results: GenerationResults[]; children?: ReactNode }) {
   const ready = results.map((r) => r.original).filter((j) => j.status === "success"), failed = results.length - ready.length, fixes = results.flatMap((r) => r.fixes), retries = results.flatMap((r) => r.retries), allReady = [...ready, ...fixes, ...retries];
   return <div data-testid="agent-generation-summary" className="flex flex-wrap items-center gap-1 text-xs"><p role="status" className="mr-auto font-medium text-foreground">{[ready.length && `${ready.length} ready`, failed && `${failed} failed`, fixes.length && `${fixes.length} revised`, retries.length && `${retries.length} retried`].filter(Boolean).join(", ")}</p>{allReady.length > 0 && <ResultButtons jobs={allReady} batch />}{children}</div>;

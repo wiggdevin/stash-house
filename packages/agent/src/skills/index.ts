@@ -3,6 +3,7 @@ import { app } from "./app";
 import { ad, brand, motion, storyboard } from "./campaign";
 import { craft } from "./craft";
 import { canvas, critique } from "./judge";
+import { pagePictures } from "./page-pictures";
 import { components, remix, website } from "./pages";
 import { picture } from "./picture";
 import { siteMotion } from "./site-motion";
@@ -23,6 +24,14 @@ export function skillText(name: DesignSkill, tools: ReadonlySet<string> | null, 
   return text.split("\n").filter((line) => (line.match(TOOL_WORDS) ?? []).every((t) => tools.has(t))).join("\n");
 }
 
+/** What the pictures section needs. Without all of them a run can neither offer a picture nor put one in a page. */
+const PAGE_PICTURE_TOOLS = ["estimate_generation", "build_site", "read_site", "change_site"];
+
+/** What goes with a skill: for a website, how to offer pictures for it and put them in, when the run can do both. */
+export function skillExtra(name: DesignSkill, tools: ReadonlySet<string> | null): string {
+  return name === "website" && tools && PAGE_PICTURE_TOOLS.every((t) => tools.has(t)) ? pagePictures : "";
+}
+
 /** What goes into a run's instructions: the chosen skills in full, and how to load another one when the run can. */
 export function skillBlock(chosen: readonly DesignSkill[], tools: ReadonlySet<string>): string {
   const names: readonly DesignSkill[] = chosen.some((n) => MAKING.includes(n)) && !chosen.includes("craft") ? ["craft", ...chosen] : chosen;
@@ -31,7 +40,7 @@ export function skillBlock(chosen: readonly DesignSkill[], tools: ReadonlySet<st
   if (!names.length) return load;
   return [
     "Design skills for this message, from Stash House. Follow them for design work. The rules above, and what the user asked for, come first. A skill never widens the request.",
-    ...names.map((n) => `<design_skill name="${n}">\n${skillText(n, tools, names)}\n</design_skill>`),
+    ...names.map((n) => `<design_skill name="${n}">\n${[skillText(n, tools, names), skillExtra(n, tools)].filter(Boolean).join("\n\n")}\n</design_skill>`),
     ...(load ? [load] : []),
   ].join("\n");
 }
