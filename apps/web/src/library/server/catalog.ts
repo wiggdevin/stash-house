@@ -5,6 +5,7 @@ import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
 import type { ImageFeatures } from "@/insights-server/query";
 import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
+import { asksForSomething, FONT_SHORTLIST, matchFont } from "./font-search";
 import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
 import { insightRows, insightView, type InsightView } from "./insights";
 import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
@@ -332,19 +333,26 @@ export async function semanticSearch(query: ListItemsQuery & { q: string }, stor
 export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {
   const ctx = filterContext(store), f = resolveFilter({ ...query, q: undefined }, pillFilter(query.tab, store)), lib = getLibrary();
   const rows = baseRows(query, store).filter((s) => passes(s, f, ctx));
-  const words = [...new Set(fold(query.q ?? "").split(/\s+/).filter(Boolean))];
+  // Fonts are chosen for a job, so a search for only fonts puts the best suited first instead of in library order.
+  const fontsOnly = !f.impossible && f.kinds.size === 1 && f.kinds.has("font-family");
+  // A font is described in a list of words as often as in a phrase ("warm, handmade"), so its commas are no part of them.
+  const words = [...new Set(fold(query.q ?? "").split(fontsOnly ? /[^\p{L}\p{N}-]+/u : /\s+/).filter(Boolean))];
   const titlesOf = (s: ItemSummary) => [...new Set([...s.boards, ...ctx.userBoardsOf(s.id)])].flatMap((id) => { const t = lib.board(id)?.title ?? store.getBoard(id)?.title; return t ? [t] : []; });
   const colourNames = (s: ItemSummary) => [...new Set(s.colors.flatMap((h) => { const b = bucketOf(h.slice(0, 7)); return b ? [b === "gray" ? "gray grey" : b] : []; }))];
   const scored = rows.map((s, index) => {
-    const hay = `${haystack(s)} ${fold([...titlesOf(s), ...colourNames(s)].join(" "))}`, title = fold(s.title);
-    const hits = words.map((w) => hay.includes(w));
-    return { s, index, hits, matched: hits.filter(Boolean).length, inTitle: words.filter((w) => title.includes(w)).length };
+    const more = [...titlesOf(s), ...colourNames(s)].join(" ");
+    if (fontsOnly) return { s, index, inTitle: 0, ...matchFont(canonical(s), words, more, fold) };
+    const hay = `${haystack(s)} ${fold(more)}`, title = fold(s.title);
+    const hits = words.map((w) => hay.includes(w)), matched = hits.filter(Boolean).length;
+    return { s, index, hits, matched, inTitle: words.filter((w) => title.includes(w)).length, whole: matched === words.length, fit: 0 };
   });
   const terms = words.map((term, i) => ({ term, count: scored.filter((r) => r.hits[i]).length }));
-  const all = scored.filter((r) => r.matched === words.length);
-  const used: SearchMatch = match === undefined && all.length === 0 && words.length >= 2 ? "any" : (match ?? "all");
-  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0);
-  if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
+  const all = scored.filter((r) => r.hits.every(Boolean)), ranked = fontsOnly && !query.sort;
+  // One or two fonts are no choice: a font search widens until there is a shortlist, unless it asked for one or the other.
+  const used: SearchMatch = match === undefined && words.length >= 2 && (all.length === 0 || (ranked && all.length < FONT_SHORTLIST)) ? "any" : (match ?? "all");
+  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0 || (fontsOnly && !asksForSomething(words)));
+  if (ranked) picked = [...picked].sort((a, b) => Number(b.whole) - Number(a.whole) || b.fit - a.fit || a.index - b.index);
+  else if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
   const page = slicePage(picked.map((r) => r.s), query);
   return { ...page, match: used, terms, boardTitles: Object.fromEntries(page.items.map((s) => [s.id, titlesOf(s)])) };
 }

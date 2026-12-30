@@ -41,7 +41,7 @@ function resolveClipSource(itemId: string, part: string | null, store: Store): R
 }
 
 export function loadOverlayFont(itemId: string, store: Store): OverlayFont | null {
-  const item = findItem(itemId, store), pick = item?.kind === "font-family" ? captionFontFile(item.payload.files) : undefined;
+  const item = findItem(itemId, store), pick = item?.kind === "font-family" ? captionFontFile(item.payload) : undefined;
   if (!pick || pick.media.root === "remote") return null;
   try {
     const r = resolveRef(pick.media, store), format = FONT_FORMAT[pick.format];

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { parse, parseFragment, serializeOuter } from "parse5";
-import { SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
+import { chooseFontFiles, SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
 import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
 import { duplicateIdWarning, pointerKey, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot, type StoredPointer } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
@@ -14,7 +14,7 @@ export class SiteBuildError extends Error {}
 export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
 export class FragmentIdsMismatch extends Error {}
 export interface ResolvedMedia { file: string; bytes: number; }
-export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; weight?: number }[]; }
+export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; /** CSS font-weight: "700", or "300 800" for a variable file. */ weight?: string }[]; }
 export interface SiteBoundFonts { families: string[]; faces: SiteFontFace[]; defaultFamily: string; itemIds: string[]; warnings?: string[]; }
 export interface SiteBindings { media: Record<string, string | null>; fonts?: SiteBoundFonts; }
 export interface SiteMediaUse { ref: MediaRef; slot: MediaSlot; }
@@ -327,6 +327,11 @@ export function linkTargetWarnings(docs: readonly { path: string; html: string }
   return out;
 }
 
+/** The files of one family a site ships, and the weight each one really has. */
+export const siteFontFiles = (files: SiteFontSource["files"]) => chooseFontFiles(files, 4);
+export const siteFontName = (f: Pick<SiteFontSource["files"][number], "file" | "format">): string => `f-${hash(f.file)}.${f.format}`;
+export const siteFontWeight = (f: SiteFontSource["files"][number]): string => f.weight ?? (f.variable ? "100 900" : "400");
+
 export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont" | "mediaDir" | "bindings">): PreparedFonts {
   const bound = input.bindings?.fonts;
   if (bound) {
@@ -336,7 +341,7 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
   const faces: SiteFontFace[] = [], itemIds: string[] = [], families: string[] = [], warnings: string[] = [], copies = new Map<string, string>();
   const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
     if (faces.length >= SITE_FONT_FILES_MAX) return;
-    const name = `f-${hash(file)}.${format}`;
+    const name = siteFontName({ file, format });
     copies.set(name, file);
     faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
   };
@@ -344,7 +349,7 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
   for (const f of input.fonts.slice(0, 3)) {
     if (!f.files.length) { warnings.push(`font ${f.family} has no font files; the default font is used`); families.push(input.defaultFont?.family ?? "Inter Variable"); continue; }
     families.push(f.family); itemIds.push(f.itemId);
-    for (const file of f.files.slice(0, 4)) addFace(f.family, file.file, file.format, file.style, file.variable ? "100 900" : String(file.weight ?? 400));
+    for (const file of siteFontFiles(f.files)) addFace(f.family, file.file, file.format, file.style, siteFontWeight(file));
   }
   return { fonts: { families, faces, defaultFamily: input.defaultFont?.family ?? "Inter Variable", itemIds, ...(warnings.length ? { warnings } : {}) }, copies };
 }

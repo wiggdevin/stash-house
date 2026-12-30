@@ -279,6 +279,19 @@ describe("scroll CSS cascade", () => {
     } finally { await browser.close(); }
   }, 30_000);
 
+  it.skipIf(!testChromium())("plain text shows in the site's text font and headings in its headline font, with the runtime or without it", async () => {
+    const root = tmpDir(), font = (family: string) => { const file = join(root, `${family}.woff2`); writeFileSync(file, family); return { itemId: family, family, files: [{ file, format: "woff2" as const, style: "normal" as const, variable: false, weight: "400" }] }; };
+    const spec = { ...cSpec("scroll", `<section><h2>Head</h2><p>Text</p><b class="sc-display">Shown</b><i class="font-display">Picked</i></section>`), fontItemIds: ["Head", "Text"] }, browser = await launchSiteBrowser();
+    try {
+      const tab = await browser.newPage();
+      for (const mode of ["scroll", "static"] as const) {
+        const { outDir } = await buildRev({ ...spec, mode }, { root, dir: mode, fonts: [font("Head"), font("Text")] });
+        await tab.goto(`file://${join(outDir, "index.html")}`);
+        expect(await tab.evaluate(`["h2", "p", ".sc-display", ".font-display"].map((s) => getComputedStyle(document.querySelector(s)).fontFamily.split(",")[0])`), mode).toEqual(["Head", "Text", mode === "scroll" ? "Head" : "Text", "Head"]);
+      }
+    } finally { await browser.close(); }
+  }, 30_000);
+
   it.skipIf(!testChromium())("a scene opens on its first step before the runtime arrives, follows the scroll after it, and hides nothing without script", async () => {
     const step = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage relative"><h2 class="opacity-[calc(1_-_var(--sc-p))]">First</h2><h3 class="opacity-[var(--sc-p)]">Second</h3></div></section>`;
     const spec = cSpec("scroll", step), { outDir } = await buildRev(spec), browser = await launchSiteBrowser();

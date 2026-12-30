@@ -14,7 +14,7 @@ export type OverlayLaunch = (opts: { executablePath: string; timeout: number }) 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export function overlayHtml(o: Pick<ClipOverlay, "text" | "fontSize" | "color" | "position">, size: { width: number; height: number }, font?: OverlayFont): string {
-  const face = font ? `@font-face{font-family:"ClipFont";src:url(data:font/${font.format === "truetype" ? "ttf" : font.format === "opentype" ? "otf" : font.format};base64,${font.bytes.toString("base64")}) format("${font.format}");font-display:block}` : "";
+  const face = font ? `@font-face{font-family:"ClipFont";src:url(data:font/${font.format === "truetype" ? "ttf" : font.format === "opentype" ? "otf" : font.format};base64,${font.bytes.toString("base64")}) format("${font.format}");font-weight:${CAPTION_WEIGHT};font-display:block}` : "";
   const family = font ? `"ClipFont", ${CAPTION_FALLBACK}` : CAPTION_FALLBACK;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${face}\nhtml,body{margin:0;width:${size.width}px;height:${size.height}px;background:transparent;overflow:hidden}\nbody{display:flex;flex-direction:column;justify-content:${captionAlign(o.position)};align-items:center;box-sizing:border-box;padding:${captionPadding(size)}px}\np{margin:0;max-width:${CAPTION_WIDTH};text-align:center;font-family:${family};font-size:${o.fontSize}px;line-height:${CAPTION_LINE_HEIGHT};font-weight:${CAPTION_WEIGHT};color:${o.color};\nwhite-space:pre-wrap;overflow-wrap:anywhere;text-shadow:${captionShadow((n) => `${n}px`)}}\n</style></head><body><p>${esc(o.text)}</p></body></html>`;
 }
