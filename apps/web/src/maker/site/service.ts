@@ -232,7 +232,7 @@ function rethrowSiteError(e: unknown, batch = false): never {
 
 const commonBuild = (makeId: string, stage: string, newMedia: string, d: SiteDeps, store: Store, files: Map<string, Set<string>>, failed: string[]) => ({
   outDir: stage, mediaDir: siteMediaDir(makeId), resolveMedia: writeResolver(d, store, files),
-  defaultFont: defaultFontOf(d), tailwindDir: d.tailwindDir ?? siteTailwindDir(), encodeScrub: scrubEncoder(makeId, d, failed), encodePlay: (file: string) => encodePlayVideo(file, siteScrubCacheDir(makeId)), newMediaDir: newMedia,
+  defaultFont: defaultFontOf(d), tailwindDir: d.tailwindDir ?? siteTailwindDir(), encodeScrub: scrubEncoder(makeId, d, failed), encodePlay: (file: string, opts?: { lighten?: boolean }) => encodePlayVideo(file, siteScrubCacheDir(makeId), opts), newMediaDir: newMedia,
 });
 
 export async function buildSiteRev(storeScope: StoreScope, makeId: string, specIn: SiteSpec, opts: { expectRev?: number; source?: "spec" | "canvas"; deps?: SiteDeps; agent?: boolean } = {}): Promise<SiteWriteResponse> {

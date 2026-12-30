@@ -742,7 +742,9 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     resolveMedia = (ref, slot = "any") => {
       if (!resolved.has(mediaBindingKey(ref, slot))) return null;
       const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined;
-      return file ? { file, bytes: statSync(file).size, scrubReady: true } : raw(ref, slot);
+      if (file) return { file, bytes: statSync(file).size, scrub: "ready" };
+      const found = raw(ref, slot);
+      return found && scrubRefs.has(refKey(ref)) ? { ...found, scrub: "failed" } : found;
     };
   }
 
