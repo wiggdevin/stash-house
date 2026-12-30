@@ -10,14 +10,29 @@ import type { LiveMotionLoop } from "./loop";
 import type { LiveMotionRun } from "./runner";
 
 const KEY = Symbol.for("stash.motion-layer"), RUN_DIR = /^mr_[a-f0-9]{32}$/, PID_FILE = /^pids-mr_[a-f0-9]{32}$/, JOB_DIR = /^mj_[a-f0-9]{32}$/;
-/** The jobs of this process (jobs.ts): one at work, those that wait for their turn, and how to end them. */
-export interface MotionJobs { busy: boolean; waiting: Set<() => void>; live: Set<AbortController>; kill: Set<() => void> }
+export type MotionJobLane = "heavy" | "interactive";
+export interface MotionJobQueue { active: number; waiting: Set<() => void> }
+/** The jobs of this process (jobs.ts): heavy (1 at a time: measure, mp4, score) and interactive (2 at a time: stills, cut), and how to end them. */
+export interface MotionJobs { heavy: MotionJobQueue; interactive: MotionJobQueue; /** Backwards-compatible alias for `heavy.active > 0`. */ busy: boolean; /** Backwards-compatible alias for `heavy.waiting`. */ waiting: Set<() => void>; live: Set<AbortController>; kill: Set<() => void> }
 export const JOBS_FOLDER = "jobs";
 interface MotionGlobals { runs: Map<string, LiveMotionRun>; /** What a person started: one or more runs, one after the other. By the id of the first. */ loops: Map<string, LiveMotionLoop>; jobs: MotionJobs; /** When this process began, read once: a later change of the wall clock must not make its own runs look older. */ since: number; opened: Set<string>; swept: boolean }
+function upgradeJobs(jobs: Partial<MotionJobs>): MotionJobs {
+  if (jobs.heavy && jobs.interactive) return jobs as MotionJobs;
+  const heavy: MotionJobQueue = { active: jobs.busy ? 1 : 0, waiting: jobs.waiting ?? new Set() };
+  const interactive: MotionJobQueue = { active: 0, waiting: new Set() };
+  const upgraded = Object.assign(jobs, { heavy, interactive, waiting: heavy.waiting, live: jobs.live ?? new Set<AbortController>(), kill: jobs.kill ?? new Set<() => void>() });
+  Object.defineProperty(upgraded, "busy", {
+    configurable: true, enumerable: true,
+    get() { return heavy.active > 0; },
+    set(v: boolean) { heavy.active = v ? Math.max(1, heavy.active) : 0; },
+  });
+  return upgraded as MotionJobs;
+}
 export function motionGlobals(): MotionGlobals {
   const g = globalThis as typeof globalThis & { [KEY]?: MotionGlobals };
-  if (g[KEY]) return g[KEY];
-  const own: MotionGlobals = (g[KEY] = { runs: new Map(), loops: new Map(), jobs: { busy: false, waiting: new Set(), live: new Set(), kill: new Set() }, since: Date.now() - process.uptime() * 1000, opened: new Set(), swept: false });
+  if (g[KEY]) { g[KEY].jobs = upgradeJobs(g[KEY].jobs); return g[KEY]; }
+  const jobs = upgradeJobs({});
+  const own: MotionGlobals = (g[KEY] = { runs: new Map(), loops: new Map(), jobs, since: Date.now() - process.uptime() * 1000, opened: new Set(), swept: false });
   // Not the ones that have ended: the numbers of their processes may belong to another program by now.
   const all = (fn: (r: LiveMotionRun) => void) => { for (const r of [...own.runs.values()]) if (r.report.settledAt === null) try { fn(r); } catch { /* the next one still has to stop */ } };
   // First the ordinary stop, before Next waits for open requests, and the loops before their runs, so that no next one starts; then, when no timer runs any more, KILL.

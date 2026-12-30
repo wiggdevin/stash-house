@@ -8,7 +8,7 @@ import { components, remix, website } from "./pages";
 import { picture } from "./picture";
 import { siteMotion } from "./site-motion";
 
-export { motionRebuild } from "./judge";
+export { CHOREOGRAPHY, motionRebuild } from "./judge";
 export { routeSkills, SKILLS_PER_MESSAGE, type SkillRequest } from "./route";
 
 const TEXT: Record<DesignSkill, string> = { app, website, brand, ad, motion, storyboard, picture, remix, components, critique, canvas, craft };

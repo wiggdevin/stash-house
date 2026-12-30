@@ -249,7 +249,8 @@ describe.skipIf(!resolveFfmpeg())("a video slot of a run", () => {
     expect(frames(fileOf(stored(p.id)), 82, 72)).toHaveLength(6);
   });
   it("waits its turn no longer than the call has, and the rest of the work is stored", async () => {
-    const p = project(undefined, film()), hold = new AbortController(), other = withMotionJob(hold.signal, () => {}, () => {}, () => new Promise((_, no) => { hold.signal.addEventListener("abort", () => no(new Error("over"))); })).catch(() => null);
+    const p = project(undefined, film()), hold = new AbortController();
+    const other = Promise.all([0, 1].map(() => withMotionJob(hold.signal, () => {}, () => {}, () => new Promise((_, no) => { hold.signal.addEventListener("abort", () => no(new Error("over"))); }), "interactive").catch(() => null)));
     const time = AbortSignal.timeout.bind(AbortSignal), spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => time(ms === 45_000 ? 500 : ms));
     try {
       const out = await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: filmed() });
