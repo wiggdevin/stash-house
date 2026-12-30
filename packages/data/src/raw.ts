@@ -17,6 +17,7 @@ const RawLibraryItemSchema = z.looseObject({
   packet: z.string().optional(), packetType: z.enum(PACKET_TYPES).optional(), assetCount: z.number().optional(),
   typefaces: z.array(z.string()).optional(), hasPrompt: z.boolean().optional(), run: z.string().optional(),
   year: z.union([z.number(), z.string()]).nullable().optional(),
+  font: z.unknown().optional(),
 });
 export type RawLibraryItem = z.infer<typeof RawLibraryItemSchema>;
 
@@ -27,6 +28,7 @@ const RawPacketAssetSchema = z.looseObject({
   file: z.string(), kind: z.string(), role: z.string().optional(), label: z.string().optional(),
   width: z.number().optional(), height: z.number().optional(), duration: z.number().optional(),
   poster: z.string().optional(), sourceUrl: z.string().optional(), chapterStart: z.number().optional(), tags: z.array(z.string()).optional(),
+  weight: z.union([z.number(), z.string()]).nullable().optional(), style: z.string().nullable().optional(), variable: z.boolean().optional(),
 });
 
 export const RawPacketSchema = z.looseObject({

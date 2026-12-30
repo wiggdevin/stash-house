@@ -237,7 +237,7 @@ describe("targeted style writes", () => {
     }, undefined, [], ["font_a", "font_b"]);
     await withFixture("<section><h1>Heading</h1></section>", async (f) => {
       const ids = ["font_1", "font_2", "font_3"];
-      const sources: SiteFontSource[] = ids.map((id) => ({ itemId: id, family: id, files: Array.from({ length: 4 }, (_, i) => { const file = join(f.root, `${id}-${i}.woff2`); writeFileSync(file, id + i); return { file, format: "woff2" as const, style: "normal" as const, variable: false, weight: 100 + i * 100 }; }) }));
+      const sources: SiteFontSource[] = ids.map((id) => ({ itemId: id, family: id, files: Array.from({ length: 4 }, (_, i) => { const file = join(f.root, `${id}-${i}.woff2`); writeFileSync(file, id + i); return { file, format: "woff2" as const, style: "normal" as const, variable: false, weight: String(100 + i * 100) }; }) }));
       const def = join(f.root, "default.woff2"); writeFileSync(def, "default");
       f.input.defaultFont = { file: def, family: "Default" }; f.input.fonts = sources;
       await expect(writeSiteChange({ ...f.input, ops: [{ op: "fonts", itemIds: ids }] })).rejects.toThrow(/more than 12 font files/);

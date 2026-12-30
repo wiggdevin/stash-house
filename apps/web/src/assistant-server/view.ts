@@ -1,5 +1,5 @@
 import { getLibrary, type Store } from "@stash/data";
-import type { Board, StashItem } from "@stash/schema";
+import type { Board, FontPick, StashItem } from "@stash/schema";
 import { summaryFromItem } from "@/library/server/catalog";
 
 export const ASSISTANT_API_VERSION = 1;
@@ -12,7 +12,14 @@ export interface AssistantRow {
   id: string; title: string; kind: string; source: string; sourceUrl: string | null; tags: string[];
   boards: { id: string; title: string }[]; colors: string[]; typefaces: string[];
   width: number | null; height: number | null; rightsBasis: string; href: string;
+  /** Fonts only: what the font is for, so the best one for a job can be chosen. */
+  font?: { score: number; roles: string[]; voice: string[]; bestFor: string[]; avoid: string[]; pairsWith: { id: string; family: string; role: string | null }[] };
 }
+const few = (list: readonly string[]) => list.slice(0, 6).map((t) => t.slice(0, 60));
+const fontRow = (f: FontPick): NonNullable<AssistantRow["font"]> => ({
+  score: f.score, roles: few(f.roles), voice: few(f.voice), bestFor: few(f.bestFor), avoid: few(f.avoid),
+  pairsWith: f.pairsWith.slice(0, 3).map((p) => ({ id: p.itemId, family: p.family.slice(0, 80), role: p.role?.slice(0, 40) ?? null })),
+});
 export function assistantRow(item: StashItem, store: Store): AssistantRow {
   const lib = getLibrary(), s = lib.summary(item.id) ?? summaryFromItem(item), srcUrl = item.provenance.sourceUrl;
   const boards = [...new Set([...item.boards, ...store.boardsOfItem(item.id)])]
@@ -24,6 +31,7 @@ export function assistantRow(item: StashItem, store: Store): AssistantRow {
     tags: item.tags.slice(0, 12).map((t) => t.slice(0, 60)), boards, colors: hexes(item.colors, 8),
     typefaces: s.typefaces.slice(0, 8).map((t) => t.slice(0, 80)), width: item.cover?.width ?? null, height: item.cover?.height ?? null,
     rightsBasis: item.rights.basis.slice(0, 40), href: `/i/${encodeURIComponent(item.id)}`,
+    ...(s.font && { font: fontRow(s.font) }),
   };
 }
 export function assistantDetail(item: StashItem, store: Store) {

@@ -6,7 +6,7 @@ export const brand = `Brand and identity
 4. Say what never changes and what may. A brand is the smallest set of rules that keeps very different things recognisable.
 5. Colour: for each one its name, value, job and rough share, and which pairs may carry text, with the contrast checked. As many as the brand's real work needs, and no more.
 6. Type: a font for each job the brand has (a big line, long reading, small facts, numbers), with sizes, line gaps and what to use when the font is missing. Show it with the brand's real words, never "Aa" alone.
-- Find the fonts with search_library (kind font-family), so they can really be used.
+- Find the fonts with search_library (kind font-family), one search per job, and choose by their font notes (roles, voice, bestFor, avoid, score) and specimens, so they can really be used.
 7. Layout: the grid, the margins and how a page is divided. Show it on one full page and one nearly empty page.
 8. Pictures: write the rule (light, distance, subject, colour) and show real examples that follow it.
 9. Voice: a few lines the brand would say, each beside one it would not.

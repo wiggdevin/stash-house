@@ -94,7 +94,7 @@ function sourceEvidence(snap: FrameSnapshot, store: Store): SourceEvidence[] {
       assertCleared(item!);
       const payload = item!.payload as FontFamilyItem["payload"], files = payload.files.map((f) => resolveLocalMedia(f.media, store, `The font "${item!.title}"`).file);
       if (!files.length) fail(422, `The font "${item!.title}" has no font file.`);
-      out.set(`font:${n.fontItemId}`, { itemId: item!.id, rights: item!.rights, files, draw: { axes: payload.axes, files: payload.files.map(({ label, style, format, variable }) => ({ label, style, format, variable })) } });
+      out.set(`font:${n.fontItemId}`, { itemId: item!.id, rights: item!.rights, files, draw: { axes: payload.axes, files: payload.files.map(({ label, style, format, variable, weight }) => ({ label, style, format, variable, ...(weight && { weight }) })) } });
     }
   }
   return [...out.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v);

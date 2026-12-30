@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX } from "@stash/schema";
-import { planSiteFonts, SiteBuildError, type PreparedFonts, type SiteBoundFonts, type SiteBuildInput, type SiteFontSource } from "./build";
+import { planSiteFonts, siteFontFiles, siteFontWeight, SiteBuildError, type PreparedFonts, type SiteBoundFonts, type SiteBuildInput, type SiteFontSource } from "./build";
 import type { SiteFontFace } from "./tailwind";
 
 const FORMAT = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" } as const;
@@ -48,17 +48,24 @@ export function prepareTargetFonts(plan: TargetFontPlan, fresh: readonly SiteFon
     families.push(family);
     const missing = [...slot.missing], replacements = new Map<SiteFontFace, SiteFontFace>();
     if (resolved && (!slot.family || missing.length)) {
-      const files = resolved.files.filter((f) => existsSync(f.file) && statSync(f.file).isFile() && f.file.toLowerCase().endsWith("." + f.format)).slice(0, 4);
+      const files = siteFontFiles(resolved.files.filter((f) => existsSync(f.file) && statSync(f.file).isFile() && f.file.toLowerCase().endsWith("." + f.format)));
       if (!files.length) throw new FontBundleError(`"${slot.id}" has no usable local font files`);
-      const descOf = (f: SiteFontSource["files"][number]): SiteFontFace => ({ family, src: "", format: FORMAT[f.format], style: f.style, weight: f.variable ? "100 900" : String(f.weight ?? 400) });
+      const descOf = (f: SiteFontSource["files"][number]): SiteFontFace => ({ family, src: "", format: FORMAT[f.format], style: f.style, weight: siteFontWeight(f) });
+      // Sites built before files carried their weight call every variable file "100 900" and every other one "400".
+      const old = (f: SiteFontSource["files"][number]): SiteFontFace => ({ ...descOf(f), weight: f.variable ? "100 900" : "400" });
+      const filesFor = (m: SiteFontFace) => {
+        const exact = files.filter((f) => descriptor(descOf(f)) === descriptor(m));
+        return exact.length ? exact : files.filter((f) => descriptor(old(f)) === descriptor(m));
+      };
       for (const f of files) {
         const face = descOf(f);
         let replace: SiteFontFace | undefined;
         if (slot.family) {
-          const i = missing.findIndex((m) => descriptor(m) === descriptor(face));
+          const i = missing.findIndex((m) => filesFor(m).includes(f));
           if (i < 0) continue;
-          if (files.filter((file) => descriptor(descOf(file)) === descriptor(face)).length !== 1) throw new FontBundleError(`cannot identify the fresh replacement face of "${slot.id}"`);
+          if (filesFor(missing[i]!).length !== 1) throw new FontBundleError(`cannot identify the fresh replacement face of "${slot.id}"`);
           [replace] = missing.splice(i, 1);
+          face.weight = replace!.weight;
         }
         sourceBytes += statSync(f.file).size;
         if (sourceBytes > max) throw new SiteBuildError("the site is larger than its byte limit");

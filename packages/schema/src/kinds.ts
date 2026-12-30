@@ -3,6 +3,7 @@ import { GenerationProvenanceSchema } from "./generation";
 import { MadeFromSchema } from "./maker/picks";
 import { AssetSchema, ChapterSchema, HexSchema, ItemRefSchema, LinkSchema, MediaRefSchema, RightsSchema, SizedMediaSchema, SwatchSchema, TypefaceSchema } from "./primitives";
 import { PACKET_TYPES } from "./mapping";
+import { FontPickSchema } from "./fonts";
 
 export const ITEM_KINDS = [
   "image", "video", "gif", "link", "font-family", "design-kit", "motion",
@@ -48,9 +49,9 @@ export const FontFamilyPayloadSchema = z.object({
   family: str, classification: strNull, designer: strNull, licence: strNull, variable: z.boolean(),
   weights: z.array(z.number()), styles: z.array(str),
   axes: z.array(z.object({ tag: str, min: z.number(), max: z.number(), default: z.number() })),
-  files: z.array(z.object({ label: str, media: MediaRefSchema, style: z.enum(["normal", "italic"]), format: z.enum(["ttf", "otf", "woff", "woff2"]), variable: z.boolean() })),
+  files: z.array(z.object({ label: str, media: MediaRefSchema, style: z.enum(["normal", "italic"]), format: z.enum(["ttf", "otf", "woff", "woff2"]), variable: z.boolean(), /** CSS font-weight, when known: "700", or "300 800" for a variable file. */ weight: str.optional() })),
   specimens: z.array(SizedMediaSchema), pairsWith: z.array(z.object({ family: str, role: strNull })),
-  cssFamily: strNull, sampleText: strNull,
+  cssFamily: strNull, sampleText: strNull, pick: FontPickSchema.optional(),
 });
 
 export const DesignKitPayloadSchema = z.object({
@@ -158,6 +159,8 @@ export const ItemSummarySchema = z.object({
   cover: SizedMediaSchema.nullable(), playable: MediaRefSchema.nullable(), source: str, sourceUrl: strNull,
   packetType: z.enum(PACKET_TYPES).nullable(), assetCount: z.number().int().nonnegative(),
   typefaces: z.array(str), hasPrompt: z.boolean(), commercialUse: z.boolean(), origin: z.enum(["library", "user", "derived"]),
+  /** Library fonts only: what the font is for and how good it is. */
+  font: FontPickSchema.optional(),
   /** Present only on enriched read projections (listings, search, similar). Absent: no insight is known. */
   insight: InsightMarkSchema.optional(),
 });

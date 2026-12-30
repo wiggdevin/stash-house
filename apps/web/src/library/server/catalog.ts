@@ -5,6 +5,7 @@ import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
 import type { ImageFeatures } from "@/insights-server/query";
 import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
+import { FONT_SHORTLIST, fontFit, fontHasRole, fontQueryWords } from "./font-search";
 import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
 import { insightRows, insightView, type InsightView } from "./insights";
 import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
@@ -333,18 +334,26 @@ export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchM
   const ctx = filterContext(store), f = resolveFilter({ ...query, q: undefined }, pillFilter(query.tab, store)), lib = getLibrary();
   const rows = baseRows(query, store).filter((s) => passes(s, f, ctx));
   const words = [...new Set(fold(query.q ?? "").split(/\s+/).filter(Boolean))];
+  // Fonts are chosen for a job, so a search for only fonts puts the best suited first instead of in library order.
+  const fontsOnly = f.kinds.size === 1 && f.kinds.has("font-family") || query.kind === "font-family";
   const titlesOf = (s: ItemSummary) => [...new Set([...s.boards, ...ctx.userBoardsOf(s.id)])].flatMap((id) => { const t = lib.board(id)?.title ?? store.getBoard(id)?.title; return t ? [t] : []; });
   const colourNames = (s: ItemSummary) => [...new Set(s.colors.flatMap((h) => { const b = bucketOf(h.slice(0, 7)); return b ? [b === "gray" ? "gray grey" : b] : []; }))];
   const scored = rows.map((s, index) => {
     const hay = `${haystack(s)} ${fold([...titlesOf(s), ...colourNames(s)].join(" "))}`, title = fold(s.title);
-    const hits = words.map((w) => hay.includes(w));
-    return { s, index, hits, matched: hits.filter(Boolean).length, inTitle: words.filter((w) => title.includes(w)).length };
+    const hits = words.map((w) => hay.includes(w) || fontHasRole(s, w));
+    const fit = fontsOnly ? fontFit(canonical(s), fontQueryWords(words), (w) => hay.includes(w), fold) : 0;
+    return { s, index, hits, matched: hits.filter(Boolean).length, inTitle: words.filter((w) => title.includes(w)).length, fit };
   });
   const terms = words.map((term, i) => ({ term, count: scored.filter((r) => r.hits[i]).length }));
   const all = scored.filter((r) => r.matched === words.length);
-  const used: SearchMatch = match === undefined && all.length === 0 && words.length >= 2 ? "any" : (match ?? "all");
+  const used: SearchMatch = match === undefined && (all.length === 0 || (fontsOnly && all.length < FONT_SHORTLIST)) && words.length >= 2 ? "any" : (match ?? "all");
   let picked = used === "all" ? all : scored.filter((r) => r.matched > 0);
   if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
+  if (fontsOnly && !query.sort) {
+    // A font with every word comes before one with some of them; the fit decides within each group.
+    const whole = (r: (typeof scored)[number]) => Number(words.length > 0 && r.matched === words.length);
+    picked = [...picked].sort((a, b) => whole(b) - whole(a) || b.fit - a.fit || a.index - b.index);
+  }
   const page = slicePage(picked.map((r) => r.s), query);
   return { ...page, match: used, terms, boardTitles: Object.fromEntries(page.items.map((s) => [s.id, titlesOf(s)])) };
 }

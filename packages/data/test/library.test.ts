@@ -16,14 +16,14 @@ beforeAll(() => {
 afterEach(() => temps.clean());
 
 describe("real library.json, packets & media containment", () => {
-  it("loads 59 boards, 2640 valid summaries, derived types, paging, and fail-loud missing home", () => {
-    expect([lib.boards().length, lib.summaries().length]).toEqual([59, 2640]);
+  it("loads 59 boards, 2686 valid summaries, derived types, paging, and fail-loud missing home", () => {
+    expect([lib.boards().length, lib.summaries().length]).toEqual([59, 2686]);
     for (const s of lib.summaries()) ItemSummarySchema.parse(s);
     for (const t of PACKET_TYPES) expect(kindForLibraryRow({ id: "x", packetType: t, mediaKind: "image" })).toBeTruthy();
-    expect(lib.boards().reduce((n, b) => n + b.itemCount, 0)).toBeGreaterThanOrEqual(2640);
+    expect(lib.boards().reduce((n, b) => n + b.itemCount, 0)).toBeGreaterThanOrEqual(2686);
 
     const page = lib.list({ limit: 10 }), fonts = lib.list({ kind: "font-family", limit: 200 });
-    expect([page.items.length, page.total, page.nextCursor]).toEqual([10, 2640, "10"]);
+    expect([page.items.length, page.total, page.nextCursor]).toEqual([10, 2686, "10"]);
     expect(fonts.total).toBeGreaterThan(0);
     expect(fonts.items.every((s) => s.kind === "font-family")).toBe(true);
 
@@ -37,7 +37,7 @@ describe("real library.json, packets & media containment", () => {
     expect(() => Library.load("/nonexistent/stash-data")).toThrow(DataHomeMissingError);
   });
 
-  it("builds every StashItem across all 1451 packets including fonts", () => {
+  it("builds every StashItem across all 1497 packets including fonts", () => {
     const failures: string[] = [];
     let packets = 0;
     for (const s of lib.summaries()) {
@@ -47,7 +47,7 @@ describe("real library.json, packets & media containment", () => {
         if (item.provenance.packetPath) packets++;
       } catch (e) { failures.push(`${s.id}: ${(e as Error).message.slice(0, 300)}`); }
     }
-    expect([failures.slice(0, 10), packets]).toEqual([[], 1451]);
+    expect([failures.slice(0, 10), packets]).toEqual([[], 1497]);
     const font = lib.list({ kind: "font-family", limit: 200 }).items.map((s) => lib.item(s.id)!).find((i) => i.kind === "font-family");
     expect(font?.kind === "font-family" && font.payload.files.length > 0).toBe(true);
   }, 120_000);

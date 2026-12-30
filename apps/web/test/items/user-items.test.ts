@@ -84,7 +84,7 @@ describe("user items & uploads API", () => {
     expect((await create({ ...validBody("image"), payload: { media: { root: "store", path: mp4Path } } })).status).toBe(400);
 
     const page = (await (await items.GET(new Request(`${base}/api/items?limit=3`))).json()) as { items: { origin: string }[]; pageInfo: { total: number } };
-    expect([page.items[0]!.origin, page.pageInfo.total]).toEqual(["user", 2640 + created.size]);
+    expect([page.items[0]!.origin, page.pageInfo.total]).toEqual(["user", 2686 + created.size]);
 
     const board = ((await (await boards.POST(send("/api/boards", "POST", { title: "Recipes" }))).json()) as { board: { id: string } }).board;
     const res = await create({ ...validBody("recipe"), boardId: board.id });
