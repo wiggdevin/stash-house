@@ -37,6 +37,12 @@ it("finds a font by its notes alone: job, character, use and the font it stands 
   expect((await search("body")).ids[0]).toBe("Quill");
 });
 
+it("reads a list with commas as the words in it", async () => {
+  const list = await search("calm, fintech"), phrase = await search("calm fintech");
+  expect(list.ids[0]).toBe("Quill"); expect(list.ids).toEqual(phrase.ids);
+  expect((await search("calm, fintech", "&kind=font-family&match=all")).ids).toEqual(["Quill"]);
+});
+
 it("puts a font below the others for a job it should be kept from", async () => {
   expect((await search("fintech")).ids).toEqual(["Quill", "Poster"]);
 });

@@ -333,9 +333,10 @@ export async function semanticSearch(query: ListItemsQuery & { q: string }, stor
 export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {
   const ctx = filterContext(store), f = resolveFilter({ ...query, q: undefined }, pillFilter(query.tab, store)), lib = getLibrary();
   const rows = baseRows(query, store).filter((s) => passes(s, f, ctx));
-  const words = [...new Set(fold(query.q ?? "").split(/\s+/).filter(Boolean))];
   // Fonts are chosen for a job, so a search for only fonts puts the best suited first instead of in library order.
   const fontsOnly = !f.impossible && f.kinds.size === 1 && f.kinds.has("font-family");
+  // A font is described in a list of words as often as in a phrase ("warm, handmade"), so its commas are no part of them.
+  const words = [...new Set(fold(query.q ?? "").split(fontsOnly ? /[^\p{L}\p{N}-]+/u : /\s+/).filter(Boolean))];
   const titlesOf = (s: ItemSummary) => [...new Set([...s.boards, ...ctx.userBoardsOf(s.id)])].flatMap((id) => { const t = lib.board(id)?.title ?? store.getBoard(id)?.title; return t ? [t] : []; });
   const colourNames = (s: ItemSummary) => [...new Set(s.colors.flatMap((h) => { const b = bucketOf(h.slice(0, 7)); return b ? [b === "gray" ? "gray grey" : b] : []; }))];
   const scored = rows.map((s, index) => {
