@@ -1,4 +1,3 @@
-import { together } from "../together";
 import { sizeFor, streamFrames, type DecodeOptions, type VideoSource } from "../measure/decode";
 import { TOLERANCE_MS, TOLERANCE_POSITION, type Mask } from "./energy";
 
@@ -74,13 +73,20 @@ function look(t: number, px: Uint8Array, before: Uint8Array | null, w: number, h
 }
 
 interface Spot { t: number; cell: number; n: number; kind: 0 | 1; solid: boolean }
+interface SeenBundle { t: number; planes: [Seen, Seen, Seen] }
 class Side {
-  buf: Seen[] = []; done = false; next = 0; private last: Uint8Array | null = null;
-  constructor(private from: AsyncGenerator<{ timeMs: number; data: Uint8Array }>, private make: (t: number, px: Uint8Array, before: Uint8Array | null) => Seen) {}
+  buf: SeenBundle[] = []; done = false; next = 0; private last: [Uint8Array, Uint8Array, Uint8Array] | null = null;
+  constructor(private from: AsyncGenerator<{ timeMs: number; data: Uint8Array }>, private n: number, private make: (t: number, px: Uint8Array, before: Uint8Array | null) => Seen) {}
   /** Reads on until a frame after `t` is in, or the video ends. */
   async upTo(t: number) { while (!this.done && !(this.buf.length && this.buf.at(-1)!.t > t)) await this.pull(); }
-  async pull() { const r = await this.from.next(); if (r.done) { this.done = true; return; } this.buf.push(this.make(r.value.timeMs, r.value.data, this.last)); this.last = r.value.data; }
-  async head(): Promise<Seen | null> { while (!this.done && this.next >= this.buf.length) await this.pull(); return this.buf[this.next] ?? null; }
+  async pull() {
+    const r = await this.from.next(); if (r.done) { this.done = true; return; }
+    const { timeMs, data } = r.value, n = this.n;
+    const raw: [Uint8Array, Uint8Array, Uint8Array] = [data.subarray(0, n), data.subarray(n, 2 * n), data.subarray(2 * n, 3 * n)];
+    const planes: [Seen, Seen, Seen] = [this.make(timeMs, raw[0], this.last?.[0] ?? null), this.make(timeMs, raw[1], this.last?.[1] ?? null), this.make(timeMs, raw[2], this.last?.[2] ?? null)];
+    this.buf.push({ t: timeMs, planes }); this.last = raw;
+  }
+  async head(): Promise<SeenBundle | null> { while (!this.done && this.next >= this.buf.length) await this.pull(); return this.buf[this.next] ?? null; }
   /** Keeps the one that is on screen at that time. */
   drop(before: number) { while (this.next > 0 && (this.buf[1]?.t ?? Infinity) <= before) { this.buf.shift(); this.next--; } }
   close() { return this.from.return(undefined); }
@@ -88,7 +94,7 @@ class Side {
 
 export interface FrameCheckInput { ref: VideoSource; got: VideoSource; masks: readonly Mask[]; /** Only frames inside these spans are judged. */ spans: readonly { startMs: number; endMs: number }[] }
 export async function checkFrames(input: FrameCheckInput, opts: DecodeOptions = {}): Promise<FrameCheck> {
-  const [grey, ...tints] = await together(opts.signal, (signal) => { const of = (pix: "gray" | "cb" | "cr") => compare(input, pix, { ...opts, signal }); return [of("gray"), of("cb"), of("cr")]; }), { w, h } = sizeFor(input.ref, WIDTH);
+  const [grey, cb, cr] = await compareAll(input, opts), { w, h } = sizeFor(input.ref, WIDTH), tints = [cb, cr];
   const diff = diffOf([...grey.found, ...tints.flatMap((t) => t.found)], input.ref, w, h);
   if (grey.found.length) await nameCauses(grey.found.slice(0, NAMED), input.ref, input.got, { width: w, height: h, pix: "gray" }, opts);
   const areas = sameCause(grey.found), hue: Found[] = [];
@@ -103,11 +109,12 @@ function diffOf(found: readonly Found[], ref: VideoSource, w: number, h: number)
   return { cols, rows, cw: CELL / w, ch: CELL / h, pixels: CELL * CELL, frameMs: ref.frameMs, at };
 }
 interface Compared { found: Found[]; film: Found[]; excluded: number; frames: number; cut: boolean }
-async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" | "cb" | "cr", opts: DecodeOptions): Promise<Compared> {
+async function compareAll({ ref, got, masks, spans }: FrameCheckInput, opts: DecodeOptions): Promise<[Compared, Compared, Compared]> {
   const { w, h } = sizeFor(ref, WIDTH), n = w * h, rx = Math.ceil(w * TOLERANCE_POSITION - EPS), ry = Math.ceil(h * TOLERANCE_POSITION - EPS), cols = Math.ceil(w / CELL), rows = Math.ceil(h / CELL), win = TOLERANCE_MS + EPS;
-  const fmt = { width: w, height: h, pix }, make = (t: number, px: Uint8Array, before: Uint8Array | null) => look(t, px, before, w, h, rx, ry), until = Math.min(ref.durationMs, got.durationMs, Math.max(...spans.map((s) => s.endMs)));
-  const a = new Side(streamFrames(ref, fmt, opts), make), b = new Side(streamFrames(got, fmt, opts), make), spots: Spot[] = [], onFilm: Spot[] = [];
-  let film: Uint8Array | null = null, hidden = 0, all = 0, frames = 0, cut = false;
+  const fmt = { width: w, height: h, pix: "planes" as const }, make = (t: number, px: Uint8Array, before: Uint8Array | null) => look(t, px, before, w, h, rx, ry), until = Math.min(ref.durationMs, got.durationMs, Math.max(...spans.map((s) => s.endMs)));
+  const a = new Side(streamFrames(ref, fmt, opts), n, make), b = new Side(streamFrames(got, fmt, opts), n, make);
+  const spots: [Spot[], Spot[], Spot[]] = [[], [], []], onFilm: [Spot[], Spot[], Spot[]] = [[], [], []], cut: [boolean, boolean, boolean] = [false, false, false];
+  let film: Uint8Array | null = null, hidden = 0, all = 0, frames = 0;
   const mask = (t: number) => {
     // A cut or a slot may land up to the tolerance away, so its cover does too.
     const on = masks.filter((m) => m.startMs - win <= t && m.endMs + win >= t).flatMap((m) => (m.at ? [t - win, t, t + win].flatMap((u) => { const b = m.at!(u); return b ? [[b.x, b.y, b.x + b.w, b.y + b.h] as const] : []; }) : [m.roi])); film = on.length ? new Uint8Array(n) : null;
@@ -116,16 +123,17 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
   // An odd size is padded to an even one with a black line on the right or below. That line is no content.
   const padded = Math.abs(got.width * ref.height - got.height * ref.width) > EPS, right = padded ? w - Math.ceil(w / got.width) - 1 : w, below = padded ? h - Math.ceil(h / got.height) - 1 : h;
   const bad = new Uint8Array(n);
-  const judge = (one: Seen, others: readonly Seen[], isRef: boolean) => {
+  const judgePlane = (k: 0 | 1 | 2, one: Seen, others: readonly Seen[], isRef: boolean) => {
     // A frame counts for as long as it is shown, and the last one for good.
     const near = others.filter((o, i) => o.t <= one.t + win && (others[i + 1]?.t ?? Infinity) > one.t - win); if (!near.length) return;
     // The levels a frame was reached through only count while that change is near enough itself.
     const levels = near.map((o) => (one.t - o.t <= win ? o.levels : o.own()));
     // The reference says what the ground is: in a render that flashes white the ground is not white.
     const base = isRef ? one.ground : near.reduce((x, o) => (Math.abs(o.t - one.t) < Math.abs(x.t - one.t) ? o : x)).ground;
-    mask(one.t); frames++; all += n; bad.fill(0);
+    if (k === 0) { frames++; all += n; }
+    bad.fill(0);
     for (let p = 0; p < n; p++) {
-      if (film?.[p]) hidden++;
+      if (k === 0 && film?.[p]) hidden++;
       const v = one.px[p]!; let ok = false;
       if (one.flat[p]) { const q = steps(Math.max(0, v - NEAR), Math.min(255, v + NEAR)); for (const l of levels) if (l[p]! & q) { ok = true; break; } }
       else { let lo = 255, hi = 0; for (const o of near) { if (o.lo[p]! < lo) lo = o.lo[p]!; if (o.hi[p]! > hi) hi = o.hi[p]!; } ok = v >= lo - NEAR && v <= hi + NEAR; }
@@ -138,7 +146,7 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
     const around = (c: number) => { const cx = c % cols, cy = (c - cx) / cols; let on = 0, of = 0; for (let y = Math.max(0, cy - 1) * CELL; y < Math.min(h, (cy + 2) * CELL); y++) for (let x = Math.max(0, cx - 1) * CELL; x < Math.min(w, (cx + 2) * CELL); x++) { of++; if (Math.abs(one.px[y * w + x]! - base) <= NEAR) on++; } return on / of; };
     for (let c = 0; c < 2 * cells; c++) if (ground[c] && around(c % cells) < 0.2) { things[c]! += ground[c]!; ground[c] = 0; }
     for (let c = 0; c < 2 * cells; c++) {
-      const into = c < cells ? spots : onFilm, cell = c % cells; if (into.length >= MOST_CELLS) { cut = true; continue; }
+      const into = c < cells ? spots[k] : onFilm[k], cell = c % cells; if (into.length >= MOST_CELLS) { cut[k] = true; continue; }
       // Ground where the other video has none means that the other video shows a thing there.
       if (things[c]) into.push({ t: one.t, cell, n: things[c]!, kind: isRef ? 0 : 1, solid: true });
       if (ground[c]) into.push({ t: one.t, cell, n: ground[c]!, kind: isRef ? 1 : 0, solid: false });
@@ -151,11 +159,17 @@ async function compare({ ref, got, masks, spans }: FrameCheckInput, pix: "gray" 
       const first = !q || (p && p.t <= q.t), one = (first ? p : q)!, own = first ? a : b, other = first ? b : a;
       if (one.t > until + win) break;
       // What the reference first shows this close to its end may be due after it. What the render then shows instead is judged by its own frames.
-      await other.upTo(one.t + win); if (inSpan(one.t) && !(own === a && one.t + win > ref.durationMs)) judge(one, other.buf, first === true || !q);
+      await other.upTo(one.t + win);
+      if (inSpan(one.t) && !(own === a && one.t + win > ref.durationMs)) {
+        mask(one.t);
+        const isRef = first === true || !q;
+        for (const k of [0, 1, 2] as const) judgePlane(k, one.planes[k], other.buf.map((o) => o.planes[k]), isRef);
+      }
       own.next++; const keep = one.t - win; a.drop(keep); b.drop(keep);
     }
   } finally { await Promise.allSettled([a.close(), b.close()]); }
-  return { found: join(spots, cols, rows, w, h), film: join(onFilm, cols, rows, w, h), excluded: all ? hidden / all : 0, frames, cut };
+  const excluded = all ? hidden / all : 0;
+  return [0, 1, 2].map((k) => ({ found: join(spots[k]!, cols, rows, w, h), film: join(onFilm[k]!, cols, rows, w, h), excluded, frames, cut: cut[k]! })) as [Compared, Compared, Compared];
 }
 
 interface Found extends Area { spots: Spot[] }

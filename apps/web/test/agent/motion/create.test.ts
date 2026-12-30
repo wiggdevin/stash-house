@@ -47,7 +47,8 @@ describe.skipIf(!resolveFfmpeg())("a new project from a video", () => {
     expect(p.brief[0]).toMatch(m.shots.some((s) => s.unmeasured.length) ? /^WHAT THE MEASURING COULD NOT READ/ : /reports nothing that it could not read/);
     expect(p.brief.slice(1).map((t) => /^.*? (overview|parts|boxes), 1 to/.exec(t.split("\n")[0]!)?.[1])).toEqual(expect.arrayContaining(["overview", "parts"]));
     expect(p.brief.every((t) => Buffer.byteLength(t) < BRIEF_PAGE_BYTES)).toBe(true);
-    expect(briefPagesNeeded(p, run(p.id).run, null).length).toBeGreaterThan(p.brief.length);
+    expect(briefPagesNeeded(p, run(p.id, { model: "gemini-4-neon-high" }).run, null).length).toBeGreaterThan(p.brief.length);
+    expect(briefPagesNeeded(p, run(p.id).run, null).length).toBeGreaterThanOrEqual(2);
     expect([left(), uploads().length, motionGlobals().jobs.busy, motionGlobals().jobs.kill.size]).toEqual([[], 2, false, 0]);
   }, 60_000);
 

@@ -23,7 +23,7 @@ export async function renderMotion(input: RenderMotionInput, deps: RenderMotionD
   await mkdir(input.framesDir, { recursive: true });
   try {
     await renderSequence({ origin: input.origin, canvasId: input.canvasId, frameId: input.frameId, snapshot: input.snapshot, poses: input.poses, width, height, fps: input.fps, frames, dir: input.framesDir, deadline, signal: input.signal, onFrame: (n) => input.onProgress?.((n / frames) * CAPTURE_SHARE) }, deps);
-    return await encodeSequence({ dir: input.framesDir, fps: input.fps, frames, width, height, tmpPath: input.tmpPath, finalPath: input.finalPath, deadline, signal: input.signal, onProgress: (p) => input.onProgress?.(CAPTURE_SHARE + p * (1 - CAPTURE_SHARE)) }, bins, deps.maxBytes);
+    return await encodeSequence({ dir: input.framesDir, fps: input.fps, frames, width, height, tmpPath: input.tmpPath, finalPath: input.finalPath, deadline, signal: input.signal, onProgress: (p) => input.onProgress?.(CAPTURE_SHARE + p * (1 - CAPTURE_SHARE)) }, bins, deps.maxBytes, "bt709");
   } finally {
     await rm(input.framesDir, { recursive: true, force: true }).catch(() => undefined);
   }

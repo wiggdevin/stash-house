@@ -7,7 +7,7 @@ import { resolveFfmpeg } from "@stash/maker/clip";
 import { resolveChromium } from "@stash/maker/export";
 import type { MotionStudioSpec } from "@stash/schema";
 import { scoreWait } from "@/agent-server/motion/calls";
-import { BRIEF_PAGE_BYTES, briefPages } from "@/agent-server/motion/brief";
+import { briefPageBytes, briefPages, runnerOf } from "@/agent-server/motion/brief";
 import { MotionRunLog, type MotionRunEvent } from "@/agent-server/motion/follow";
 import { fontFiles } from "@/agent-server/motion/fonts";
 import * as jobsModule from "@/agent-server/motion/jobs";
@@ -312,7 +312,7 @@ describe("what is said of a score", () => {
   });
   it.skipIf(!resolveFfmpeg())("puts it in the brief of a later maker and of an auditor, held to the selection, and never in a page that is too long", () => {
     const p = measured(), v = stored(p.id); motion().saveScore(p.id, 1, JSON.stringify(kept(miss)));
-    const text = (over: object) => { const r = run(p.id, { baseRevision: 1, ...over }).run, pages = briefPages(motion().project(p.id)!, r, () => motion().base(p.id, 1)); expect(Math.max(...pages.map((x) => Buffer.byteLength(x)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES); return pages.join("\n"); };
+    const text = (over: object) => { const r = run(p.id, { baseRevision: 1, ...over }).run, pages = briefPages(motion().project(p.id)!, r, () => motion().base(p.id, 1)); expect(Math.max(...pages.map((x) => Buffer.byteLength(x)))).toBeLessThanOrEqual(briefPageBytes(runnerOf(r.model))); return pages.join("\n"); };
     expect(v.revision).toBe(1);
     const maker = text({}), chosen = text({ selection: ["other"] }), auditor = text({ role: "auditor", model: "gpt-6.3-astra" });
     for (const b of [maker, auditor]) for (const c of miss.corrections) expect(b).toContain(c);

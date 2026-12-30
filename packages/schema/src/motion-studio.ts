@@ -92,6 +92,8 @@ export const MotionStudioStyleSchema = z.strictObject({
   /** Transform and perspective origin, in percent of the part. Default 50. */
   originX: z.number().min(-1000).max(1000), originY: z.number().min(-1000).max(1000), perspectiveOriginX: z.number().min(-1000).max(1000), perspectiveOriginY: z.number().min(-1000).max(1000),
   preserve3d: z.boolean(), backfaceVisibility: z.enum(["visible", "hidden"]),
+  /** Rectangular clip inset in percent of the part's box (0 to 100). Compiles to CSS clip-path: inset(T% R% B% L%). */
+  clipTop: z.number().min(0).max(100), clipRight: z.number().min(0).max(100), clipBottom: z.number().min(0).max(100), clipLeft: z.number().min(0).max(100),
 }).partial();
 export type MotionStudioStyle = z.infer<typeof MotionStudioStyleSchema>;
 
@@ -123,6 +125,7 @@ const ranges = {
   x: [-16384, 16384], y: [-16384, 16384], z: [-16384, 16384], scale: [-100, 100], scaleX: [-100, 100], scaleY: [-100, 100],
   rotate: [-36000, 36000], rotateX: [-36000, 36000], rotateY: [-36000, 36000], skewX: [-89, 89], skewY: [-89, 89],
   perspective: [0, 16384], transformPerspective: [0, 16384], opacity: [0, 1], blur: [0, 500], width: [0, 16384], height: [0, 16384], radius: [0, 16384], order: [-9999, 9999],
+  clipTop: [0, 100], clipRight: [0, 100], clipBottom: [0, 100], clipLeft: [0, 100],
 } as const satisfies Record<string, readonly [number, number]>;
 export const MOTION_STUDIO_NUMBER_PROPS = Object.keys(ranges) as (keyof typeof ranges)[];
 /** `order` is the stacking order (z-index, whole steps). `text` swaps the words at each key. Both always hold between keys. */

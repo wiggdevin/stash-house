@@ -150,6 +150,7 @@ describe.skipIf(!bins)("renderMotion (fake browser, real ffmpeg)", { timeout: 60
     const { launch } = fakeBrowser({ png: (i) => pngs[i % 2]! }), progress: number[] = [], framesDir = join(dir, ".frames-a");
     const out = await renderMotion({ origin, canvasId: "c", frameId: "f", width: 63, height: 36, durationS: 0.5, fps: 30, framesDir, tmpPath: join(dir, "a.tmp.mp4"), finalPath: join(dir, "a.mp4"), onProgress: (p) => progress.push(p) }, { launch, executablePath: "/fake", bins });
     expect(out).toMatchObject({ path: join(dir, "a.mp4"), frames: 15, width: 64, height: 36 });
+    expect(execFileSync(bins!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0", out.path], { timeout: 30_000, killSignal: "SIGKILL" }).toString().trim()).toBe("tv,bt709,bt709,bt709");
     expect(Math.abs(out.durationS - 0.5)).toBeLessThan(0.05);
     expect([existsSync(framesDir), existsSync(join(dir, "a.tmp.mp4")), progress.at(-1)]).toEqual([false, false, 1]);
     expect(progress.every((p, i) => i === 0 || p >= progress[i - 1]!)).toBe(true);

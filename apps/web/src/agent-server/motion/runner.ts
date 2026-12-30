@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { assertOutsideDataHome, MOTION_RUN_LIMITS, MotionRunError, motionRunStored, repoRoot, type MotionEnd, type MotionRun, type MotionSeat, type MotionStore, type MotionVersion } from "@stash/data";
 import { MOTION_STUDIO_LIMITS, motionModelEntry, motionRoleAllowed, type MotionMode, type MotionRunRequest, type MotionRunStatus, type MotionToolName, type StoreScope } from "@stash/schema";
 import { motionRebuild } from "@stash/agent/skills";
-import { BRIEF_PAGE_BYTES, briefPagesNeeded, HONEST, REAL_THINGS, ORIGINAL_HONEST, isFixRound } from "./brief";
+import { briefPageBytes, briefPagesNeeded, HONEST, REAL_THINGS, ORIGINAL_HONEST, isFixRound, runnerOf } from "./brief";
 import { AgentHttpError } from "../errors";
 import type { DriverRun, Sink } from "../drivers/types";
 import { createRunCredential, removeRunCredential } from "../run-credential";
@@ -85,8 +85,8 @@ export function systemRules(run: Pick<MotionRun, "role" | "selection" | "tools" 
 
 /** The ordinary budget, with room to read the whole brief once, however long it is. A page is at least half full. */
 export function callBudget(store: MotionStore, req: MotionRunRequest): number {
-  const p = store.project(req.projectId), text = [...(p?.brief ?? []), (req.baseRevision > 0 && store.version(req.projectId, req.baseRevision)?.specJson) || ""];
-  return text.reduce<number>((n, t) => n + Math.ceil(Buffer.byteLength(t) / (BRIEF_PAGE_BYTES / 2)), MOTION_RUN_LIMITS.calls);
+  const p = store.project(req.projectId), pageBytes = briefPageBytes(runnerOf(req.model)), text = [...(p?.brief ?? []), (req.baseRevision > 0 && store.version(req.projectId, req.baseRevision)?.specJson) || ""];
+  return text.reduce<number>((n, t) => n + Math.ceil(Buffer.byteLength(t) / (pageBytes / 2)), MOTION_RUN_LIMITS.calls);
 }
 
 export interface MotionRunHandle { runId: string; report: MotionReport; /** The database has the run closed, so what it left is known. Its processes may still be ending. */ closed: Promise<void>; /** Also what it stored is measured, or will not be. */ scored: Promise<void>; settled: Promise<void>; stop: LiveMotionRun["stop"] }
