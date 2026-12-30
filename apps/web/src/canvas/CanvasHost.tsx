@@ -21,6 +21,7 @@ import {
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
+import { markReceiptUndone } from "@/agent-ui/store";
 import { openCanvasChat } from "@/agent-ui/dock/canvas-draft";
 import { PIN_WIDTH } from "@/agent-ui/dock/DockShell";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
@@ -60,6 +61,7 @@ import { placeInGroups, resolveGroup, type AddSelection, type GroupResult } from
 import { TRAY_DRAG_MAX } from "@/tray/selection";
 import { cn } from "@/lib/cn";
 import { Button, EmptyState, IconButton, Tooltip } from "@/ui";
+import { AGENT_RUN_EVENT, createAgentUndo, undoAgentRun, type AgentRunNotice } from "./agent-undo";
 import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
@@ -205,6 +207,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const undo = useMemo(() => (doc ? createUndoManager(doc, LOCAL) : null), [doc]);
   useEffect(() => () => undo?.destroy(), [undo]);
   useEffect(() => (undo ? trackMembership(undo) : undefined), [undo]);
+  const agentUndo = useMemo(() => (undo ? createAgentUndo(undo) : null), [undo]);
+  useEffect(() => {
+    if (!agentUndo) return;
+    const onRun = (e: Event) => {
+      const n = (e as CustomEvent<AgentRunNotice>).detail;
+      if (n.canvasId !== canvasId) return;
+      if (n.phase === "receipt") agentUndo.receipt(n.run, n.canvas === canvasId ? n.receiptId : null);
+      else agentUndo[n.phase](n.run);
+    };
+    const onUndone = (e: Event) => { const id = (e as CustomEvent<{ receiptId?: string }>).detail?.receiptId; if (id) agentUndo.drop(id); };
+    window.addEventListener(AGENT_RUN_EVENT, onRun);
+    window.addEventListener("stash:undo-completed", onUndone);
+    return () => { window.removeEventListener(AGENT_RUN_EVENT, onRun); window.removeEventListener("stash:undo-completed", onUndone); };
+  }, [agentUndo, canvasId]);
   const cachedItem = useCallback((id: string) => queryClient.getQueryData<StashItem | null>(itemQueryKey(id)), [queryClient]);
   const fetchItems = useCallback(async (ids: readonly string[]) => {
     const got = await Promise.all(ids.map((id) => fetchItem(id)));
@@ -223,6 +239,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (!undo || !doc || undoBusy.current) return;
     const label = dir === "undo" ? "Undo" : "Redo";
     if (cbRef.current.held()) return setError(`${label} ${HELD_NOTICE}`);
+    const receiptId = dir === "undo" ? agentUndo?.next() : null;
+    if (receiptId) {
+      undoBusy.current = true; ownerGen.current++;
+      void undoAgentRun(receiptId).then((out) => {
+        if (out.state === "undone") {
+          agentUndo!.took(receiptId);
+          markReceiptUndone({ type: "canvas", canvasId }, receiptId, out.summary);
+          window.dispatchEvent(new CustomEvent("stash:undo-completed", { detail: { receiptId } }));
+        } else if (out.state === "refused") agentUndo!.drop(receiptId);
+        if (docRef.current === doc) setError(out.notice);
+      }).finally(() => { undoBusy.current = false; ownerGen.current++; cbRef.current.drainDrops(); });
+      return;
+    }
+    if (dir === "redo" && agentUndo?.noRedo()) return setError("Redo: an undone change by the agent cannot be redone. Ask the agent to make it again.");
     const take = (opts: Parameters<typeof membershipUndoProblem>[3]) => {
       if (docRef.current !== doc) return;
       if (cbRef.current.held()) return setError(`${label} ${HELD_NOTICE}`);
@@ -247,7 +277,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       },
       (err: unknown) => { if (docRef.current === doc) setError(`${label}: the library could not be read (${errMsg(err)})`); },
     ).finally(() => { undoBusy.current = false; ownerGen.current++; cbRef.current.drainDrops(); });
-  }, [doc, undo, fetchItems, cachedItem]);
+  }, [doc, undo, agentUndo, canvasId, fetchItems, cachedItem]);
 
   const dragOutSet = useMemo(() => new Set(dragOut), [dragOut]);
   const clearDragUi = useCallback(() => {

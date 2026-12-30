@@ -20,7 +20,7 @@ export interface ResolvedSource { itemId: string; part: string | null; title: st
 export const resolveLocalRef = (ref: Exclude<MediaRef, { root: "remote" }>, store: Store) =>
   ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path);
 
-const assetAt = (item: StashItem, part: string) => { const m = /^assets\[(\d+)\]$/.exec(part); return m ? item.assets[Number(m[1])] : undefined; };
+export const assetAt = (item: StashItem, part: string) => { const m = /^assets\[(\d+)\]$/.exec(part); return m ? item.assets[Number(m[1])] : undefined; };
 
 function refFor(item: StashItem, part: string | null): MediaRef | null {
   if (part) { const a = assetAt(item, part); return a ? (a.kind === "image" ? a.media : (a.kind === "gif" && (!a.poster || a.poster.root === "remote") ? a.media : (a.poster ?? null))) : part === "cover" ? (item.cover?.media ?? null) : null; }
@@ -36,6 +36,13 @@ export function resolveVideoMedia(item: StashItem, part: string | null, store: S
   if (!ref) return null;
   if (ref.root === "remote") return kind === "image" ? null : { kind: "remote" };
   try { const r = resolveLocalRef(ref, store); return VIDEO_MIMES.has(r.mime) ? { kind: "local", file: r.path, mime: r.mime } : null; } catch { return null; }
+}
+
+/** The part that holds an item's own recording, such as the film of a saved site template scrolling. Null for a clip, whose recording is the item itself, and for an item with none on this machine. */
+export function recordingOf(item: StashItem, store: Store): string | null {
+  if (resolveVideoMedia(item, null, store)) return null;
+  const n = item.assets.findIndex((a, i) => (a.kind === "video" || a.kind === "gif") && resolveVideoMedia(item, `assets[${i}]`, store)?.kind === "local");
+  return n < 0 ? null : `assets[${n}]`;
 }
 
 export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedSource {

@@ -8,7 +8,7 @@ import { plural } from "./shared";
 export { followJob, keyTiming, startedJob, trackJob, useFrameBusy } from "./key-state";
 export const RUN_ALL_LIMIT = 4;
 type RunAllState = { phase: "idle" } | { phase: "running"; total: number; waiting: number; stopping: boolean } | { phase: "refused"; message: string } | { phase: "done"; summary: string };
-type Run = { phase: "running"; keys: string[]; stopping: boolean } | { phase: "refused"; message: string } | { phase: "done"; keys: string[] };
+type Run = { phase: "running"; keys: string[]; stopping: boolean } | { phase: "refused"; message: string } | { phase: "done"; keys: string[]; page?: boolean };
 const IDLE: RunAllState = { phase: "idle" }, runnable = new Map<string, KeyCard>(), runs = new Map<string, Run>();
 const views = new Map<string, { v: number; run: Run; state: RunAllState }>(), active = new Map<string, { promise: Promise<RunAllState>; stop: AbortController }>();
 const setRun = (id: string, r: Run) => { runs.set(id, r); emit(); };
@@ -22,14 +22,15 @@ export function publishCard(cardKey: string, card: KeyCard | null): void {
 const runnableKey = (key: string) => { const s = keyState(key); return !s || (s.state === "unused" && !s.note); };
 const settled = (key: string) => { const s = keyState(key); return s?.state !== "starting" && !(s?.state === "job" && !isFinalGenStatus(s.job.status)); };
 
-function summary(keys: readonly string[]): string {
+/** A page's pictures land beside it on the canvas, so "placed" would read as already in the page. */
+function summary(keys: readonly string[], page = false): string {
   const c = { placed: 0, unplaced: 0, failed: 0, started: 0, unknown: 0, notStarted: 0, expired: 0 };
   for (const k of keys) {
     const s = keyState(k);
     if (s?.state === "job") c[!isFinalGenStatus(s.job.status) ? "started" : s.job.status !== "success" ? "failed" : s.job.landing && !s.job.landing.placed ? "unplaced" : "placed"]++;
     else c[s?.state === "unconfirmed" ? "unknown" : s?.state === "expired" ? "expired" : "notStarted"]++;
   }
-  return [c.placed && `${c.placed} placed`, c.unplaced && `${c.unplaced} made, not placed`, c.failed && `${c.failed} failed`, c.started && `${c.started} already started`, c.unknown && `${c.unknown} not confirmed`, c.notStarted && `${c.notStarted} not started`, c.expired && `${c.expired} expired`].filter(Boolean).join(", ") || "Nothing to run";
+  return [c.placed && `${c.placed} ${page ? "made and on the canvas" : "placed"}`, c.unplaced && `${c.unplaced} made, not placed`, c.failed && `${c.failed} failed`, c.started && `${c.started} already started`, c.unknown && `${c.unknown} not confirmed`, c.notStarted && `${c.notStarted} not started`, c.expired && `${c.expired} expired`].filter(Boolean).join(", ") || "Nothing to run";
 }
 
 export function runAllState(id: string): RunAllState {
@@ -39,7 +40,7 @@ export function runAllState(id: string): RunAllState {
   if (seen && seen.v === v && seen.run === run) return seen.state;
   const state: RunAllState = run.phase === "running"
     ? { phase: "running", total: run.keys.length, waiting: run.keys.filter((k) => keyState(k)?.state === "starting").length, stopping: run.stopping }
-    : run.phase === "done" ? { phase: "done", summary: summary(run.keys) } : run;
+    : run.phase === "done" ? { phase: "done", summary: summary(run.keys, run.page) } : run;
   views.set(id, { v, run, state });
   return state;
 }
@@ -49,7 +50,8 @@ export function useRunAll(id: string, cardKeys: readonly string[]) {
   return { cards: useMemo(() => joined.split(" ").flatMap((k) => runnable.get(k) ?? []).filter((c) => runnableKey(c.key)), [v, joined]), state };
 }
 
-export function runAll(id: string, cards: readonly KeyCard[], opts: { pollMs?: number; retryMs?: number; signal?: AbortSignal } = {}): Promise<RunAllState> {
+type RunAllOptions = { pollMs?: number; retryMs?: number; signal?: AbortSignal; page?: boolean };
+export function runAll(id: string, cards: readonly KeyCard[], opts: RunAllOptions = {}): Promise<RunAllState> {
   const going = active.get(id);
   if (going) return going.promise;
   const stop = new AbortController(), promise = execute(id, cards, opts, stop.signal).finally(() => { if (active.get(id)?.stop === stop) active.delete(id); });
@@ -57,10 +59,10 @@ export function runAll(id: string, cards: readonly KeyCard[], opts: { pollMs?: n
   return promise;
 }
 
-async function execute(id: string, cards: readonly KeyCard[], opts: { pollMs?: number; retryMs?: number; signal?: AbortSignal }, stop: AbortSignal): Promise<RunAllState> {
-  const { pollMs, retryMs = keyTiming.retryMs, signal } = opts, at = pageEpoch(), stopped = () => stop.aborted || !!signal?.aborted || at !== pageEpoch();
+async function execute(id: string, cards: readonly KeyCard[], opts: RunAllOptions, stop: AbortSignal): Promise<RunAllState> {
+  const { pollMs, retryMs = keyTiming.retryMs, signal, page } = opts, at = pageEpoch(), stopped = () => stop.aborted || !!signal?.aborted || at !== pageEpoch();
   const preflight = signal ? AbortSignal.any([signal, stop]) : stop, keys = cards.map((c) => c.key), offs = keys.map(watchKey), mine = cards.filter((c) => claimKey(c.key));
-  const done = (): RunAllState => (at !== pageEpoch() ? { phase: "done", summary: summary(keys) } : (setRun(id, { phase: "done", keys }), runAllState(id)));
+  const done = (): RunAllState => (at !== pageEpoch() ? { phase: "done", summary: summary(keys, page) } : (setRun(id, { phase: "done", keys, page }), runAllState(id)));
   try {
     setRun(id, { phase: "running", keys, stopping: false });
     const status = await Promise.all(mine.map((c) => timed((sig) => keyStatus(c.key, sig), preflight).catch(() => null)));

@@ -253,7 +253,7 @@ describe("audit3 miscellaneous fixes", () => {
     expect([getFrame(dRm, fSm), cRm.ctx.budget.removals]).toEqual([null, 6]);
 
     const dVf = createCanvasDoc(), fVf = createFrame(dVf, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
-    const c400 = ctxFor({ "POST /agent/view": () => [400, { error: "site requires one built site written this run without timesMs" }] }, { canvas: dVf });
+    const c400 = ctxFor({ "POST /agent/view": () => [400, { error: "site requires one site without timesMs: a selected one, or one built or changed in this chat" }] }, { canvas: dVf });
     await expect(H.view_frame(c400.ctx, { frameIds: [fVf], site: {} } as never)).rejects.toThrow(/site requires/);
     expect(c400.ctx.budget.views).toBe(0);
     const c409 = ctxFor({ "POST /agent/view": () => [409, { error: "the run has ended" }] }, { canvas: dVf });
@@ -264,7 +264,7 @@ describe("audit3 miscellaneous fixes", () => {
     const dir = mkdtempSync(join(tmpdir(), "stash-receipts-w3-")), conf = join(dir, ".gemini", "config");
     mkdirSync(conf, { recursive: true });
     const file = join(conf, `views-${randomUUID()}.sha256`);
-    writeFileSync(file, hash.repeat(MAX_VIEW_CALLS * 6), { mode: 0o600 });
+    writeFileSync(file, hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS * 2), { mode: 0o600 });
     const prev = process.env.STASH_AGY_VIEWS;
     process.env.STASH_AGY_VIEWS = file;
     try {
@@ -272,7 +272,7 @@ describe("audit3 miscellaneous fixes", () => {
       const rf = createFrame(cRec.doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
       await withMcpClient(cRec.ctx, async (client) => {
         for (let i = 0; i < SITE_REVIEW_VIEWS; i++) expect((await client.callTool({ name: "view_frame", arguments: { frameIds: [rf] } })).isError).toBeFalsy();
-        expect(readFileSync(file, "utf8")).toBe(hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS));
+        expect(readFileSync(file, "utf8")).toBe(hash.repeat(MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS * 3));
         expect((await client.callTool({ name: "view_frame", arguments: { frameIds: [rf] } })).isError).toBe(true);
       });
     } finally {

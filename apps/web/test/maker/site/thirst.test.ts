@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { resolveChromium } from "@stash/maker/export";
+import { SITE_REVIEW_VIEWS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
 import { setup, T, D, broken, hero, origin, getFrame, viewFrames } from "./scroll-lab";
 
@@ -73,11 +74,11 @@ it.skipIf(!resolveChromium())(
     const view = () => T.view_frame(f.ctx, { frameIds: [f.frameId] }) as Promise<ImageResult>;
     const first = await view();
     expect(first.images).toHaveLength(1);
-    expect(first.meta).toMatchObject({ viewsLeft: 0, siteViewsLeft: 1 });
+    expect(first.meta).toMatchObject({ viewsLeft: 0, siteViewsLeft: SITE_REVIEW_VIEWS - 1 });
     await expect(T.view_items(f.ctx, {})).rejects.toThrow(/at most/);
     await expect(T.view_frame(f.ctx, { frameIds: ["other"] })).rejects.toThrow(/at most/);
     await T.rebuild_site_section(f.ctx, { makeId: f.makeId, rev: 1, key: "hero", html: hero.replace("THIRST", "New") });
-    expect((await view()).images).toHaveLength(1);
+    for (let i = 1; i < SITE_REVIEW_VIEWS; i++) expect((await view()).images).toHaveLength(1);
     await expect(view()).rejects.toThrow(/at most/);
     await expect(viewFrames(f.run, [f.frameId], origin)).rejects.toMatchObject({ status: 429 });
   },

@@ -8,7 +8,7 @@ import { dataHome, getIdentityStore, getLibrary, getStore as scopedStore, liveAg
 import { isSitePageView } from "@stash/doc";
 import { resolveFfmpeg } from "@stash/maker/clip";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError, renderPage } from "@stash/maker/export";
-import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
+import { EXPORT_LIMITS, MOTION_DEFAULTS, SITE_REVIEW_VIEWS, SitePagePathSchema, UPLOAD_MAX_BYTES, type MediaRef, type MotionWindow, type SiteFrameView, type StashItem, type StoreScope } from "@stash/schema";
 import { isRequestScopeError, RequestScopeError } from "@/lib/auth/errors";
 import { findItem } from "@/library/server/catalog";
 import { frameMotionPageUrl, sheetLayout } from "@/library/server/export/frame-motion-html";
@@ -16,12 +16,14 @@ import { posterLookup, readFrame, type FrameSnapshot } from "@/library/server/ex
 import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { positionSite, type SiteFacts } from "@/maker/site/position";
+import { pageSheet, SHEET_SIDE, sheetScale, type PageSheet } from "@/maker/site/page-sheet";
 import { siteReviews } from "@/maker/site/review";
 import { EphemeralExpired, readRunAttachment } from "@/ephemeral/media";
 import { AgentHttpError } from "./errors";
+import { longPageOf, longPageSheet, type LongPage } from "./long-page";
 import { sampleMotion, VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS, type MotionEvidence } from "./motion-samples";
 import { IMAGE_MIN_SIDE, inspectImage } from "./providers/types";
-import { resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
+import { assetAt, recordingOf, resolveItemImage, resolveLocalRef, resolveVideoMedia, VIEW_IMAGE_MIMES } from "./sources";
 import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
@@ -35,10 +37,10 @@ const VIEW_MAX_INPUT_BYTES = 60 * 1024 * 1024, VIEW_FRAME_CALL_MS = 40_000, SIPS
 const NOT_SEEN = "you did not see it", SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
 const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
-interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
-interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string }[]; }
+interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; /** The part to ask for with a motion window, on a still of an item that also has a film of it. */ recording?: string; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
+interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string; again?: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
-interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string }[]; }
+interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string; again?: string }[]; }
 interface FrameViewDeps { read?: (canvasId: string, frameId: string) => Promise<FrameSnapshot | null>; render?: typeof renderPage; mediaBytes?: (run: LiveRun, snap: FrameSnapshot) => number; }
 
 const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -176,9 +178,19 @@ function acceptJpeg(
   return { width: info.width, height: info.height, mimeType: info.mime as "image/jpeg" | "image/png", data: Buffer.from(img).toString("base64"), bytes: bytes + img.byteLength };
 }
 
+/** Room one long page may always use, so a full call skips it to the next call rather than showing it unreadably small. */
+const LONG_PAGE_MIN_BYTES = 180_000;
+const CLIP_KINDS: ReadonlySet<string> = new Set(["video", "motion", "gif"]);
+/** A reason with the words that send the agent back for another look. Only the agent package says them, and only while such a look is left. */
+type Hinted = readonly [reason: string, again?: string];
+const AGAIN = "View it in another call", LATE: Hinted = ["this view ran out of time", "Retry in another call"], FULL = "the byte cap for one call is reached";
+const NOT_LONG: Hinted = ["stops works only on a long picture, which this is not", `${AGAIN} without stops`];
+const marked = (reason: string, again?: string) => ({ reason, ...(again ? { again } : {}) });
+
+/** `shrink` is for tests: a caller that brings its own gets exactly that for every still, long pages included. */
 export async function viewItems(
-  storeScope: StoreScope, run: LiveRun, items: readonly { itemId: string; part?: string | null; motion?: MotionWindow }[],
-  shrink: (file: string, signal?: AbortSignal) => Promise<Uint8Array> = downscale, signal?: AbortSignal,
+  storeScope: StoreScope, run: LiveRun, items: readonly { itemId: string; part?: string | null; motion?: MotionWindow; stops?: number[] }[],
+  shrink?: (file: string, signal?: AbortSignal) => Promise<Uint8Array>, signal?: AbortSignal,
 ): Promise<ViewResult> {
   const authority = () => process.env.STASH_AUTH_MODE !== "google" || !!liveAgentRun(getIdentityStore(), run.runId);
   if (!authority()) throw new RequestScopeError(403);
@@ -186,30 +198,37 @@ export async function viewItems(
   countView(run);
   const out: ViewResult = { images: [], skipped: [] }, store = scopedStore(storeScope), deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
   let bytes = 0;
-  for (const it of items.slice(0, VIEW_MAX_ITEMS)) {
+  for (const [n, it] of items.slice(0, VIEW_MAX_ITEMS).entries()) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
-    const part = it.part ?? null, skip = (reason: string) => out.skipped.push({ itemId: it.itemId, part, reason });
-    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    let part = it.part ?? null;
+    const skip = (...why: Hinted) => out.skipped.push({ itemId: it.itemId, part, ...marked(...why) });
+    if (deadline.aborted) { skip(...LATE); continue; }
     const item = findItem(it.itemId, store);
     if (!item) { skip("item not found"); continue; }
     let tempDir: string | null = null;
     try {
+      // A site template is a picture and a film of the site moving. Asked how it moves, it answers with the film.
+      const recording = part && part !== "cover" ? null : recordingOf(item, store);
+      if (it.motion && recording) part = recording;
       const video = resolveVideoMedia(item, part, store);
+      // The declared kind counts too, so a clip whose file is missing is still a clip. A clip's cover is its poster, never a page.
+      const clip = !!video || CLIP_KINDS.has((part ? assetAt(item, part)?.kind : item.kind) ?? ""), poster = clip || (part === "cover" && CLIP_KINDS.has(item.kind));
+      if (poster && it.stops) { skip(...NOT_LONG); continue; }
       const sampled = video?.kind === "local" ? await sampleMotion(video.file, it.motion, stop).catch(() => null) : null;
       assertActive(run, stop);
-      let jpeg: Uint8Array, motion: MotionEvidence | undefined;
+      let jpeg: Uint8Array | undefined, motion: MotionEvidence | undefined, longPage: ViewedImage["longPage"];
       if (sampled) ({ jpeg, motion } = sampled);
       else if (it.motion) {
-        skip(video?.kind === "local" ? "sampling this window failed or returned no frames. Retry a shorter window inside the clip" : "this window has no accessible local source. Motion was not inspected");
+        if (video?.kind === "local") skip("sampling this window failed or returned no frames", "Retry a shorter window inside the clip");
+        else skip("this window has no accessible local source. Motion was not inspected");
         continue;
       } else {
-        if (video || (!part && ["video", "motion", "gif"].includes(item.kind))) {
+        if (clip) {
           motion = {
             kind: "still",
-            reason: video?.kind === "local" ? "motion sampling failed or found only one frame (size, time or decode limit). Only a still was returned. Try a shorter motion window"
-              : video?.kind === "remote" ? "remote motion was not fetched. Only the local still was returned"
-              : "the local motion source could not be resolved. Only a still was returned",
+            ...(video?.kind === "local" ? marked("motion sampling failed or found only one frame (size, time or decode limit). Only a still was returned", "Try a shorter motion window")
+              : marked(video?.kind === "remote" ? "remote motion was not fetched. Only the local still was returned" : "the local motion source could not be resolved. Only a still was returned")),
           };
         }
         let imageFile: string;
@@ -225,27 +244,46 @@ export async function viewItems(
             tempDir = grabbed.dir; imageFile = grabbed.framePath;
           }
         }
-        jpeg = await shrink(imageFile, stop);
+        const page = shrink || poster ? null : await longPageOf(imageFile, VIEW_MAX_SIDE, VIEW_MAX_INPUT_BYTES);
+        assertActive(run, stop);
+        if (it.stops && !page) { skip(...NOT_LONG); continue; }
+        if (page) {
+          const shownStops = it.stops && [...new Set(it.stops)].sort((a, b) => a - b);
+          if (shownStops && shownStops.at(-1)! > page.stops) { skip(`this page has ${page.stops} stops`, `Ask for 1 to ${page.stops} in another call`); continue; }
+          // An even share of what is left, so one page never takes the room of the others in the call.
+          const share = Math.floor((VIEW_MAX_BYTES - bytes) / (Math.min(items.length, VIEW_MAX_ITEMS) - n));
+          try {
+            const sheet = await longPageSheet(imageFile, page, { side: VIEW_MAX_SIDE, maxBytes: Math.max(LONG_PAGE_MIN_BYTES, share) }, shownStops, stop);
+            jpeg = sheet.jpeg;
+            longPage = { ...page, columns: sheet.columns, ...(shownStops ? { shownStops } : {}) };
+          } catch (e) {
+            if (stop.aborted) throw e;
+            if (shownStops) { skip("this part of the page could not be read"); continue; }
+            console.warn("[agent] a long page could not be put on a sheet; showing it whole and small");
+          }
+        }
+        jpeg ??= await (shrink ?? downscale)(imageFile, stop);
       }
       assertActive(run, stop);
       if (!authority()) throw new RequestScopeError(403);
       const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
-      if (accepted === "cap") { skip("the byte cap for one call is reached; view it in another call"); continue; }
+      if (accepted === "cap") { skip(FULL, AGAIN); continue; }
       bytes = accepted.bytes;
-      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
+      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), ...(recording && !it.motion ? { recording } : {}), ...(longPage ? { longPage } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e) || (e instanceof AgentHttpError && e.status === 501)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
       if (!authority()) throw new RequestScopeError(403);
-      skip(deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+      if (deadline.aborted) skip(...LATE); else skip(e instanceof AgentHttpError ? e.message : "the image could not be read");
     } finally { if (tempDir) await rmDir(tempDir); }
   }
   return out;
 }
 
 interface ViewedAttachment { attachment: number; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
-interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string }[]; delivery: string; }
+/** `looksLeft` is this run's own allowance for attachments, which only the server counts. */
+interface AttachmentViewResult { images: ViewedAttachment[]; skipped: { attachment: number; reason: string; again?: string }[]; delivery: string; looksLeft: number; }
 
 /**
  * The images the user attached to this run's message, by position (1-based), downscaled like items. Only the run they
@@ -264,16 +302,16 @@ export async function viewAttachments(
   if (!held?.handles.length) throw new AgentHttpError(404, "no images are attached to this message");
   if (held.views >= VIEW_MAX_ATTACHMENT_CALLS) throw new AgentHttpError(429, `this run may view its attached images at most ${VIEW_MAX_ATTACHMENT_CALLS} times`);
   held.views++;
-  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "" }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
+  const out: AttachmentViewResult = { images: [], skipped: [], delivery: "", looksLeft: 0 }, deadline = AbortSignal.timeout(40_000), stop = stopSignal(deadline, run, signal);
   const scope = { workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId };
   let bytes = 0;
   for (const n of [...new Set(positions)]) {
     if (!authority()) throw new RequestScopeError(403);
     assertActive(run, signal);
-    const skip = (reason: string) => out.skipped.push({ attachment: n, reason });
+    const skip = (...why: Hinted) => out.skipped.push({ attachment: n, ...marked(...why) });
     const handle = held.handles[n - 1];
     if (!handle) { skip(`there is no attachment ${n}; this message has ${held.handles.length}`); continue; }
-    if (deadline.aborted) { skip("this view ran out of time. Retry in another call"); continue; }
+    if (deadline.aborted) { skip(...LATE); continue; }
     try {
       const { file } = readRunAttachment(scope, handle, run.runId);
       const jpeg = await shrink(file, stop);
@@ -281,18 +319,19 @@ export async function viewAttachments(
       if (!authority()) throw new RequestScopeError(403);
       const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
-      if (accepted === "cap") { skip(`the byte cap for one call is reached; call view_items with attachments: [${n}]`); continue; }
+      if (accepted === "cap") { skip(FULL, `Call view_items with attachments: [${n}]`); continue; }
       bytes = accepted.bytes;
       out.images.push({ attachment: n, width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
-      skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again"
-        : deadline.aborted ? "this view ran out of time. Retry in another call" : e instanceof AgentHttpError ? e.message : "the image could not be read");
+      if (deadline.aborted && !(e instanceof EphemeralExpired)) skip(...LATE);
+      else skip(e instanceof EphemeralExpired ? "this image has expired; ask the user to attach it again" : e instanceof AgentHttpError ? e.message : "the image could not be read");
     }
   }
   // Recorded only after the whole call, so a call that fails half way records nothing it did not return.
   out.delivery = `dv_${randomBytes(16).toString("hex")}`;
+  out.looksLeft = VIEW_MAX_ATTACHMENT_CALLS - held.views;
   held.deliveries.set(out.delivery, {
     positions: out.images.map((i) => i.attachment),
     hashes: out.images.map((i) => createHash("sha256").update(Buffer.from(i.data, "base64")).digest("hex")),
@@ -324,6 +363,27 @@ function siteMakeOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, expecte
   return expected ? (make.rev === expected.rev ? expected : undefined) : make.rev >= 1 ? { makeId: make.id, rev: make.rev } : undefined;
 }
 
+/** A screen of a phone app: a page view of an app this run wrote or may read, at the version it wrote or read. */
+function appScreenOf(run: LiveRun, snap: FrameSnapshot, canvasId: string, reviews: ReadonlyMap<string, { makeId: string; rev: number }>) {
+  const f = snap.frame;
+  if (f.makeType !== "site" || !isSitePageView(f) || f.device !== "iphone" || !f.makeId || !SitePagePathSchema.safeParse(f.sitePage).success) return undefined;
+  const make = new MakeStore(scopedStore(run.storeScope)).get(f.makeId);
+  if (!make || make.canvasId !== canvasId || make.makeType !== "site" || !make.frameId || make.rev < 1) return undefined;
+  const grant = reviews.get(make.frameId) ?? run.siteReads?.get(make.frameId);
+  if (grant ? grant.makeId !== make.id || grant.rev !== make.rev : !run.canvasSiteReads) return undefined;
+  return { ownerId: make.frameId, makeId: make.id, rev: make.rev, file: `${f.sitePage}.html` };
+}
+
+/** Reserved views are for the run's own work: every frame is a site it wrote, or a screen of an app it wrote. */
+async function builtThisRun(run: LiveRun, frameIds: readonly string[], canvasId: string, wrote: ReadonlyMap<string, { makeId: string; rev: number }>, read: typeof readFrame): Promise<boolean> {
+  for (const id of new Set(frameIds)) {
+    if (wrote.has(id)) continue;
+    const snap = await read(canvasId, id).catch(() => null), screen = snap?.frame.id === id ? appScreenOf(run, snap, canvasId, wrote) : undefined;
+    if (!screen || !wrote.has(screen.ownerId)) return false;
+  }
+  return true;
+}
+
 export async function viewFrames(
   run: LiveRun, frameIds: readonly string[], origin: string, deps: FrameViewDeps = {},
   signal?: AbortSignal, timesMs?: number[], siteView?: SiteFrameView,
@@ -334,26 +394,39 @@ export async function viewFrames(
   if (!canvasId) throw new AgentHttpError(403, "view_frame works only in a canvas chat");
   if (timesMs && frameIds.length !== 1) throw new AgentHttpError(400, "give exactly one frameId when sampling motion");
   const reviews = siteReviews(run), review = !timesMs && frameIds.length === 1 ? reviews.frames.get(frameIds[0]!) : undefined;
-  if (siteView && !review) throw new AgentHttpError(400, "site requires one built site written this run without timesMs");
-  if (review && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS) reviews.used++; else countView(run);
+  // A closer look goes wherever the first screen may: a site this run wrote, or one it was given to read.
+  if (siteView && !review && (timesMs || frameIds.length !== 1 || !(run.siteReads?.has(frameIds[0]!) || run.canvasSiteReads))) throw new AgentHttpError(400, "site requires one site without timesMs: a selected one, or one built or changed in this chat");
+  if (!timesMs && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS && reviews.frames.size) {
+    reviews.used++;
+    if (!await builtThisRun(run, frameIds, canvasId, reviews.frames, deps.read ?? readFrame)) { reviews.used--; countView(run); }
+    assertActive(run, signal);
+  } else countView(run);
   const deadline = AbortSignal.timeout(VIEW_FRAME_CALL_MS), stop = stopSignal(deadline, run, signal);
   const out: FrameViewResult = { images: [], skipped: [] };
   let bytes = 0;
   for (const frameId of [...new Set(frameIds)].slice(0, VIEW_MAX_FRAMES)) {
     assertActive(run, signal);
-    const skip = (reason: string) => out.skipped.push({ frameId, reason });
-    if (deadline.aborted) { skip(`this call ran out of time before this frame, so ${NOT_SEEN}; view it in another call`); continue; }
+    const skip = (...why: Hinted) => out.skipped.push({ frameId, ...marked(...why) });
+    if (deadline.aborted) { skip(`this call ran out of time before this frame, so ${NOT_SEEN}`, AGAIN); continue; }
     let snap: FrameSnapshot | null;
     try { snap = await (deps.read ?? readFrame)(canvasId, frameId); }
     catch { assertActive(run, signal); skip(`the canvas could not be read for this frame, so ${NOT_SEEN}`); continue; }
     assertActive(run, signal);
     if (!snap) { skip("frame not found on this canvas"); continue; }
-    const binding = review ?? (!timesMs ? (run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
+    const binding = review ?? (!timesMs ? (reviews.frames.get(frameId) ?? run.siteReads?.get(frameId) ?? (run.canvasSiteReads ? siteMakeOf(run, snap, canvasId) : undefined)) : undefined);
     let preview: string | undefined;
     if (binding) {
       if (snap.frame.id !== frameId || !siteMakeOf(run, snap, canvasId, binding)) { skip(`the site changed since this ${review ? "run wrote it" : "turn started"}, so ${NOT_SEEN}`); continue; }
       preview = `${origin}/makes/site/${binding.makeId}/${binding.rev}/index.html`;
     }
+    if (!preview && !timesMs && snap.frame.id === frameId) {
+      const screen = appScreenOf(run, snap, canvasId, reviews.frames);
+      // The app's own frame must still be on the canvas and hold this app, as it must for a person to see the screen.
+      const owner = screen && await (deps.read ?? readFrame)(canvasId, screen.ownerId).catch(() => null);
+      assertActive(run, signal);
+      if (screen && owner && siteMakeOf(run, owner, canvasId, screen)) preview = `${origin}/makes/site/${screen.makeId}/${screen.rev}/${screen.file}`;
+    }
+    if (siteView && !binding) { skip(`site looks only at a built site's own frame, so ${NOT_SEEN}`); continue; }
     if (!preview && snap.frame.makeType === "site") {
       if (isSitePageView(snap.frame)) { skip(`a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }
       if (snap.frame.makeId) { skip(`a built site: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`); continue; }
@@ -369,31 +442,38 @@ export async function viewFrames(
     const sheet = timesMs ? sheetLayout(snap.frame, timesMs.length) : null;
     if (sheet && Math.min(sheet.tile.width, sheet.tile.height) < IMAGE_MIN_SIDE) { skip("motion tiles would be too small to see"); continue; }
     const width = siteView?.width ?? sheet?.width ?? Math.round(snap.frame.width);
-    const height = sheet?.height ?? Math.round(snap.frame.height), scale = Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
-    let facts: SiteFacts | undefined, jpeg: Uint8Array;
+    const height = sheet?.height ?? (siteView?.whole ? (width === 390 ? 844 : 900) : Math.round(snap.frame.height)), scale = siteView?.whole ? sheetScale(width, siteView.stops) : Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
+    let facts: SiteFacts | undefined, jpeg: Uint8Array, whole: PageSheet | undefined;
     try {
       const render = (url: string) => (deps.render ?? renderPage)({
         url, width, height, format: "jpg", scale, quality: 70, javaScript: !!preview,
-        ...(preview && siteView ? { positionSite: async (page: import("@stash/maker/export").PageLike) => { facts = await positionSite(page, siteView); } } : {}),
+        // Every picture of a site is taken once the page has come to rest, also when no site options were given.
+        ...(preview ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
+          if (siteView?.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops)).facts;
+          else { const seen = await positionSite(page, siteView ?? {}); if (siteView) facts = seen; }
+        } } : {}),
         settleVideo: !!sheet && snap.children.some((n) => n.type === "layer" && n.mediaKind === "video"),
       }, { signal: stop, limits: VIEW_FRAME_LIMITS });
-      if (preview) jpeg = new Uint8Array((await render(preview)).bytes);
-      else {
+      if (preview) {
+        // A finished sheet needs nothing more from the page, so a page that dies or hangs after it does not cost the sheet.
+        const shot = await render(preview).catch((e: unknown) => { if (!whole || stop.aborted) throw e; return whole; });
+        jpeg = new Uint8Array((whole as PageSheet | undefined)?.bytes ?? shot.bytes);
+      } else {
         const token = holdSnapshot(canvasId, frameId, snap);
         jpeg = new Uint8Array((await withHeld(token, () => render(timesMs ? frameMotionPageUrl(origin, canvasId, frameId, timesMs, token) : framePageUrl(origin, canvasId, frameId, undefined, token)))).bytes);
       }
     } catch (e) {
       assertActive(run, signal);
       if (e instanceof ExportUnavailableError) throw new AgentHttpError(503, "no headless browser on this machine to render frames");
-      skip(e instanceof ExportBusyError || e instanceof SnapshotLimitError ? `the renderer is busy, so ${NOT_SEEN}; try again in a moment`
-        : deadline.aborted ? `the render ran out of time, so ${NOT_SEEN}`
+      if (e instanceof ExportBusyError || e instanceof SnapshotLimitError) skip(`the renderer is busy, so ${NOT_SEEN}`, "Try again in a moment");
+      else skip(deadline.aborted ? `the render ran out of time, so ${NOT_SEEN}`
         : e instanceof ExportLimitError ? `it could not be rendered (${e.message.slice(0, 120)}), so ${NOT_SEEN}` : `it could not be rendered, so ${NOT_SEEN}`);
       continue;
     }
     assertActive(run, signal);
-    const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE + 1);
+    const accepted = acceptJpeg(jpeg, bytes, (whole ? SHEET_SIDE : VIEW_MAX_SIDE) + 1);
     if (accepted === "invalid") { skip(`the render came back empty or invalid, so ${NOT_SEEN}`); continue; }
-    if (accepted === "cap") { skip(`the byte cap for one call is reached, so ${NOT_SEEN}; view it in another call`); continue; }
+    if (accepted === "cap") { skip(`${FULL}, so ${NOT_SEEN}`, AGAIN); continue; }
     bytes = accepted.bytes;
     out.images.push({ frameId, ...(facts ? { site: facts } : {}), ...(timesMs ? { frameTimesMs: timesMs } : {}), name: snap.frame.name, width: accepted.width, height: accepted.height, mimeType: "image/jpeg", data: accepted.data });
   }

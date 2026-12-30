@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SiteSpecSchema, type SiteSpec, type SiteWriteOp } from "@stash/schema";
 import { testChromium } from "./render-tools";
 import { buildSite, writeSiteChange, type SiteFontSource, type SiteWriteInput } from "../src/site";
+import { SCENE_START_CSS } from "../src/site/scroll";
 import { elementRecords } from "../src/site/write";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -19,10 +20,11 @@ async function withFixture<T>(
 ): Promise<T> {
   const root = tmpDir("stash-style-");
   const spec = SiteSpecSchema.parse({ title: "Test", palette, fontItemIds: initialFonts, pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html }] }], ...extra });
-  for (const id of images) writeFileSync(join(root, id + ".png"), id);
+  const media = (id: string) => join(root, id + (id === "film" ? ".mp4" : ".png"));
+  for (const id of images) writeFileSync(media(id), id);
   const font = (id: string): SiteFontSource => ({ itemId: id, family: id, files: [{ file: join(root, id + ".woff2"), format: "woff2", style: "normal", variable: true }] });
   for (const id of initialFonts) writeFileSync(join(root, id + ".woff2"), id);
-  const common = { mediaDir: join(root, "media"), resolveMedia: (ref: { itemId: string }) => (images.includes(ref.itemId) ? { file: join(root, ref.itemId + ".png"), bytes: ref.itemId.length } : null), fonts: initialFonts.map(font), defaultFont: null };
+  const common = { mediaDir: join(root, "media"), resolveMedia: (ref: { itemId: string }) => (images.includes(ref.itemId) ? { file: media(ref.itemId), bytes: ref.itemId.length } : null), fonts: initialFonts.map(font), defaultFont: null };
   try {
     const b = await buildRev(spec, { ...common, root });
     const id = (tag: string, nth = 0, page = 0) => [...elementRecords(b.current[page]!.html)].filter(([, r]) => r.el.tagName === tag)[nth]![0];
@@ -46,6 +48,38 @@ async function withFixture<T>(
 }
 
 describe("targeted style writes", () => {
+  it("edits a scroll site built before scenes had a starting value, and gives it one; any other difference still asks for a rebuild", async () => {
+    await withFixture(`<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><h2 class="text-p1 opacity-[calc(1_-_var(--sc-p))]">First</h2></div></section>`, async (f) => {
+      const now = readFileSync(join(f.root, "r1", "styles.css"), "utf8"), before = now.replace(SCENE_START_CSS, "");
+      expect([now.split(SCENE_START_CSS).length, before.includes("--sc-p: 0")]).toEqual([2, false]);
+      const ops: SiteWriteOp[] = [{ op: "class", page: "index", stashId: f.id("h2"), add: ["text-p2"], remove: ["text-p1"] }];
+      f.input.currentCss = before + "/* by hand */";
+      await f.refuse(ops, "needs_rebuild", null);
+      f.input.currentCss = before;
+      expect((await f.change(ops)).css).toContain(SCENE_START_CSS);
+    }, undefined, [], [], { mode: "scroll" });
+  });
+
+  it("turns scroll scrubbing on and off on a film, with the player attributes that follow it", async () => {
+    const film = (attrs: string) => `<section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage"><video ${attrs} playsinline src="stash:film"></video></div></section>`;
+    const scrub = async (attrs: string, value: string | null) => withFixture(film(attrs), async (f) => {
+      const { html } = await f.change([{ op: "scroll", page: "index", stashId: f.id("video"), name: "data-sc-scrub", value }]);
+      const { attrs: got } = [...elementRecords(html).values()].find((r) => r.el.tagName === "video")!.el;
+      return got.map((a) => a.name).filter((n) => ["data-sc-scrub", "controls", "muted", "autoplay", "loop"].includes(n)).sort();
+    }, undefined, ["film"], [], { mode: "scroll" });
+    expect(await scrub("", "")).toEqual(["data-sc-scrub", "muted"]);
+    expect(await scrub("autoplay loop muted", "")).toEqual(["data-sc-scrub", "muted"]);
+    expect(await scrub("data-sc-scrub", null)).toEqual(["controls"]);
+  });
+  it("counts a film's size after it is made playable", async () => {
+    await withFixture(`<section><h1>Hi</h1><p>x</p></section>`, async (f) => {
+      const play = join(f.root, "play.mp4"); writeFileSync(play, "small"); writeFileSync(join(f.root, "film.mp4"), "x".repeat(400_000));
+      const ops: SiteWriteOp[] = [{ op: "section", key: "hero", html: `<section><h1>Hi</h1><video controls src="stash:film"></video></section>` }];
+      const at = { ...f.input, ops, maxBytes: 300_000 };
+      await expect(writeSiteChange({ ...at, encodePlay: async () => null })).rejects.toThrow(/byte limit/);
+      expect(await writeSiteChange({ ...at, encodePlay: async () => play })).toMatchObject({ unchanged: false });
+    }, undefined, ["film"], [], { mode: "scroll" });
+  });
   it("replaces decoded classes, refuses ineffective/conflicting/bad/no-op/cap/duplicate ops, allows distinct variants", async () => {
     await withFixture('<section><h1 class="text-5xl &#108;eading-[1.05] url(bad)">Hello</h1><p class="text-5xl">Other</p></section>', async (f) => {
       const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["text-6xl"], remove: ["text-5xl"] }]);
@@ -62,6 +96,8 @@ describe("targeted style writes", () => {
       for (const [add, remove] of [[["text-5xl"], []], [[], ["text-6xl"]], [[], ["text-bogus"]]]) await f.refuse([op(add, remove)], "no_effect");
       for (const t of ["url(bad)", 'bad"', "bad//x", "bad\\x", "x".repeat(161), "sc-new"]) await f.refuse([op([t])], "bad_value");
       for (const ops of [[op([], ["sc-stage"])], [op(["p-4", "p-4"])], [op(["text-5xl"], ["text-5xl"])]]) await f.refuse(ops, "bad_value");
+      await expect(f.change([op(["x".repeat(161)])])).rejects.toThrow(/161 characters, over the limit of 160/);
+      await expect(f.change([op(["p-4", "p-4"])])).rejects.toThrow(/"p-4" is listed twice/);
       await f.refuse([op(["p-4"]), op(["p-6"])], "collision", 1);
       expect((await f.change([{ op: "class", page: "index", stashId: f.id("p"), add: ["group", "group/name", "peer/name"] }])).html).toContain('class="group group/name peer/name"');
     });
@@ -278,6 +314,30 @@ describe("targeted style writes", () => {
   ])("V2 refuses recolor whose colour stays in %s", (cls, from) =>
     withFixture(`<section><p class="${cls}">Hi</p></section>`, (f) => f.refuse([{ op: "text", page: "index", stashId: f.id("p"), text: "Hey" }, { op: "palette", recolor: [{ from, to: "#445566" }] }], "bad_value", 1)));
 
+  it.skipIf(!testChromium())("a value too long for one class draws the same once its parts have their own names", async () => {
+    // Three values from pages the agent built, each too long as one class: layered pictures, a drawn outline and a moving corner.
+    const values = [
+      { prop: "background-image", parts: ["radial-gradient(25px 16px at 26px 50%,#D90429 95%,transparent)", "radial-gradient(25px 16px at 78px 50%,#fff 95%,transparent)", "linear-gradient(transparent 15px,#0A1F1E 15px,#0A1F1E 19px,transparent 19px)"], whole: "@,@,@" },
+      { prop: "clip-path", parts: ["line to 100% 0%,line to 100% 63%,curve to 74% 75% with 90% 85% / 85% 54%", "curve to 44% 82% with 64% 98% / 55% 65%,curve to 14% 88% with 33% 96% / 23% 63%", "curve to 0% 100% with 8% 100% / 3% 90%,close"], whole: "shape(from 0% 0%,@,@,@)" },
+      { prop: "border-radius", parts: ["calc((3 + var(--a)*2 + var(--b)*15)*var(--u))", "calc((3.5 + var(--a)*21.5 - var(--b)*17)*var(--u))"], whole: "50% / @ @ @ @" },
+    ];
+    const css = (v: string) => v.replaceAll(" ", "_"), fill = (whole: string, part: (i: number) => string, n: number) => { let i = 0; return whole.replaceAll("@", () => part(n === 2 ? Math.floor(i++ / 2) : i++)); };
+    const long = values.map((v) => `[${v.prop}:${css(fill(v.whole, (i) => v.parts[i]!, v.parts.length))}]`);
+    const split = values.map((v) => [...v.parts.map((p, i) => `[--p${i}:${css(p)}]`), `[${v.prop}:${css(fill(v.whole, (i) => `var(--p${i})`, v.parts.length))}]`].join(" "));
+    expect(long.every((c) => c.length > 160)).toBe(true);
+    const browser = await launchSiteBrowser();
+    try {
+      await withFixture(`<section class="[--a:0.4] [--b:0.7] [--u:1px]">${split.map((c) => `<p class="h-40 w-80 ${c}">x</p>`).join("")}</section>`, async (f) => {
+        const tab = await browser.newPage();
+        await tab.goto("file://" + join(f.root, "r1", "index.html"));
+        const got = await tab.evaluate(`(${JSON.stringify(values.map((v) => ({ prop: v.prop, whole: fill(v.whole, (i) => v.parts[i]!, v.parts.length) })))}).map((v, i) => {
+          const el = document.querySelectorAll("p")[i], bare = el.cloneNode(true); bare.className = "h-40 w-80"; el.after(bare); const none = getComputedStyle(bare).getPropertyValue(v.prop);
+          bare.style.setProperty(v.prop, v.whole); const want = getComputedStyle(bare).getPropertyValue(v.prop), have = getComputedStyle(el).getPropertyValue(v.prop); bare.remove(); return { same: want === have, drawn: have !== none };
+        })`);
+        expect(got).toEqual(values.map(() => ({ same: true, drawn: true })));
+      });
+    } finally { await browser.close(); }
+  }, 30_000);
   it.skipIf(!testChromium())("computed heading sizes across breakpoints and bound font families in Chromium", async () => {
     const browser = await launchSiteBrowser();
     try {

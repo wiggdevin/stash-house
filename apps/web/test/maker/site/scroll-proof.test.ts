@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { AGENT_TOOL_INPUTS, SITE_READ_MAX_BYTES } from "@stash/schema";
+import { AGENT_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_REVIEW_VIEWS } from "@stash/schema";
 import type { ImageResult } from "@stash/agent/tools";
+import type { PageLike } from "@stash/maker/export";
+import { positionSite } from "@/maker/site/position";
+import { launchSiteBrowser } from "../../../../../packages/maker/test/site-browser";
 import { setup, T, D, host, origin, broken } from "./scroll-lab";
 vi.mock("@/library/server/export/make-export", () => ({ exportMake: vi.fn() }));
 const { POST } = await import("@/app/api/makes/[makeId]/export/route");
@@ -12,14 +15,14 @@ const pin =
   '<p data-sc-cue="0 0.3">One</p><p data-sc-cue="0.3 0.6">Two</p><p data-sc-cue="0.6">Three</p>' +
   '<b data-sc-count="0 1200" data-sc-count-at="0 1" data-sc-count-linear>0</b></div></section><div class="w-[425px]">Wide</div>';
 
-it("samples the built pin at 1440 and 390 with the two remaining checks", async () => {
+it("samples the built pin at 1440 and 390 with the checks kept for built work", async () => {
   const f = setup();
   await f.write(pin);
   for (const width of [1440, 390]) {
     const input = AGENT_TOOL_INPUTS.view_frame.parse({ frameIds: [f.frameId], site: { width, act: 0, progress: 0.5 } });
     const result = (await T.view_frame(f.ctx, input)) as ImageResult;
     expect(result.meta).toMatchObject({
-      siteViewsLeft: width === 1440 ? 1 : 0,
+      siteViewsLeft: SITE_REVIEW_VIEWS - (width === 1440 ? 1 : 2),
       shown: [
         {
           site: {
@@ -34,6 +37,7 @@ it("samples the built pin at 1440 and 390 with the two remaining checks", async 
     });
     expect(result.images).toHaveLength(1);
   }
+  for (let i = 2; i < SITE_REVIEW_VIEWS; i++) await T.view_frame(f.ctx, { frameIds: [f.frameId] });
   await expect(T.view_frame(f.ctx, { frameIds: [f.frameId] })).rejects.toThrow(/at most/);
 }, 30000);
 
@@ -194,6 +198,19 @@ it.each([
   expect(shown[0]!.site.travel).toBeCloseTo(travel);
   if (note) expect(shown[0]!.site.note).toMatch(note);
   else expect(shown[0]!.site.note).toBeUndefined();
+}, 30000);
+
+it.each([
+  ["the scroll can only stop on whole pixels", 918, 0.53, "", "Scroll rounded to a whole pixel."],
+  ["the page scrolls itself back", 2700, 0.5, "addEventListener('scroll', () => scrollTo(0, 0))", "The scene did not hold the requested position."],
+] as const)("says why a scene is not where it was asked to be when %s", async (_, height, progress, script, note) => {
+  const browser = await launchSiteBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    // written by hand: a built site has no scripts of its own
+    await page.setContent(`<body style="margin:0"><section data-sc-act="pin" style="height:${height}px;--sc-p:0"></section><div style="height:3000px"></div><script>${script}</script></body>`);
+    expect((await positionSite(page as unknown as PageLike, { width: 1440, act: 0, progress })).note).toBe(note);
+  } finally { await browser.close(); }
 }, 30000);
 
 it("does not warn for explicit or default span 1.5", async () => {

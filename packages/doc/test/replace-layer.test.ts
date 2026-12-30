@@ -152,3 +152,15 @@ describe("replaceLayerItem & layerEditProblem", () => {
     }
   });
 });
+
+describe("who chose a layer's picture", () => {
+  it("is recorded when the picture changes, whoever changes it", () => {
+    const { doc, L } = canvas();
+    replaceLayerItem(doc, L, { item: A }, AGENT);
+    expect(json(doc, L)).not.toHaveProperty("itemBy");
+    replaceLayerItem(doc, L, { item: B }, AGENT);
+    expect([json(doc, L).itemBy, json(doc, L).createdBy]).toEqual([AGENT, undefined]);
+    replaceLayerItem(doc, L, { item: A }, U);
+    expect(json(doc, L).itemBy).toBe(U);
+  });
+});

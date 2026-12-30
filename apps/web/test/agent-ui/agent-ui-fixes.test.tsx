@@ -18,6 +18,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: navState.push, back: navState.back, refresh: navState.refresh }),
 }));
 
+import * as Y from "yjs";
+import { AGENT_RUN_EVENT, createAgentUndo, type AgentRunNotice } from "@/canvas/agent-undo";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { __resetClientBridge, ClientCommandBridge, executeClientCommand } from "@/agent-ui/client-bridge-ui";
@@ -181,6 +183,35 @@ describe("2. Auto-refresh on workspace mutations & keeping GlobalAgentDock mount
     window.removeEventListener("stash:workspace-mutated", onMutated);
 
     expect(events).toEqual(["create_board", "manage_saves", "create_canvas", "undo_run"]);
+  });
+
+  it("offers no earlier run to Cmd-Z once a later one changed the canvas with nothing to undo it by", async () => {
+    const um = new Y.UndoManager(createCanvasDoc().getMap("artboards")), undo = createAgentUndo(um);
+    const onRun = (ev: Event) => {
+      const n = (ev as CustomEvent<AgentRunNotice>).detail;
+      if (n.phase === "receipt") undo.receipt(n.run, n.canvas === n.canvasId ? n.receiptId : null); else undo[n.phase](n.run);
+    };
+    window.addEventListener(AGENT_RUN_EVENT, onRun);
+    const reply = (...events: object[]) => mockFetch({
+      "GET /api/agent/conversations": () => json({ conversations: [] }),
+      "POST /api/agent/chat": () => ndjson([
+        { type: "start", conversationId: CONV_ID, runId: "r1", model: "claude-opus-5-6" }, ...events, { type: "done", conversationId: CONV_ID, answer: "done" },
+      ].map((e) => `${JSON.stringify(e)}\n`).join("")),
+    });
+    const send = () => sendChat({ type: "canvas", canvasId: "main" }, "Change it", { surface: "canvas", selectedNodeIds: [], itemIds: [] });
+    const receipt = (receiptId: string) => ({ type: "receipt", receiptId, summary: "Moved 1 node", undoable: true, changeCount: 1, canvas: "main" });
+    try {
+      reply({ type: "tool_result", callId: "c1", name: "move_nodes", ok: true, summary: "moved", error: null }, receipt("rec_1"));
+      await send();
+      expect(undo.next()).toBe("rec_1");
+      reply({ type: "tool_result", callId: "c2", name: "build_site", ok: true, summary: "built", error: null, noUndo: true });
+      await send();
+      expect(undo.next()).toBeNull();
+      // a later run that can be undone is offered again
+      reply(receipt("rec_3"));
+      await send();
+      expect(undo.next()).toBe("rec_3");
+    } finally { window.removeEventListener(AGENT_RUN_EVENT, onRun); }
   });
 
   it("refreshes router and invalidates React Query on stash:workspace-mutated, and guards safely without QueryClientProvider", async () => {

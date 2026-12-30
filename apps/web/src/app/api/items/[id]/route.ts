@@ -1,5 +1,5 @@
 import { UpdateItemInputSchema, type StashItem, type StoreAgentChange } from "@stash/schema";
-import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
+import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, otherItemsHolding, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -28,6 +28,22 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
 });
 
 /**
+ * Whether a run's patch brings the item media that is another item's. No run tool hands out an upload that is on no item, so a
+ * stored path new to this item is always another item's, even one that no item holds now: a run's own edits and deletes keep the old
+ * upload for undo. A link can come from anywhere, so one is refused only while another item holds it.
+ */
+function takesMedia(store: Store, id: string, before: unknown, after: unknown): boolean {
+  const refs = (v: unknown): { root: string; ref: string }[] => {
+    if (!v || typeof v !== "object") return [];
+    const { root, path, url } = v as Record<string, unknown>;
+    const ref = root === "store" ? path : root === "remote" ? url : undefined;
+    return typeof ref === "string" ? [{ root: String(root), ref }] : Object.values(v).flatMap(refs);
+  };
+  const had = new Set(refs(before).map((r) => r.ref)), added = refs(after).filter((r) => !had.has(r.ref));
+  if (added.some((r) => r.root === "store")) return true;
+  return added.some(({ ref }) => otherItemsHolding(store, id, ref).some((item) => refs(item).some((r) => r.ref === ref)));
+}
+/**
  * Fields the owner decided in this patch: set to blank (never refill), or a title (an owner-typed title is never
  * replaced, even one equal to the page title) are marked; a field set to a value again is unmarked.
  */
@@ -51,6 +67,9 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p, store));
   if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
   const agent = agentRunIdOf(req) !== null;
+  // A run's right to use an item is by id, so it may not move another item's media behind that id.
+  if (agent && takesMedia(store, id, existing.payload, next.payload))
+    return Response.json({ error: "that media belongs to another item; a run may not move it to this one" }, { status: 403 });
   try {
     // An agent's edit commits only with its change, whose hold keeps the old uploads for undo.
     // A run's edit records the item row before and after it (a typed update_item), so its undo refuses when a person

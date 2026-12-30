@@ -37,9 +37,11 @@ describe("genui, scroll mode and inspiration schemas", () => {
     for (const [k, v, want] of [
       ["data-sc-act", "pin", true], ["data-sc-act", "javascript:x", false], ["data-sc-span", "2.5", true], ["data-sc-span", "99", false],
       ["data-sc-cue", "0.1 0.5", true], ["data-sc-cue", "0.1 0.5 0.6 0.9", true], ["data-sc-cue", "0.1 0.5 0.6 0.9 0.2", false],
-      ["data-sc-count", "0 4200", true], ["data-sc-drift", "#07090c", true], ["data-sc-drift", "red", false],
+      ["data-sc-count", "0 4200", true], ["data-sc-count", `0 1.${"0".repeat(100)}`, true], ["data-sc-count", `0 1.${"0".repeat(101)}`, false], ["data-sc-drift", "#07090c", true], ["data-sc-drift", "red", false],
       ["data-sc-in", "", true], ["data-sc-in", "yes", false],
     ] as const) expect(scrollAttrOk(k, v), `${k}=${v}`).toBe(want);
+    for (const [k, v, want] of [["data-sc-tilt", "8", true], ["data-sc-tilt", "46", false], ["data-sc-magnet", "0.3", true], ["data-sc-magnet", "2", false], ["data-sc-spotlight", "", true], ["data-sc-spotlight", "x", false], ["data-sc-in", "", true], ["toString", "", false]] as const)
+      expect([scrollAttrOk(k, v, true), scrollAttrOk(k, v)], `${k}=${v}`).toEqual([want, want && k === "data-sc-in"]);
     for (const n of ["data-sc-sequence", "data-sc-src", "data-sc-src-mobile", "data-sc-mode", "onclick", "toString"]) {
       expect(scrollAttrOk(n, "")).toBe(false); expect(Object.hasOwn(SCROLL_ALLOWED_ATTRS, n)).toBe(false);
     }

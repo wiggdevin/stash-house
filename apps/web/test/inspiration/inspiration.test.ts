@@ -49,6 +49,14 @@ describe("reading galleries", () => {
     expect(topicsOf("real estate, for a hotel")).toEqual(["property", "hospitality"]);
     expect(topicsOf("something calm")).toEqual([]);
   });
+  it("puts brand guidelines first, however they are named, and leaves other guides alone", () => {
+    expect(topicsOf("a wine app with brand guidelines")).toEqual(["guidelines", "food", "app"]);
+    for (const named of ["a brand guide", "Brand Book", "an identity manual", "brand-guides", "brand-guidelines", "brand  guidelines", "brand guidlines", "logo guidelines", "style guides", "a styleguide"]) expect(topicsOf(named), named).toEqual(["guidelines"]);
+    expect(topicsOf("a travel guide")).toEqual(["travel"]);
+    expect(topicsOf("accessibility guidelines for a wine app")).toEqual(["food", "app"]);
+    expect(topicsOf("community guidelines")).toEqual([]);
+    expect(topicsOf("a book shop")).toEqual(["shop"]);
+  });
   it("pairs each card link with its own picture, ignoring scripts, logos, ads and other links", () => {
     const rebrand = parseCards(REBRAND, "https://www.rebrand.gallery/industries/food", { detail: /^\/bento\/[^/]+$/, image: /^https:\/\/cdn\.rebrand\.gallery\/images\/(?!.*[?&]w=64\b)/, order: "link-first" }, 9);
     expect(rebrand.map((c) => [c.title, c.pageUrl, c.imageUrl])).toEqual([
@@ -97,6 +105,38 @@ describe("reading galleries", () => {
 });
 
 describe("collections", () => {
+  it("reads real guidelines when the brief asks for them, with the brief's subject beside them", async () => {
+    pages["https://www.rebrand.gallery/shots/brand-guidelines-examples"] = () => html(`<a href="/bento/harbour"><img src="https://cdn.rebrand.gallery/images/harbour.jpg?w=800"></a>`);
+    const listings: string[] = [];
+    (globalThis as Record<symbol, unknown>)[Symbol.for("stash.web-refs.client")] = { page: async (path: string) => { listings.push(path); throw new Error("refused"); } };
+    const c = await (await collect("brand guidelines for a wine bar")).json();
+    expect(asked.filter((u) => u.includes("rebrand.gallery"))).toEqual(["https://www.rebrand.gallery/shots/brand-guidelines-examples", "https://www.rebrand.gallery/industries/food"]);
+    expect(c.results.filter((r: { source: string }) => r.source === "Rebrand Gallery").map((r: { title: string; tags: string[] }) => [r.title, r.tags])).toEqual([["Cellar Wine", ["brand identity", "food"]], ["Harbour", ["brand identity", "guidelines"]], ["Northern Oil", ["brand identity", "food"]]]);
+    expect(listings).toHaveLength(1);
+    expect(listings[0]).toContain("food-drink");
+    expect(asked.filter((u) => /footer\.design|cta\.gallery/.test(u))).toEqual([]);
+    const status = Object.fromEntries(c.sources.map((s: { source: string; status: string }) => [s.source, s.status]));
+    expect(status).toMatchObject({ "Rebrand Gallery": "ok", "Footer.design": "skipped", "CTA Gallery": "skipped" });
+  });
+  it("says which of the two pages it read when the guidelines page fails", async () => {
+    const c = await (await collect("brand guidelines for a wine bar")).json();
+    const { status, detail } = c.sources.find((s: { source: string }) => s.source === "Rebrand Gallery");
+    expect(status).toBe("ok");
+    expect(detail).toMatch(/^Read \/industries\/food; \/shots\/brand-guidelines-examples: /);
+  });
+  it.each([["cannot be reached", undefined, /Rebrand Gallery \(\/shots\/brand-guidelines-examples: /], ["holds no cards", "<p>New layout</p>", /Rebrand Gallery \(The page held no cards/]])("explains an empty answer when the only page %s", async (_, body, says) => {
+    if (body) pages["https://www.rebrand.gallery/shots/brand-guidelines-examples"] = () => html(body);
+    const res = await collect("a brand book");
+    expect(res.status).toBe(502);
+    expect(JSON.stringify(await res.json())).toMatch(says);
+  });
+  it("leaves out galleries with nothing on guidelines when that is all the brief names", async () => {
+    pages["https://www.rebrand.gallery/shots/brand-guidelines-examples"] = () => html(REBRAND);
+    const c = await (await collect("a brand book")).json();
+    expect(asked).toEqual(["https://www.rebrand.gallery/shots/brand-guidelines-examples"]);
+    expect(c.results.map((r: { source: string }) => r.source)).toEqual(["Rebrand Gallery", "Rebrand Gallery"]);
+    expect(c.sources.filter((s: { status: string }) => s.status !== "skipped").map((s: { source: string }) => s.source)).toEqual(["Rebrand Gallery"]);
+  });
   it("collects, reports every source, keeps the library untouched and reads each page once", async () => {
     const items = store().listItems().length, res = await collect("a wine app"), c = await res.json();
     expect(res.status).toBe(201);

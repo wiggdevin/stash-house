@@ -8,7 +8,7 @@ import { FAKE, ndjson, parseBlock, post, readRuns, startSyncHttp, systemArg, tem
 
 const dir = tempStore("dock-intent");
 fixtureScope("intent-empty", "intent-rules", "longerr");
-const { createFrame, listFrames, placeItem, remove } = await import("@stash/doc");
+const { createFrame, listFrames, placeItem, remove, resizeFrame, showSitePages } = await import("@stash/doc");
 const { getStore, MakeStore } = await import("@stash/data");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
@@ -164,15 +164,22 @@ describe("lastBuilt follow-ups & recent search_library site sources", () => {
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
     await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [built!.id] })).rest();
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt).toMatchObject({ frameId: built!.id });
+    // A page view of a website is another selection; a screen of a phone app is the app.
+    const about = await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => showSitePages(doc, built!.id, [{ path: "about", title: "About" }], "local-user")[0]!);
+    await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [about] })).rest();
+    expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
+    await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => resizeFrame(doc, built!.id, { presetId: "site-iphone" }, "local-user"));
+    await ndjson(await send("ok", CANVAS, { conversationId, selectedNodeIds: [about] })).rest();
+    expect(parseBlock(runs().at(-1)!.stdin).lastBuilt).toMatchObject({ frameId: built!.id });
     await withFixtureDoc(srv.sync.hocuspocus, CANVAS, (doc) => remove(doc, [built!.id], "local-user"));
     await ndjson(await send("ok", CANVAS, { conversationId })).rest();
     expect(parseBlock(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
   });
 
-  it("recentSourceSet keeps last 200 unique ids and promotes repeats to the end", () => {
-    const set = recentSourceSet(fixtureScope(), [...Array.from({ length: 250 }, (_, i) => `lib-x${i}`), "lib-x10"]);
-    expect([set.size, set.has("lib-x50"), set.has("lib-x51"), [...set].at(-1)]).toEqual([200, false, true, "lib-x10"]);
-    set.add("lib-x51"); expect([set.size, [...set].at(-1)]).toEqual([200, "lib-x51"]);
+  it("recentSourceSet keeps the last 1000 unique ids, enough for every search of a long run, and promotes repeats to the end", () => {
+    const set = recentSourceSet(fixtureScope(), [...Array.from({ length: 1050 }, (_, i) => `lib-x${i}`), "lib-x10"]);
+    expect([set.size, set.has("lib-x50"), set.has("lib-x51"), [...set].at(-1)]).toEqual([1000, false, true, "lib-x10"]);
+    set.add("lib-x51"); expect([set.size, [...set].at(-1)]).toEqual([1000, "lib-x51"]);
     set.add("lib-new"); expect(set.has("lib-x52")).toBe(false);
   });
 

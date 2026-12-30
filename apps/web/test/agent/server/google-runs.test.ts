@@ -44,7 +44,8 @@ async function until(check: () => boolean) { for (let i = 0; i < 200; i++) { if 
 const credDir = () => join(dir, "agent-run-credentials");
 const openRuns = () => (getIdentityStore().db.prepare("SELECT count(*) n FROM agent_runs WHERE ended_at IS NULL").get() as { n: number }).n;
 async function opened() {
-  await until(() => existsSync(join(dir, "probe-ready")));
+  // The file exists a moment before its words do.
+  await until(() => existsSync(join(dir, "probe-ready")) && readFileSync(join(dir, "probe-ready"), "utf8").endsWith("}"));
   const files = readdirSync(credDir());
   expect(files).toHaveLength(1);
   const file = join(credDir(), files[0]!, "credential");

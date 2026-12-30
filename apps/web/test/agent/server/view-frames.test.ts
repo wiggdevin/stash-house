@@ -2,7 +2,9 @@
 import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, ChatRequest, FrameNode } from "@stash/schema";
+import type { ChatMessage, ChatRequest, FrameNode, SiteFrameView } from "@stash/schema";
+import { SITE_REVIEW_VIEWS } from "@stash/schema";
+import { siteReviews } from "@/maker/site/review";
 import { post, tempStore } from "./helpers";
 
 const dir = tempStore("view-frames");
@@ -94,7 +96,7 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
     await expect(viewFrames(capRun, ["f1"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
     await expect(viewItems(scope, capRun, [{ itemId: "x" }], async () => new Uint8Array())).rejects.toMatchObject({ status: 429 });
 
-    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy") }] });
+    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy"), again: "Try again in a moment" }] });
     await expect(viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportUnavailableError("none"); } })).rejects.toMatchObject({ status: 503 });
 
     const snaps: Record<string, ReturnType<typeof frame>> = {
@@ -202,6 +204,51 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
 });
 
 describe("POST /api/agent/view { frames }, site read grants & peer sites", () => {
+  it("shows each screen of a phone app at the version the run wrote or may read, up to three in one call", async () => {
+    const makes = new MakeStore(getStore(scope)), id = makes.ensure({ canvasId: "c1", frameId: "home", makeType: "site", title: "App" }).id;
+    makes.update(id, {}, { bumpRev: true });
+    const screen = (f: string, page?: string, extra: Partial<FrameNode> = {}) => frame(f, { makeType: "site", makeId: id, device: "iphone", width: 390, height: 844, ...(page ? { sitePage: page } : {}), ...extra } as Partial<FrameNode>);
+    const all: Record<string, ReturnType<typeof frame>> = { home: screen("home"), camera: screen("camera", "camera"), cards: screen("cards", "cards"), site: screen("site", "about", { device: undefined }), odd: screen("odd", "../x") };
+    const urls: string[] = [], deps = { read: async (_c: string, f: string) => all[f]!, render: async (q: { url: string }) => (urls.push(q.url), ok()), mediaBytes: () => 0 };
+    const snap = { frames: [{ id: "home", name: "Home", makeType: "site", makeId: id, createdBy: null, device: "iphone" }, { id: "camera", name: "Camera", makeType: "site", makeId: id, createdBy: null, device: "iphone" }], items: [] } as unknown as CanvasSnap;
+    const grants = siteReadGrants(scope, "c1", snap, [], ["camera"]);
+    expect([...grants]).toEqual([["home", { makeId: id, rev: 1 }]]);
+    const run = mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), out = await viewFrames(run, ["home", "camera", "cards"], ORIGIN, deps);
+    expect([out.skipped, out.images.map((i) => i.frameId), run.views]).toEqual([[], ["home", "camera", "cards"], 1]);
+    expect(urls).toEqual(["index", "camera", "cards"].map((p) => `${ORIGIN}/makes/site/${id}/1/${p}.html`));
+
+    urls.length = 0;
+    const no = async (r: LiveRun, f: string) => (await viewFrames(r, [f], ORIGIN, deps)).images.length;
+    // The app's own frame is gone, or holds another site: its screens no longer show.
+    const home = all.home!;
+    for (const changed of [undefined, frame("home", { makeType: "site", makeId: `m_${"9".repeat(32)}`, device: "iphone" } as Partial<FrameNode>)]) {
+      all.home = changed!;
+      expect(await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera")).toBe(0);
+    }
+    all.home = home;
+    expect(urls).toEqual([]);
+    expect([await no(mkRun(), "camera"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "site"), await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "odd")]).toEqual([0, 0, 0]);
+    makes.update(id, {}, { bumpRev: true });
+    expect([await no(mkRun("canvas:c1", ["view_frame"], { siteReads: grants }), "camera"), urls]).toEqual([0, []]);
+  });
+
+  it("keeps the last looks for sites and app screens the run built, not for anything else", async () => {
+    const makes = new MakeStore(getStore(scope)), id = makes.ensure({ canvasId: "c1", frameId: "built", makeType: "site", title: "Built" }).id;
+    makes.update(id, {}, { bumpRev: true });
+    const part = (f: string, page?: string) => frame(f, { makeType: "site", makeId: id, device: "iphone", width: 390, height: 844, ...(page ? { sitePage: page } : {}) } as Partial<FrameNode>);
+    const all: Record<string, ReturnType<typeof frame>> = { built: part("built"), scan: part("scan", "scan"), more: part("more", "more"), ad: frame("ad") };
+    const deps = { read: async (_c: string, f: string) => all[f] ?? null, render: async () => ok(), mediaBytes: () => 0 };
+    const run = mkRun("canvas:c1", ["view_frame"], { siteReads: new Map([["built", { makeId: id, rev: 1 }]]) });
+    run.views = VIEW_MAX_CALLS;
+    // Reading an app is not building it.
+    await expect(viewFrames(run, ["built"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+    siteReviews(run).frames.set("built", { makeId: id, rev: 1 });
+    for (const ids of [["ad"], ["scan", "ad"], ["gone"]]) await expect(viewFrames(run, ids, ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+    expect(siteReviews(run).used).toBe(0);
+    for (let i = 0; i < SITE_REVIEW_VIEWS; i++) expect((await viewFrames(run, ["built", "scan", "more"], ORIGIN, deps)).images.map((x) => x.frameId)).toEqual(["built", "scan", "more"]);
+    await expect(viewFrames(run, ["scan"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+  });
+
   it("renders live canvas frames, skips non-motion timed views, and enforces 403/400/429 denials before reading", async () => {
     addRun();
     const res = await call({ frames: ["f1", "other-canvas-frame"] });
@@ -227,6 +274,33 @@ describe("POST /api/agent/view { frames }, site read grants & peer sites", () =>
       reads.length = 0; expect([(await call(body)).status, reads]).toEqual([400, []]);
     }
     addRun({ views: 8 }); reads.length = 0; expect([(await call({ frames: ["f1"] })).status, reads]).toEqual([429, []]);
+  });
+
+  it("looks closely at a site the user selected before this run has changed it, and at no other site", async () => {
+    const makes = new MakeStore(getStore(scope)), make = (f: string) => { const { id } = makes.ensure({ canvasId: "c1", frameId: f, makeType: "site", title: f }); makes.update(id, {}, { bumpRev: true }); return id; };
+    const picked = make("picked"), other = make("other"), urls: string[] = [];
+    const all: Record<string, ReturnType<typeof frame>> = {
+      picked: frame("picked", { makeType: "site", makeId: picked } as Partial<FrameNode>), other: frame("other", { makeType: "site", makeId: other } as Partial<FrameNode>),
+      screen: frame("screen", { makeType: "site", makeId: picked, sitePage: "about", device: "iphone" } as Partial<FrameNode>), ad: frame("ad"),
+    };
+    // The page is drawn for real elsewhere. Here it matters which page is opened, at what size, and that it is told where to stop.
+    const deps = { read: async (_c: string, f: string) => all[f] ?? null, render: async (q: { url: string; width: number; positionSite?: unknown }) => { urls.push(`${q.url} ${q.width} ${!!q.positionSite}`); return ok(); }, mediaBytes: () => 0 };
+    const look = (run: ReturnType<typeof mkRun>, ids: string[], site: SiteFrameView = { width: 390, whole: true }) => viewFrames(run, ids, ORIGIN, deps, undefined, undefined, site);
+    const reads = () => ({ siteReads: new Map([["picked", { makeId: picked, rev: 1 }]]) }), run = mkRun("canvas:c1", ["view_frame"], reads());
+    expect([(await look(run, ["picked"])).images.map((i) => i.frameId), urls, run.views]).toEqual([["picked"], [`${ORIGIN}/makes/site/${picked}/1/index.html 390 true`], 1]);
+    urls.length = 0;
+    for (const ids of [["other"], ["screen"], ["ad"], ["picked", "other"]]) await expect(look(run, ids)).rejects.toMatchObject({ status: 400 });
+    expect([urls, run.views]).toEqual([[], 1]);
+    // It costs an ordinary look, so it never uses the ones kept for this run's own work.
+    run.views = VIEW_MAX_CALLS;
+    await expect(look(run, ["picked"])).rejects.toMatchObject({ status: 429 });
+    // A site someone changed since the message was sent is not shown as if it were the same one.
+    makes.update(picked, {}, { bumpRev: true });
+    expect((await look(mkRun("canvas:c1", ["view_frame"], reads()), ["picked"])).skipped[0]!.reason).toMatch(/^the site changed since this turn started/);
+    // A pairing that may read every site gets a reason, not a picture, for a frame that is no site of its own.
+    const peer = mkRun("canvas:c1", ["view_frame"], { canvasSiteReads: true });
+    for (const id of ["screen", "ad"]) expect((await look(peer, [id])).skipped[0]!.reason).toMatch(/^site looks only at a built site's own frame/);
+    expect([(await look(peer, ["other"])).images.length, urls]).toEqual([1, [`${ORIGIN}/makes/site/${other}/1/index.html 390 true`]]);
   });
 
   it("grants selected/own sites at pinned rev, rejects stale/rebound/ungranted/google/spent, and supports canvasSiteReads for peers", async () => {

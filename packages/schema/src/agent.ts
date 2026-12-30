@@ -7,11 +7,12 @@ import { ClientCommandSchema, type ClientCommand, WORKSPACE_AGENT_TOOL_INPUTS, W
 import { frameSize, itemId, nnInt, nodeId, part, posInt, str, trimStr } from "./maker/shared";
 import { MOTION_LIMITS } from "./maker/motion";
 import { RenderJobSchema } from "./maker/clip";
-import { SiteFrameViewSchema } from "./maker/site";
+import { SITE_CLOSE_STOPS_MAX, SiteFrameViewSchema } from "./maker/site";
 import { MakeIdSchema } from "./maker/makes";
 import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
+import { DESIGN_SKILL_NAMES } from "./design-skills";
 import { WORLD_LIMIT } from "./canvas";
 import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
@@ -157,6 +158,13 @@ export const MotionWindowSchema = z.strictObject({
 }).refine(({ startMs, endMs }) => endMs > startMs, "motion window must have positive length");
 export type MotionWindow = z.infer<typeof MotionWindowSchema>;
 
+/** Most screens a long picture is cut into, and the ones a closer look asks for (counted from 1, like a site's stops). */
+export const PICTURE_STOPS_MAX = 200;
+export const PictureStopsSchema = z.array(z.number().int().min(1).max(PICTURE_STOPS_MAX)).min(1).max(SITE_CLOSE_STOPS_MAX);
+/** One item to look at. The view_items tool and the view route both read it, so they refuse the same requests. */
+export const ViewItemSchema = z.strictObject({ itemId, part, motion: MotionWindowSchema.optional(), stops: PictureStopsSchema.optional() })
+  .refine((v) => !v.stops || !v.motion, "stops is for a long picture and motion for a clip, so give one of them");
+
 export const FRAME_MOTION_MAX_TILES = 9;
 export const FrameTimesMsSchema = z.array(z.number().int().min(0).lt(MOTION_LIMITS.maxDurationS * 1000)).min(1).max(FRAME_MOTION_MAX_TILES);
 export const APP_GUIDE_TOPICS = [
@@ -183,7 +191,7 @@ export const AGENT_TOOL_INPUTS = {
     for (const key of ["q", "kind", "kinds", "type", "sources", "colors", "tab", "sort", "match", "board", "favorite", "cursor"] as const)
       if (v[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: `similarTo combines only with limit; remove ${key}` });
   }),
-  get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional() }),
+  get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional(), docFrom: z.number().int().min(0).max(100_000_000).optional() }),
   list_boards: z.strictObject({}),
   get_canvas: z.strictObject({
     canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(),
@@ -198,6 +206,7 @@ export const AGENT_TOOL_INPUTS = {
   get_reference: z.strictObject({ nodeId }),
   get_canvas_history: z.strictObject({ threadId: convId.optional() }),
   get_app_guide: z.strictObject({ topic: z.enum(APP_GUIDE_TOPICS).optional() }),
+  get_design_skill: z.strictObject({ skill: z.enum(DESIGN_SKILL_NAMES, { error: `there is no design skill by that name. Pick one of: ${DESIGN_SKILL_NAMES.join(", ")}` }) }),
   set_reference: z.strictObject({ nodeId, note: ReferenceNoteSchema.nullable().optional(), role: ReferenceRoleSchema.nullable().optional() }),
   update_section: z.strictObject({ sectionId: nodeId, name: trimStr(GROUP_NAME_MAX).optional(), addNodeIds: nodeIds.optional(), removeNodeIds: nodeIds.optional() }),
   remove_nodes: z.strictObject({ nodeIds }),
@@ -210,7 +219,7 @@ export const AGENT_TOOL_INPUTS = {
   generate_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).max(4).optional() }),
   remix_image: z.strictObject({ ...genImgBase, sources: z.array(GenSourceSchema).min(1).max(4) }),
   view_items: z.strictObject({
-    items: z.array(z.strictObject({ itemId, part, motion: MotionWindowSchema.optional() })).min(1).max(6).optional(),
+    items: z.array(ViewItemSchema).min(1).max(6).optional(),
     attachments: z.array(z.number().int().min(1).max(AGENT_ATTACHMENTS_MAX)).min(1).max(AGENT_ATTACHMENTS_MAX).optional(),
   }),
   view_frame: z.strictObject({
@@ -285,7 +294,7 @@ export const ChatOutcomeFields = {
 };
 
 export const ChatEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional() }),
+  z.object({ type: z.literal("start"), conversationId: z.string(), runId: z.string(), model: StoredAgentModelSchema, provider: AgentProviderSchema.optional(), inspiration: AgentInspirationSchema.optional(), /** The design skills this reply works from. */ skills: z.array(z.string().max(40)).max(8).optional() }),
   z.object({ type: z.literal("tools"), tools: z.array(z.string()) }),
   z.object({ type: z.literal("text_delta"), text: z.string() }),
   z.object({ type: z.literal("text"), text: z.string() }),
@@ -294,6 +303,8 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool_result"), callId: z.string(), name: AgentToolNameSchema, ok: z.boolean(),
     summary: z.string(), error: z.string().nullable(),
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
+    /** It changed the canvas in a way no undo receipt will hold, so an earlier run is no longer the newest change. */
+    noUndo: z.literal(true).optional(),
     /**
      * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
      * malformed payload parses as absent, and so does one on any other result (a failed call, another tool), live
@@ -322,7 +333,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema,
     origin: ClientCommandOriginSchema.optional(), expiresInMs: z.number().int().min(1).max(120_000).optional(), issuedAt: z.iso.datetime().optional(),
   }),
-  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
+  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative(), undone: z.literal(true).optional(), canvas: z.string().max(64).optional() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
 

@@ -3,7 +3,7 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { getStore, ReceiptStore } from "@stash/data";
-import type { AgentContext, ChatEvent, ChatRequest, StoreScope } from "@stash/schema";
+import type { AgentContext, AgentToolName, ChatEvent, ChatRequest, StoreScope } from "@stash/schema";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, FAKE, mcpEnvOf, ndjson, post, readRuns, sleep, systemArg, tempStore } from "../agent/server/helpers";
@@ -30,8 +30,8 @@ const libraryReq = (extra: Partial<ChatRequest> = {}): ChatRequest => ({
   ...extra,
 });
 
-function makeFakeWidgetCli(filePath: string, toolName: "create_component", artifactId: string): string {
-  const payload = JSON.stringify({
+function makeFakeWidgetCli(filePath: string, toolName: AgentToolName, artifactId: string, result?: object): string {
+  const payload = JSON.stringify(result ?? {
     artifact: { id: artifactId, title: "Motion Card", version: 1, runtime: "react" },
     keyframes: 6,
   });
@@ -133,6 +133,27 @@ describe("Move 1: per-run receipt collector & SSE emission", () => {
     expect(stored?.runId).toBe(start.runId);
     expect(stored?.changes).toHaveLength(2);
   });
+
+  it("marks a canvas change that no receipt will hold, and only that", async () => {
+    const cases: [AgentToolName, object, true | undefined][] = [
+      ["build_site", { makeId: "m_1", frameId: "f_1" }, true], ["add_card", { nodeId: "n_1" }, true],
+      ["set_text", { undoRecorded: false, nodeId: "n_1" }, true], ["set_text", { nodeId: "n_1" }, undefined],
+      ["create_component", { artifact: { id: "cmp_1" }, pinned: { nodeId: "n_1" } }, true], ["create_component", { artifact: { id: "cmp_1" } }, undefined],
+      ["place_assets", { canvasId: "c_test", placed: [] }, true], ["place_assets", { canvasId: "c_other", placed: [] }, undefined],
+      ["save_web_asset", { placed: { canvasId: "c_test", nodeId: "n_1" } }, true], ["save_web_asset", { placed: { canvasId: "c_other", nodeId: "n_1" } }, undefined],
+      ["read_site", { makeId: "m_1" }, undefined], ["create_board", { id: "b_1" }, undefined],
+    ];
+    getStore(fixtureScope()).registerCanvas("c_test", "Fixture");
+    for (const [i, [name, result, want]] of cases.entries()) {
+      process.env.STASH_CLAUDE_BIN = makeFakeWidgetCli(join(dir, `fake-no-undo-${i}.mjs`), name, "", result);
+      const events: ChatEvent[] = [];
+      for await (const ev of runChat(fixtureScope(), canvasReq(), { apiBase: BASE, signal: new AbortController().signal })) events.push(ev);
+      const done = events.find((e) => e.type === "tool_result");
+      expect(done, name).toMatchObject({ name, ok: true });
+      expect(done?.type === "tool_result" && done.noUndo, `${name} ${JSON.stringify(result)}`).toBe(want);
+    }
+    // Twelve runs, each of a new script: about half a second apiece on a busy Mac.
+  }, 30_000);
 
   it("persists receipt before done on normal completion and never crashes finish() if ReceiptStore throws", async () => {
     const scope: StoreScope = fixtureScope();

@@ -1,8 +1,8 @@
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
-import { FrameNodeSchema, WORLD_LIMIT } from "@stash/schema";
+import { FrameNodeSchema, SHOT_CAPTION_BAND, WORLD_LIMIT } from "@stash/schema";
 import {
-  addShape, addText, createCanvasDoc, createFrame, createUndoManager, duplicate, entityProblem,
+  addShape, addText, createCanvasDoc, createFrame, createUndoManager, duplicate, entityProblem, FRAME_LABEL_CLEARANCE,
   getFrame, isSitePageView, listFrames, remove, setFrameMake, setParent, showSitePages,
 } from "../src/index.ts";
 import { arts, gateOf, U } from "./helpers.ts";
@@ -32,6 +32,38 @@ describe("site page-view frames", () => {
     doc.transact(() => { const m = arts(doc).get(v!)!; m.set("name", "Renamed"); m.set("left", (m.get("left") as number) + 10); }, U);
     expect(getFrame(doc, v!)!.sitePage).toBe("programs");
     expect(entityProblem("artboards", v!, getFrame(doc, v!)!)).toBeNull();
+  });
+  describe("keeps titles readable beside the row", () => {
+    /** Where the first page view lands when a frame of this kind sits `gap` above or below the spot it would take. */
+    const placed = (side: "above" | "below", gap: number, makeType: "ad" | "storyboard" = "ad") => {
+      const { doc, owner } = siteDoc(), o = getFrame(doc, owner)!, free = o.left + o.width + 80, away = o.height / 2 + gap + 300;
+      const other = getFrame(doc, createFrame(doc, { makeType, presetId: "custom", width: 600, height: 600, x: free, y: side === "above" ? o.top - away : o.top + away }, U))!;
+      showSitePages(doc, owner, PAGES.slice(0, 2), U);
+      return { left: views(doc)[0]!.left, free, past: other.left + other.width / 2 + 80 + o.width / 2 };
+    };
+    it("moves past a frame below whose title it would cover", () => {
+      const near = placed("below", 10), far = placed("below", FRAME_LABEL_CLEARANCE);
+      expect(near.left).toBe(near.past);
+      expect(far.left).toBe(far.free);
+    });
+    it("moves past a frame above that its own title would cover", () => {
+      const near = placed("above", 10), far = placed("above", FRAME_LABEL_CLEARANCE);
+      expect(near.left).toBe(near.past);
+      expect(far.left).toBe(far.free);
+    });
+    it("is not pushed aside by a layer inside another frame", () => {
+      const { doc, owner } = siteDoc(), o = getFrame(doc, owner)!, free = o.left + o.width + 80;
+      const other = createFrame(doc, { makeType: "ad", presetId: "custom", width: 600, height: 600, x: 0, y: 9000 }, U);
+      const layer = addShape(doc, { frameId: other, shape: "rect", width: 100, height: 100 }, U);
+      doc.transact(() => { arts(doc).get(layer)!.set("left", free); arts(doc).get(layer)!.set("top", 0); }, U);
+      showSitePages(doc, owner, PAGES.slice(0, 2), U);
+      expect(views(doc)[0]!.left).toBe(free);
+    });
+    it("leaves room for the caption under a storyboard shot", () => {
+      const near = placed("above", FRAME_LABEL_CLEARANCE, "storyboard"), far = placed("above", FRAME_LABEL_CLEARANCE + SHOT_CAPTION_BAND, "storyboard");
+      expect(near.left).toBe(near.past);
+      expect(far.left).toBe(far.free);
+    });
   });
   it("showSitePages lays out views, skips obstacles & existing views, respects world bounds & undo", () => {
     const { doc, owner } = siteDoc(), o = getFrame(doc, owner)!;

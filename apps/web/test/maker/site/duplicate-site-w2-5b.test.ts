@@ -13,6 +13,7 @@ initLibrary(dir);
 const { getIdentityStore, getStore, listMakeVersions, MakeStore, makePath } = await import("@stash/data");
 const { buildSiteRev, duplicateSiteRev, editSiteRev, readSiteRev, rebuildSectionRev, siteState } = await import("@/maker/site/service");
 const { agentGlobals } = await import("@/agent-server/state");
+const { siteReviews } = await import("@/maker/site/review");
 const { routePolicies } = await import("@/lib/auth/route-policy");
 const { remoteRouteDecisions: REMOTE_ROUTES } = await import("@/lib/auth/remote-routes");
 const dupRoute = await import("@/app/api/makes/[makeId]/site/duplicate/route");
@@ -210,6 +211,15 @@ describe("POST /api/makes/:makeId/site/duplicate", () => {
     try { expect((await dupRoute.POST(new Request(`${BASE}/x`, jsonInit({}, { "x-stash-agent-run": run })), routeCtx(id))).status).toBe(403); }
     finally { agentGlobals().runs.delete(run); }
     expect(makeCount()).toBe(c);
+
+    // The run that copied a site may review the copy, never the source
+    const run3 = "r_" + "7".repeat(32), copier = liveRun(run3, `canvas:${CANVAS}`);
+    agentGlobals().runs.set(run3, copier as never);
+    try {
+      const { state } = await (await dupRoute.POST(new Request(`${BASE}/api/makes/${id}/site/duplicate`, jsonInit({}, { "x-stash-agent-run": run3 })), routeCtx(id))).json();
+      expect([...siteReviews(copier as never).frames]).toEqual([[state.frameId, { makeId: state.makeId, rev: 1 }]]);
+      expect(state.makeId).not.toBe(id);
+    } finally { agentGlobals().runs.delete(run3); }
 
     // Live run succeeds; closed while waiting for lock returns 403
     const run2 = "r_" + "6".repeat(32);

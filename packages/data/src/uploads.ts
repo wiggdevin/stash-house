@@ -124,6 +124,9 @@ function collectUploads(root: unknown, out: Set<string>, strict: boolean, string
     for (const x of Object.values(o)) stack.push({ v: x, strict: top.strict });
   }
 }
+/** The other items of the workspace whose stored row holds this exact string anywhere. The caller checks where. */
+export const otherItemsHolding = (store: Store, id: string, text: string): unknown[] =>
+  store.prepare("SELECT json FROM items WHERE workspace_id=:workspace AND id<>? AND instr(json, ?) > 0").all(id, JSON.stringify(text)).map((r) => JSON.parse(String(r.json)) as unknown);
 export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
 /** What the library calls the item an upload belongs to; null when it belongs to none, or to one without a name. The first one that was saved wins. */

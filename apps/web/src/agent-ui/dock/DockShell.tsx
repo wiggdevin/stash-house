@@ -23,6 +23,7 @@ import { Button, IconButton, Tooltip } from "@/ui";
 import { frameToStop, getSession, interruptedFrame, openFrameRun, resetSession, sendBlocked, sendTarget, startChat, stopChat, type ChatSession, type FrameRun, type SendTarget, type ThreadOpKind } from "../store";
 import { turnText } from "../thread";
 import { registerDockThreadActions, type DockThreadActions } from "../thread-actions";
+import { PageSender, type PageAsk } from "../PutInPage";
 import { Collection, CollectionBar, useCollection } from "../thread/collection";
 import { coverSrc } from "../thread/ResultCard";
 import { usePictures, type DraftInput } from "./Pictures";
@@ -289,6 +290,22 @@ export function DockShell(props: DockShellProps) {
     } }, () => void done());
   };
 
+  // The picture row's button: an ordinary message about that page's frame. It leaves the draft, the picks and an armed
+  // point alone, and never becomes a frame's own chat.
+  const putInPage = ({ text, frameId, itemIds, refs }: PageAsk) => {
+    if (busy || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
+    if (!frameId) return setNotice("That page is no longer on this canvas.");
+    const { picks: _picks, siteSelection: _selection, ...context } = getContext(new Set(), null);
+    const run = startChat(scope, text, { ...context, selectedNodeIds: [frameId], itemIds }, { ...sendTarget(scope), autonomous: autonomy?.on === true }, refs);
+    if (!run) return setNotice("Not sent: the chat changed.");
+    setNotice(null); ctl.setView("thread"); dispatch({ type: "send" });
+    void run.then(({ end, withdraw, notice: n }) => {
+      if (end === "ended") return;
+      withdraw();
+      setNotice(end === "invalid" ? n ?? "Check those pictures." : end === "busy" ? "This canvas is answering in another tab." : "That chat was deleted in another tab. This is a new chat.");
+    });
+  };
+
   // Only an explicit Ask can arm a picture send. Discard the intent if the
   // draft, attachment, thread or capability changes during the upload.
   const pendingAsk = useRef<{ file: File; text: string; draft: string; target: SendTarget } | null>(null);
@@ -540,7 +557,7 @@ export function DockShell(props: DockShellProps) {
                                 switchEdge: narrow ? undefined : () => pinAt(pinBottom ? "side" : "bottom"),
                               } : undefined} onCollapse={() => collapse("collapse")} />
                             </motion.div>
-                            <Collection.Provider value={collection}><ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} />{ctl.view === "thread" && <CollectionBar key={collection.key} title={canvasTitle || "New canvas"} />}</Collection.Provider>
+                            <Collection.Provider value={collection}><PageSender.Provider value={scope.type === "canvas" ? { busy: busy || waiting || !!blocked || sendDisabled, turns: session.turns, put: putInPage } : null}><ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} /></PageSender.Provider>{ctl.view === "thread" && <CollectionBar key={collection.key} title={canvasTitle || "New canvas"} />}</Collection.Provider>
                           </motion.div>
                         )}
                       </AnimatePresence>

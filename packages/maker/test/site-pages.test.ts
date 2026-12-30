@@ -35,6 +35,19 @@ const sanOpts = (extra: Record<string, unknown> = {}) => ({ nextId: () => `s0${(
 describe("anchor ids, multi-page builds, canonical spec & section rebuilds", () => {
   it("sanitizer validates anchor-* ids, decoded values, drops forged attrs, skips dropped elements and honours taken ids", () => {
     expect(ids(sanitizeFragment(`<p id="anchor-ok">a</p><p id="contact">b</p><p id="anchor-">c</p><p id="ANCHOR-x">d</p><p id="anchor-${"a".repeat(33)}">e</p><p id="anchor-x y">f</p>`, sanOpts()).html)).toEqual(["anchor-ok"]);
+    expect(sanitizeFragment(`<p class="p-4 bg-[url(x)]">a</p>`, sanOpts()).warnings.join()).toContain("removed unsafe class names, such as bg-[url(x)]");
+    // A long class is safe but over the limit: the warning says so, with both numbers, and a repeat is dropped without a word.
+    const long = `[transform:translateX(calc(${"var(--sc-p)*1px+".repeat(12)}0px))]`, r = sanitizeFragment(`<p class="p-4 ${long} p-4 bg-[url(x)]">a</p>`, sanOpts());
+    expect(r.html).toContain('class="p-4"');
+    expect(r.warnings).toHaveLength(2);
+    expect(r.warnings[0]).toContain(`removed a class name of ${long.length} characters, over the limit of 160: [transform:translateX(`);
+    expect(r.warnings[1]).toBe("removed unsafe class names, such as bg-[url(x)]");
+    expect(sanitizeFragment(`<p class="p-4 p-4">a</p>`, sanOpts()).warnings).toEqual([]);
+    expect(sanitizeFragment(`<p class="${Array.from({ length: 122 }, (_, i) => `w-[${i}px]`).join(" ")} w-[121px]">a</p>`, sanOpts()).warnings).toEqual(["removed 2 class names: one element holds at most 120"]);
+    // Too long and unsafe is unsafe: shortening it would not save it. An example with nothing to show gives way to one that has.
+    expect(sanitizeFragment(`<p class="[content:'${"a".repeat(160)}?']">a</p>`, sanOpts()).warnings).toEqual([`removed unsafe class names, such as [content:${"a".repeat(51)}`]);
+    expect(sanitizeFragment(`<p class="; bg-[url(x)]">a</p>`, sanOpts()).warnings).toEqual(["removed unsafe class names, such as bg-[url(x)]"]);
+    expect(sanitizeFragment(`<p class=";">a</p>`, sanOpts()).warnings).toEqual(["removed unsafe class names"]);
     const enc = sanitizeFragment(`<p id="&#97;nchor-enc">a</p><p id="anchor-x&quot;onclick=&quot;x">b</p><p id="anchor-x&#10;">c</p><p id="anchor-&lt;b&gt;">d</p>`, sanOpts());
     expect([ids(enc.html), enc.html.includes('id="anchor-enc"'), enc.html.includes("onclick"), enc.html.includes("&#")]).toEqual([["anchor-enc"], true, false, false]);
     const dup = sanitizeFragment(`<p id="Anchor-a">a</p><p id="anchor-B">b</p><p id="anchor-ok" id="anchor-two">c</p><p id="bad" id="anchor-late">d</p>`, sanOpts());

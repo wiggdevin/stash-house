@@ -654,7 +654,6 @@ describe("API route hardening, receipt recording, and undo", () => {
         0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
       ]);
       const up1 = saveUpload(png, store);
-      const up2 = saveUpload(png, store);
 
       const kitItem = ((await (await itemsRoute.POST(
         jsonReq("/api/items", "POST", { kind: "prompt", title: "Kit Root", payload: { text: "kit" } }),
@@ -673,7 +672,7 @@ describe("API route hardening, receipt recording, and undo", () => {
         jsonReq(
           `/api/items/${memberItem.id}`,
           "PATCH",
-          { payload: { media: { root: "store", path: up2.path }, width: 10, height: 10 } },
+          { payload: { media: { root: "remote", url: "https://example.com/replacement.png" }, width: 10, height: 10 } },
           hdr,
         ),
         idCtx(memberItem.id),
@@ -770,6 +769,7 @@ describe("API route hardening, receipt recording, and undo", () => {
       expect(event?.type).toBe("receipt");
       if (event?.type === "receipt") {
         expect(event.undoable).toBe(false);
+        expect(event.undone).toBe(true);
       }
     });
   });

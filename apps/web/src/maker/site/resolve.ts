@@ -19,7 +19,7 @@ function siteMediaRefOf(item: StashItem, part: string | null): MediaRef | null {
     return m[1] === "cover" ? (item.cover?.media ?? null) : null;
   }
   const payload = item.payload as Record<string, unknown>;
-  return (item.kind === "image" || item.kind === "video") && payload.media && typeof payload.media === "object" ? (payload.media as MediaRef) : (item.cover?.media ?? null);
+  return (item.kind === "image" || item.kind === "video" || item.kind === "motion") && payload.media && typeof payload.media === "object" ? (payload.media as MediaRef) : (item.cover?.media ?? null);
 }
 
 export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null, store: Store, slot: MediaSlot = "any", strictImage = false): ResolvedMedia | null {

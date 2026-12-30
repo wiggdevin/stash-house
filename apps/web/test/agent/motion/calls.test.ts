@@ -13,6 +13,7 @@ import { deleteUploads, getStore, MOTION_RUN_LIMITS, MotionStore, saveUpload, up
 import { BRIEF_PAGE_BYTES, briefPages, briefPagesNeeded, FORMAT_EXAMPLE, HONEST, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS } from "@/agent-server/motion/brief";
 import { interactionWarnings } from "@/agent-server/motion/calls";
 import { toggles } from "../../../../../packages/maker/test/fixtures/motion-studio";
+import { motionRebuild } from "@stash/agent/skills";
 import { callBudget, systemRules } from "@/agent-server/motion/runner";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { editProject } from "@/agent-server/motion/projects";
@@ -405,4 +406,10 @@ describe("frame sheets", () => {
     const out = await send(run(project(undefined, clip(0.8)).id), "motion_view_frames", { timesMs: [990] });
     expect(out.text).toContain("1 = 700 ms");
   });
+});
+
+it("the advice on rebuilding a video goes to the makers that rebuild one, not to an original piece", () => {
+  const maker = run(project().id).run;
+  expect(systemRules(maker)).toContain(motionRebuild);
+  expect(systemRules(maker, "original")).not.toContain(motionRebuild);
 });

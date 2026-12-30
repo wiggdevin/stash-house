@@ -1,4 +1,4 @@
-import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, isSitePageView, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, type OpOrigin } from "@stash/doc";
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -162,6 +162,15 @@ export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { g
     ownerAutonomy: isOwnerAutonomous(ctx),
   });
 }
+/**
+ * editRefusal for a site's own frame. The screens of a phone app are page views of one site, and the person selects the
+ * screen they mean, so a selected screen counts as selecting the app.
+ */
+export function siteEditRefusal(ctx: ToolContext, doc: Doc, id: string): string | null {
+  const owner = getFrame(doc, id), selected = ctx.config.context.selectedNodeIds;
+  const screen = ctx.config.mode !== "google" && owner?.device === "iphone" && !!owner.makeId && selected.some((s) => { const v = getFrame(doc, s); return !!v && !v.locked && isSitePageView(v) && v.makeId === owner.makeId; });
+  return agentEditRefusal(doc, id, origin(ctx), screen ? [...selected, id] : selected, { ownerAutonomy: isOwnerAutonomous(ctx) });
+}
 export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly string[], suffix: string, grants?: { grantFrameIds?: readonly string[] }): void {
   const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
@@ -176,13 +185,13 @@ export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_
   if (used?.[key]) used[key] = Math.max(0, used[key]! - n);
 }
 export async function apiFetch(ctx: ToolContext, path: string, init?: RequestInit): Promise<Response> {
-  try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
+  try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable", { failure: { code: "web_api_unreachable" } }); }
 }
 async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code: typeof body?.code === "string" ? body.code : undefined, status: res.status } });
   }
   return { body: body as T, status: res.status };
 }
@@ -200,7 +209,7 @@ export async function callMade<T = any>(ctx: ToolContext, path: string, init?: R
 export function freeSpotRight(doc: Doc, width: number, height: number, gap = PLACEMENT_GAP, rowGap = 160): { x: number; y: number } {
   const obs = obstacles(doc);
   const near = obs.length ? { x: Math.max(...obs.map((b) => b.left + b.width)) + rowGap + width / 2, y: Math.min(...obs.map((b) => b.top)) + height / 2 } : { x: 0, y: 0 };
-  return findFreeCentre(doc, { near, width, height, gap });
+  return findFreeCentre(doc, { near, width, height, gap, labels: "frame" });
 }
 export async function pollRender<T extends RenderStateResponse>(
   ctx: ToolContext, leftRunning: WeakMap<object, Map<string, string>>, wait: { pollMs: number; maxMs: number },

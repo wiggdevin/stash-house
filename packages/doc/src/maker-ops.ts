@@ -5,12 +5,12 @@ import {
   LayerNodeSchema, MULTI_FRAME_MAKE_TYPES, MotionDurationSchema, MotionFpsSchema, NodeAnimSchema,
   STYLE_KEYS, ShapeNodeSchema, ShotPatchSchema, StylePatchSchema, SwatchNodeSchema, TextNodeSchema,
   WORLD_LIMIT, framePreset, isNativeNodeType,
-  type CanvasItemNode, type FrameNode, type ItemKind, type LayerNode, type MakeType, type MediaRef,
+  type AppDevice, type CanvasItemNode, type FrameNode, type ItemKind, type LayerNode, type MakeType, type MediaRef,
   type NativeNode, type NodeAnim, type PickRole, type ShapeNode, type ShotPatch, type StylePatch,
   type SwatchNode, type TextNode,
 } from "@stash/schema";
 import { arts, liveGroupOf, refitGroupsOf } from "./group-bounds.ts";
-import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView, obstacles, type OpOrigin } from "./ops.ts";
+import { FRAME_DUPLICATE_GAP, canvasObstacles, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView, labelRoom, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, patchTouch, stamp, get, put, touch, listByType, basePlaced, orderTarget, applyOrder } = docInternals;
 type Json = Record<string, any>;
@@ -26,6 +26,7 @@ function resolvePreset(makeType: MakeType, presetId?: string) {
 export interface CreateFrameInput {
   id?: string; makeType: MakeType; presetId?: string; width?: number; height?: number; name?: string;
   background?: string | null; x: number; y: number; parentId?: string | null; page?: number; makeId?: string | null; sitePage?: string;
+  /** The device drawn around it; a preset brings its own. */ device?: AppDevice;
 }
 export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigin): string {
   const preset = resolvePreset(input.makeType, input.presetId), width = input.width ?? preset?.width, height = input.height ?? preset?.height;
@@ -36,7 +37,7 @@ export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigi
     const frame: FrameNode = FrameNodeSchema.parse({
       ...basePlaced(doc, { id: input.id, name: input.name ?? preset?.label ?? "Frame", parentId: input.parentId ?? null, left: input.x, top: input.y, width, height }),
       type: "frame", makeType: input.makeType, presetId: preset?.id ?? "custom", background: input.background ?? FRAME_NEW_FILL, makeId: input.makeId ?? null, page: input.page ?? 0,
-      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}), ...(preset?.device ? { device: preset.device } : {}), ...stamp(origin),
+      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}), ...(input.device ?? preset?.device ? { device: input.device ?? preset?.device } : {}), ...stamp(origin),
     });
     put(doc, "artboards", frame as Json & { id: string }); touch(doc);
     return frame.id;
@@ -121,9 +122,10 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
   const shown = new Set(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === owner.makeId).map((f) => f.sitePage));
   const missing = pages.filter((p, i) => p.path !== "index" && !shown.has(p.path) && pages.findIndex((q) => q.path === p.path) === i);
   if (!missing.length) return [];
-  const group = liveGroupOf(doc, owner.parentId), obs = obstacles(doc, group ? [group] : []), top = owner.top - owner.height / 2;
-  const hit = (l: number) => (b: { left: number; top: number; width: number; height: number }) =>
-    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && top < b.top + b.height && b.top < top + owner.height;
+  const group = liveGroupOf(doc, owner.parentId), obs = canvasObstacles(doc, group ? [group] : []), top = owner.top - owner.height / 2;
+  const { over, under } = labelRoom(doc, 0, "frame");
+  const hit = (l: number) => (b: { id: string; left: number; top: number; width: number; height: number }) =>
+    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && top < b.top + b.height + under(b.id) && b.top - over(b.id) < top + owner.height;
   let left = owner.left + owner.width / 2 + FRAME_DUPLICATE_GAP;
   const spots = missing.map(() => {
     for (let b = obs.find(hit(left)); b; b = obs.find(hit(left))) left = b.left + b.width + FRAME_DUPLICATE_GAP;
@@ -133,7 +135,7 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
     return spot;
   });
   return tx(doc, origin, () => {
-    const ids = missing.map((p, i) => createFrame(doc, { makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height, name: p.title.slice(0, 200), background: owner.background, x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path }, origin));
+    const ids = missing.map((p, i) => createFrame(doc, { makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height, name: p.title.slice(0, 200), background: owner.background, x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path, device: owner.device }, origin));
     refitGroupsOf(doc, ids);
     return ids;
   });
@@ -210,6 +212,8 @@ export function replaceLayerItem(
   tx(doc, origin, () => {
     const m = arts(doc).get(id)!;
     for (const [k, v] of Object.entries(binding)) m.set(k, v);
+    // createdBy stays with the layer; who chose its picture is kept beside it (an agent's choice is not a person's).
+    if (binding.itemId !== n.itemId) m.set("itemBy", origin);
     if (cache) m.set("cache", { ...cache, ...(cache.colors ? { colors: [...cache.colors] } : {}) });
     if (carded && m.has("parts")) m.set("parts", cleanParts(input.card!.parts));
     touch(doc);

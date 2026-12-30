@@ -124,7 +124,7 @@ describe("runner panel turns, report_friction & recap", () => {
     const [long, short] = recapOf([msg(1, "y".repeat(895), [panel(1), panel(2)]), msg(3, "Here.", [panel(3)])]);
     expect([long!.text.length, long!.text.endsWith("…"), short!.text]).toEqual([900, true, "Here.\nPanel Grid3"]);
     expect(recapOf([msg(0, "pull"), msg(1, "Placed.", [res("search_library"), res("place_item"), res("place_item"), res("estimate_generation"), res("build_site", false), res("move_nodes")]), msg(3, "", [res("place_item")]), msg(5, "Looked.", [res("view_items"), res("get_canvas")])])).toEqual([{ role: "user", text: "pull" }, { role: "assistant", text: "Placed.", wrote: ["place_item", "move_nodes"] }, { role: "assistant", text: "", wrote: ["place_item"] }, { role: "assistant", text: "Looked." }]);
-    const reads = ["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"];
+    const reads = ["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "get_design_skill", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component", "video_to_component"];
     expect(recapOf([msg(1, "All.", AGENT_ACTIVE_TOOL_NAMES.map((n) => res(n)))])[0]!.wrote).toEqual(AGENT_ACTIVE_TOOL_NAMES.filter((n) => !reads.includes(n)));
   }, 20_000);
 });

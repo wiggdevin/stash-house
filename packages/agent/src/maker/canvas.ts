@@ -2,6 +2,7 @@ import { addLayer, addShape, addText, applyPalette, bindingKey, createFrame, fin
 import { ADD_ELEMENTS_MAX, ADD_ELEMENTS_TEXT_MAX, FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, addElementsTextChars, addElementsTextMessage, framePreset, mediaUrl, textStrokeAdjustment, type CanvasItemNode, type FrameNode, type MediaRef, type NativeNode, type StylePatch } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
+import { recordedEdit } from "../edit-record";
 import { ToolError } from "../errors";
 import { assertInFence } from "../fence";
 import { bandOf } from "../placement";
@@ -59,12 +60,13 @@ function whyOf(e: unknown): string {
 const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(whyOf(e)); } };
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
-  if (res.status === 404) throw new ToolError(`item ${itemId} not found`);
+  if (res.status === 404) throw new ToolError(`item ${itemId} not found`, { failure: { code: "item_not_found", status: 404 } });
   if (res.status === 403) {
-    const why = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
-    throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`);
+    const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null, why = body?.error;
+    const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : typeof body?.code === "string" ? body.code : undefined;
+    throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`, { failure: { code, status: 403 } });
   }
-  if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`);
+  if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`, { failure: { status: res.status } });
   const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
   if (!body?.item || typeof body.item.id !== "string" || typeof body.item.kind !== "string") throw new ToolError(`item ${itemId} came back malformed`);
   return body.item;
@@ -101,16 +103,24 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const width = r(input.width ?? preset?.width ?? fallback.width), height = r(input.height ?? preset?.height ?? fallback.height);
     const presetId = input.width !== undefined || input.height !== undefined ? (preset && preset.width === width && preset.height === height ? preset.id : "custom") : (preset ?? fallback).id;
     return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
-      let at: { x: number; y: number };
-      if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
-      else {
+      let at: { x: number; y: number }, moved = false;
+      if (input.x !== undefined && input.y !== undefined) {
+        // kept exactly unless the frame would cover a node or a frame's title, or have its own covered; sections may hold it
+        const near = { x: r(input.x), y: r(input.y) };
+        const holds = obstacles(doc).filter((b) => doc.getMap("sections").has(b.id)
+          && near.x - width / 2 >= b.left && near.x + width / 2 <= b.left + b.width && near.y - height / 2 >= b.top && near.y + height / 2 <= b.top + b.height);
+        const spot = { near, width, height, exclude: holds.map((b) => b.id), labels: "frame" as const };
+        at = findFreeCentre(doc, { ...spot, gap: 0 });
+        moved = at.x !== near.x || at.y !== near.y;
+        if (moved) at = findFreeCentre(doc, { ...spot, gap: PLACEMENT_GAP * 4 });
+      } else {
         const band = bandOf(ctx.config.context.visible), obs = obstacles(doc);
         const near = band ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
           : obs.length ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 } : { x: 0, y: 0 };
-        at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
+        at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4, labels: "frame" });
       }
-      const id = op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx))));
-      return { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
+      const { value: id, note: undo } = await recordedEdit(ctx, doc, () => "Added a frame", () => op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx)))));
+      return { ...undo, frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: `${moved ? `Moved from the x/y asked for (${input.x}, ${input.y}): it would have covered something or a frame title. ` : ""}x/y is the frame centre in world units; layer x/y are frame-local px from its top-left.` };
     }), doc);
   },
   // A call that waits (on the web API, say) before it writes takes the copy current then and checks its targets there:
@@ -125,7 +135,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (family && !style.fontFamily) style = { ...style, fontFamily: family };
       doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), box = textGeometry(doc, frame, input.text, style, input);
-      return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx)))), frameId: frame.id, ...box };
+      const { value: nodeId, note } = await recordedEdit(ctx, doc, () => "Added a text layer", () => op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx)))));
+      return { nodeId, frameId: frame.id, ...box, ...note };
     });
     return flushed(ctx, out, doc);
   },
@@ -142,8 +153,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (input.height !== undefined) box.height = r(input.height);
       if (input.x !== undefined) box.x = r(input.x);
       if (input.y !== undefined) box.y = r(input.y);
-      const id = op(() => runWithCanvasCap(ctx, doc, (t) => addLayer(t, { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) }, origin(ctx))));
-      return untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box });
+      const { value: id, note } = await recordedEdit(ctx, doc, () => "Added an image layer", () => op(() => runWithCanvasCap(ctx, doc, (t) => addLayer(t, { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) }, origin(ctx)))));
+      return untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box, ...note });
     });
     return flushed(ctx, out, doc);
   },
@@ -151,7 +162,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const { doc } = needCanvas(ctx), frame = editableFrame(ctx, doc, input.frameId);
     return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       const box = { x: r(input.x), y: r(input.y), width: r(input.width), height: r(input.height) };
-      return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addShape(t, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, origin(ctx)))), frameId: frame.id, shape: input.shape, ...box };
+      const { value: nodeId, note } = await recordedEdit(ctx, doc, () => "Added a shape", () => op(() => runWithCanvasCap(ctx, doc, (t) => addShape(t, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, origin(ctx)))));
+      return { nodeId, frameId: frame.id, shape: input.shape, ...box, ...note };
     }), doc);
   },
   async add_elements(ctx, input) {
@@ -163,10 +175,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (chars > ADD_ELEMENTS_TEXT_MAX) throw new ToolError(addElementsTextMessage(chars));
     const out = await withNodeBudget(ctx, n, async () => {
       const fonts = new Map<string, string | { problem: string }>();
+      let unread: unknown; // a font read that failed: the log says why, not that the batch was malformed
       for (const el of input.elements) {
         const id = el.type === "text" ? el.style?.fontItemId : null;
         if (typeof id !== "string" || fonts.has(id)) continue;
-        try { fonts.set(id, (await fontFamilyOf(ctx, id))!); } catch (e) { fonts.set(id, { problem: whyOf(e) }); }
+        try { fonts.set(id, (await fontFamilyOf(ctx, id))!); } catch (e) { unread ??= e; fonts.set(id, { problem: whyOf(e) }); }
       }
       doc = await currentCanvas(ctx);
       const frame = editableFrame(ctx, doc, input.frameId), o = origin(ctx);
@@ -188,9 +201,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
           try { plan(scratch); } catch (e) { problems.push(`${label}: ${whyOf(e)}`); }
         });
       } finally { scratch.destroy(); }
-      if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`);
-      const nodes = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o)));
-      return { frameId: frame.id, added: nodes.length, nodes };
+      if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`, { cause: unread });
+      const { value: nodes, note } = await recordedEdit(ctx, doc, (n) => `Added ${n} layer${n === 1 ? "" : "s"}`, () => op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o))));
+      return { frameId: frame.id, added: nodes.length, nodes, ...note };
     }, "elements");
     return flushed(ctx, out, doc);
   },
@@ -208,20 +221,20 @@ export const handlers: Pick<ToolHandlers, Names> = {
     assertEditableIds(ctx, doc, input.nodeIds, "Style only nodes you made or the user selected.", { grantFrameIds: ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []) });
     if (isOutsideAgent(ctx)) assertOutsideParentFrames(ctx, doc, input.nodeIds);
     const o = origin(ctx);
-    const changed = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => {
+    const { value: changed, note } = await recordedEdit(ctx, doc, (n) => `Restyled ${n} node${n === 1 ? "" : "s"}`, () => op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => {
       const ids = setStyle(t, input.nodeIds, style, o);
       for (const id of ids) { const node = get<NativeNode>(t, "artboards", id), extra = node?.type === "text" ? textStrokeAdjustment(node, style) : null; if (extra) setStyle(t, [id], extra, o); }
       return ids;
-    }, o), allowNonGrow));
-    return flushed(ctx, { changed, keys: Object.keys(style) }, doc);
+    }, o), allowNonGrow)));
+    return flushed(ctx, { changed, keys: Object.keys(style), ...note }, doc);
   },
   async set_text(ctx, input) {
     const { doc } = needCanvas(ctx);
     assertInFence(ctx, doc, [input.nodeId]);
     assertLayerEditable(ctx, doc, input.nodeId, "text");
     const before = String((doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown }).get("text") ?? ""), shrinking = Buffer.byteLength(input.text) < Buffer.byteLength(before);
-    op(() => runWithCanvasCap(ctx, doc, (t) => setText(t, input.nodeId, input.text, origin(ctx)), { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) }));
-    return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }), doc);
+    const { note } = await recordedEdit(ctx, doc, () => "Changed text", () => op(() => runWithCanvasCap(ctx, doc, (t) => setText(t, input.nodeId, input.text, origin(ctx)), { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) })));
+    return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text), ...note }), doc);
   },
   async replace_image(ctx, input) {
     const first = needCanvas(ctx).doc;
@@ -281,7 +294,7 @@ const shapeKeys = "Shape style keys: fill (hex or null), stroke, strokeWidth, ra
 const textStroke = "For text, set stroke (hex or null to clear) and strokeWidth (0–200 px), with noFill: true for a hollow outline (minimum 1 px) that retains the original color. A color alone starts at 1 px. Clearing the stroke restores fill.";
 
 export const descriptions: Record<Names, string> = {
-  create_frame: "Create a frame (ad, brand-kit page, site, clip or board) from a preset (default: the make type's first preset) or a custom width and height. Without x/y it goes to a free spot near the content. Returns frameId and size.",
+  create_frame: "Create a frame (ad, brand-kit page, site, clip or board) from a preset (default: the make type's first preset) or a custom width and height. Without x/y it goes to a free spot near the content. An x/y that would cover another node or a frame title is moved to the nearest clear spot. Returns frameId, size and the x/y used.",
   add_text: "Add one text node to a frame you made or the user selected (frame-local px from its top-left); for many shapes and texts, use add_elements. Without x/y it goes below the existing layers inside the padding; height fits the text. Style keys: fontFamily, fontItemId (a library font-family item), fontSize, fontWeight, fontStyle, lineHeight, letterSpacing, color, align, textTransform, opacity. " + textStroke,
   add_layer: "Draw a library item inside a frame: an image or gif draws its file, a video its video, other kinds their cover; part 'assets[n]' or 'cover' picks a part. role 'background' without a size covers the frame. Local media only. Returns nodeId and box.",
   add_shape: "Add one rectangle, ellipse or line to a frame (frame-local px). " + shapeKeys + " For a screen, card, layout or mockup, use add_elements.",

@@ -2,7 +2,7 @@ import { WritePathError } from "@stash/data";
 import { MakeIdSchema } from "@stash/schema";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
 import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors";
-import { checkRunSources, refusePlaceholders } from "@/agent-server/jobs";
+import { checkLocalUse } from "@/agent-server/jobs";
 import { liveRun } from "@/agent-server/state";
 import { guarded, notFound, rejectForeignCaller } from "@/library/server/http";
 import { siteReviews } from "./review";
@@ -18,11 +18,13 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
     if (!MakeIdSchema.safeParse(makeId).success) return notFound("make not found");
     try {
       const response = await handler(req, makeId);
-      if (response.ok && req.method === "POST" && /\/site\/(build|change|section)\/?$/.test(new URL(req.url).pathname)) {
+      const wrote = response.ok && req.method === "POST" ? /\/site\/(build|change|section|duplicate)\/?$/.exec(new URL(req.url).pathname)?.[1] : undefined;
+      if (wrote) {
         const run = liveRun(agentRunOf(req));
         if (run) {
           const { state, unchanged } = await response.clone().json();
-          if (!unchanged && state.makeId === makeId && run.scope === "canvas:" + state.canvasId) siteReviews(run).frames.set(state.frameId, { makeId, rev: state.rev });
+          // A copy answers with its own new make: that is what the run wrote, never the site it copied.
+          if (!unchanged && (state.makeId === makeId) === (wrote !== "duplicate") && run.scope === "canvas:" + state.canvasId) siteReviews(run).frames.set(state.frameId, { makeId: state.makeId, rev: state.rev });
         }
       }
       return response;
@@ -41,7 +43,5 @@ export async function checkSiteRunItems(req: Request, itemIds: readonly string[]
   if (!runId) return;
   const run = liveRun(runId);
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
-  refusePlaceholders(run, itemIds);
-  const rest = [...new Set(itemIds)].filter((id) => !run.siteSourceItemIds?.has(id));
-  if (rest.length) await checkRunSources(run, rest.map((itemId) => ({ itemId })));
+  await checkLocalUse(run, [...new Set(itemIds)].map((itemId) => ({ itemId })));
 }

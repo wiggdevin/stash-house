@@ -9,7 +9,8 @@ import { SiteRowsSchema } from "./site-rows";
 export const SITE_SECTION_HTML_MAX = 40_000;
 export const SITE_SECTIONS_MAX = 24;
 export const SITE_PAGES_MAX = 6;
-export const SITE_REVIEW_VIEWS = 2;
+/** Looks kept back for checking what this run built, after the ordinary views are spent. References cannot use them. */
+export const SITE_REVIEW_VIEWS = 6;
 export const SITE_BUILD_MAX_BYTES = 80 * 1024 * 1024;
 export const STASH_ID_PATTERN = /^s[0-9a-z]{1,15}$/;
 export const SITE_ALLOWED_TAGS = [
@@ -18,7 +19,7 @@ export const SITE_ALLOWED_TAGS = [
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
 export const SITE_ALLOWED_ATTRS = [
-  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster",
+  "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "controls", "poster",
   "aria-label", "role", "id", "popover", "popovertarget",
 ] as const;
 export const SITE_ANCHOR_ID = /^anchor-[a-z0-9][a-z0-9-]{0,31}$/;
@@ -58,11 +59,23 @@ export const SCROLL_ALLOWED_ATTRS = {
 } as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
 export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
 
-export function scrollAttrOk(name: string, value: string): boolean {
-  if (!Object.hasOwn(SCROLL_ALLOWED_ATTRS, name)) return false;
-  const rule: ScrollAttrRule = SCROLL_ALLOWED_ATTRS[name as ScrollAttrName];
+/**
+ * Movement that follows the pointer. The engine can do it, and no page is built with it yet. A page a newer version
+ * stored with it can still be read and changed here, so that version can be taken back without locking its pages.
+ */
+export const SCROLL_POINTER_ATTRS = {
+  "data-sc-tilt": { kind: "number", min: -45, max: 45 },
+  "data-sc-magnet": { kind: "number", min: -1, max: 1 },
+  "data-sc-spotlight": { kind: "flag" },
+} as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
+
+export function scrollAttrOk(name: string, value: string, pointer = false): boolean {
+  const rules: Readonly<Record<string, ScrollAttrRule>> = pointer ? { ...SCROLL_ALLOWED_ATTRS, ...SCROLL_POINTER_ATTRS } : SCROLL_ALLOWED_ATTRS;
+  if (!Object.hasOwn(rules, name)) return false;
+  const rule = rules[name]!;
   const v = value.trim();
-  const num = (t: string, min: number, max: number) => /^-?\d+(\.\d+)?$/.test(t) && Number(t) >= min && Number(t) <= max;
+  // The runtime writes a count with as many decimals as it was given, and a number has 100 at most.
+  const num = (t: string, min: number, max: number) => /^-?\d+(\.\d{1,100})?$/.test(t) && Number(t) >= min && Number(t) <= max;
   if (rule.kind === "flag") return v === "";
   if (rule.kind === "enum") return rule.values.includes(v);
   if (rule.kind === "number") return num(v, rule.min, rule.max);
@@ -129,10 +142,15 @@ export function siteBuildInputProblems(spec: Pick<SiteSpec, "pages" | "header" |
   return out;
 }
 
+/** Pictures on a whole-page sheet, and how many of them one closer look may show. */
+export const SITE_SHEET_STOPS_MAX = 12, SITE_CLOSE_STOPS_MAX = 4;
 export const SiteFrameViewSchema = z.strictObject({
   width: z.union([z.literal(1440), z.literal(390)]).optional(),
-  act: nnInt.optional(), progress: z.number().min(0).max(1).optional(),
-}).refine((v) => (v.act === undefined) === (v.progress === undefined), "give act and progress together");
+  act: nnInt.optional(), progress: z.number().min(0).max(1).optional(), whole: z.literal(true).optional(),
+  stops: z.array(z.number().int().min(1).max(SITE_SHEET_STOPS_MAX)).min(1).max(SITE_CLOSE_STOPS_MAX).optional(),
+}).refine((v) => (v.act === undefined) === (v.progress === undefined), "give act and progress together")
+  .refine((v) => !v.whole || v.act === undefined, "whole shows the full page, so leave out act and progress")
+  .refine((v) => !v.stops || v.whole, "stops picks from the whole page, so give whole: true with it");
 export type SiteFrameView = z.infer<typeof SiteFrameViewSchema>;
 
 export const SiteEditSchema = z.discriminatedUnion("op", [
@@ -318,7 +336,7 @@ const SiteDirectionSchema = z.strictObject({
 
 export const SITE_MAKER_TOOL_INPUTS = {
   build_site: z.strictObject({
-    frameId: nodeId.optional(), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
+    frameId: nodeId.optional(), app: z.boolean().optional().describe("a phone app: each page is one iPhone screen, all shown on the canvas"), title: trimStr(120), pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
     palette: z.array(HexSchema).max(12).optional(), fontItemIds: z.array(itemId).max(3).optional(),
     mode: SiteModeSchema.optional(), header: SiteSharedFragmentSchema.optional(),
     footer: SiteSharedFragmentSchema.optional(), direction: SiteDirectionSchema.optional(),

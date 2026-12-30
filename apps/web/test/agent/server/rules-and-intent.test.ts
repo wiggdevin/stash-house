@@ -65,7 +65,7 @@ describe("site rules, rule budget & tool descriptions", () => {
     for (const re of [/every shot in this turn, each with its frameId/, /Run all/, /never start an image generation yourself/]) expect(gen).toMatch(re);
     expect(Buffer.byteLength(gen, "utf8")).toBeLessThanOrEqual(12_039);
     for (const [name, d] of Object.entries(TOOL_DESCRIPTIONS)) expect(d.length, name).toBeLessThanOrEqual(4_000);
-    expect(TOOL_DESCRIPTIONS.change_site.length).toBe(3_969);
+    expect(TOOL_DESCRIPTIONS.change_site.length).toBe(3_999);
     for (const p of ["Form preview: not connected yet.", 'role="group"', "(form preview, not connected)", /never replace a form with a mailto: link/, /never invent an email address/i, "flex flex-wrap items-center justify-between gap-x-6 gap-y-2", "flex flex-wrap gap-x-4 gap-y-1", "overflow-x-auto whitespace-nowrap", /never hidden at base width/])
       expect(TOOL_DESCRIPTIONS.build_site)[typeof p === "string" ? "toContain" : "toMatch"](p as never);
 

@@ -29,7 +29,7 @@ async function frameMake(ctx: ToolContext, canvasId: string, frame: FrameRef): P
   const res = await apiFetch(ctx, `/makes/${encodeURIComponent(frame.makeId)}`);
   if (res.status === 404) return null;
   const body = (await res.json().catch(() => null)) as { make?: Make; error?: unknown } | null;
-  if (!res.ok || !body?.make) throw new ToolError(typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`);
+  if (!res.ok || !body?.make) throw new ToolError(typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`, { failure: { status: res.status } });
   const ownFrame = MULTI_FRAME_MAKE_TYPES.includes(frame.makeType) || body.make.frameId === frame.id;
   return body.make.canvasId === canvasId && body.make.makeType === frame.makeType && ownFrame ? body.make : null;
 }

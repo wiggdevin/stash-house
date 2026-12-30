@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { parse, parseFragment, serializeOuter } from "parse5";
-import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
-import { attrVal, elementsInOrder, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
-import { duplicateIdWarning, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot } from "./sanitize";
+import { SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
+import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
+import { duplicateIdWarning, pointerKey, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot, type StoredPointer } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
-import { compileSiteCss, type SiteFontFace } from "./tailwind";
+import { IOS_ICON_MEDIA, IOS_ICON_NAMES, nearIconNames, verifiedIosIconFile } from "./icons";
+import { ScrubEncodeError } from "../clip/scrub-encode";
+import { compileSiteCss, isIosIconClass, type SiteFontFace } from "./tailwind";
 
 export class SiteBuildError extends Error {}
 export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
@@ -20,12 +22,14 @@ export interface PreparedFonts { fonts: SiteBoundFonts; copies: Map<string, stri
 export type FragmentSlot = number | "header" | "footer";
 type FragmentIds = { next: () => string } | { current: readonly string[] };
 export interface RenderedFragment { html: string; ids: string[]; wrapper: string | null; classes: Set<string>; warnings: string[]; anchor: string | null; map: Map<string, ElementSource | null>; }
-export interface RenderEnv { pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null; scroll: boolean; canvas: boolean; popover?: boolean; }
+export interface RenderEnv { pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null; scroll: boolean; canvas: boolean; popover?: boolean; pointer?: StoredPointer; }
 export interface RenderedSite { docs: { path: string; title: string; file: string; html: string }[]; fragments: Map<FragmentSlot, RenderedFragment>[]; finals: Map<FragmentSlot, string>[]; classes: Set<string>; warnings: string[]; popover: string[]; }
 export interface SiteBuildInput {
   spec: SiteSpec; outDir: string; mediaDir: string; resolveMedia: (ref: MediaRef, slot?: MediaSlot) => ResolvedMedia | null;
   fonts: readonly SiteFontSource[]; defaultFont: { family: string; file: string } | null;
   tailwindDir?: string; maxBytes?: number; encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
+  /** A copy of a film every browser can play, or null when the film is fine as it is. */
+  encodePlay?: (file: string) => Promise<string | null>;
   source?: "spec" | "canvas"; popoverFallback?: boolean; storedBuild?: boolean; bindings?: SiteBindings; newMediaDir?: string; rebind?: ReadonlySet<string>;
 }
 export interface SiteBuildOutput { pages: SitePageInfo[]; bytes: number; warnings: string[]; sources: MadeFrom[]; bindings: SiteBindings; anchors: (string | null)[][]; }
@@ -44,6 +48,16 @@ const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-
 
 export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
+/**
+ * The elements of these stored pages that have movement that follows the pointer. A newer version writes it and this one
+ * does not, so a redraw keeps it on these elements only. A new or rebuilt element has a new id and never gains it.
+ */
+export function storedPointer(pages: readonly { html: string }[]): StoredPointer {
+  const names = Object.keys(SCROLL_POINTER_ATTRS), out = new Set<string>();
+  for (const { html } of pages) if (names.some((n) => html.includes(n)))
+    for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) for (const n of names) if (attrVal(el, n) !== undefined) out.add(pointerKey(attrVal(el, "data-stash-id") ?? "", n));
+  return out;
+}
 export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));
 export const pageSlots = (spec: SiteSpec, pi: number, includeShared = true): FragmentSlot[] => [
@@ -95,6 +109,20 @@ async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMe
 }
 const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
   !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
+
+export const PLAY_FALLBACK_WARNING = "A film could not be checked or converted, so the site uses the original file. Some browsers may not play it.";
+/** Films the visitor plays, in a form every browser can play. A scrubbed film already is. */
+export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
+  if (!encodePlay) return resolve;
+  const plays = new Map<string, string>();
+  for (const { ref, slot } of uses) {
+    const found = slot === "image" ? null : resolve(ref, slot);
+    if (!found || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
+    try { const file = await encodePlay(found.file); if (file) plays.set(found.file, file); }
+    catch (e) { if (!(e instanceof ScrubEncodeError)) throw e; addWarnings(warnings, [PLAY_FALLBACK_WARNING]); }
+  }
+  return !plays.size ? resolve : (ref, slot) => { const found = resolve(ref, slot), file = found && slot !== "image" ? plays.get(found.file) : undefined; return file ? { file, bytes: statSync(file).size } : found; };
+}
 
 export function allocateSectionWrapperAnchor(section: SiteSpec["pages"][number]["sections"][number], si: number, canvas: boolean, used: Set<string>): string | null {
   const top = topNodes(section.html);
@@ -170,7 +198,7 @@ function renderShared(kind: "header" | "footer", html: string, page: string, nex
 function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, nextId: () => string, env: RenderEnv, used: Set<string>, ids?: { taken: Set<string>; page: string }): RenderedFragment {
   const anchor = allocateSectionWrapperAnchor(section, si, env.canvas, used), wrapperId = anchor !== null ? nextId() : null;
   const map = new Map<string, ElementSource | null>();
-  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, popover: env.popover, ids, map });
+  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, popover: env.popover, pointer: env.pointer, ids, map });
   const warnings = r.warnings.map((w) => `${section.name}: ${w}`), mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
   if (anchor === null) return { classes: r.classes, warnings, map, html: mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html, ids: r.ids, wrapper: null, anchor: null };
   return { classes: r.classes, warnings, map, html: `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`, ids: [wrapperId!, ...r.ids], wrapper: wrapperId, anchor };
@@ -324,6 +352,20 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
 export const preparedFontBytes = (plan: PreparedFonts, mediaDir: string): number =>
   plan.fonts.faces.reduce((n, f) => { const name = f.src.slice(6), pinned = join(mediaDir, name); return n + statSync(existsSync(pinned) ? pinned : plan.copies.get(name) ?? pinned).size; }, 0);
 
+/** Icons whose name is not in the icon font: they would show as cut-off words. */
+export function iconNameWarnings(docs: readonly { path?: string; file: string; html: string }[]): string[] {
+  const out: string[] = [];
+  for (const d of docs) for (const el of elementsInOrder(parse(d.html) as unknown as HtmlNode)) {
+    if (!(attrVal(el, "class")?.split(/\s+/) ?? []).some(isIosIconClass)) continue;
+    const name = (elementText(el) ?? "").trim();
+    if (IOS_ICON_NAMES.has(name)) continue;
+    if (out.length >= 12) return out;
+    const near = nearIconNames(name);
+    addWarnings(out, [`page "${d.file.replace(/\.html$/, "")}": unknown icon "${name.slice(0, 40)}"${near.length ? `; close names: ${near.join(", ")}` : ""}`]);
+  }
+  return out;
+}
+
 const POPOVER_PLACEMENT_CSS = `
 /* stash panels: open beside the button that opens them */
 @layer base {
@@ -332,6 +374,22 @@ const POPOVER_PLACEMENT_CSS = `
   }
 }
 `;
+
+/** Classes put a panel in the middle, not a rule here: every stored page's stylesheet is checked against these words, by this release and the one before it. */
+function offCentreWarnings(d: { file: string; html: string }): string[] {
+  if (!d.html.includes(' popover="auto"')) return [];
+  return elementsInOrder(parse(d.html) as unknown as HtmlNode)
+    .filter((n) => { const c = (attrVal(n, "class") ?? "").split(/\s+/); return attrVal(n, "popover") !== undefined && c.includes("m-auto") && !c.includes("[position-area:none]"); })
+    .map((n) => `page "${d.file.replace(/\.html$/, "")}": panel "${attrVal(n, "id")}" has m-auto but opens beside its button, partly off the screen if it is large. To centre it, use class="inset-0 m-auto max-h-dvh max-w-[100dvw] overflow-auto [position-area:none]"`);
+}
+
+/** The scroll stylesheet sets display and max-width on every picture and film outside the cascade layers, so these utilities do nothing there without an "!". */
+const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S+)$/;
+function lostClassWarnings(d: { file: string; html: string }): string[] {
+  const lost = new Set(elementsInOrder(parse(d.html) as unknown as HtmlNode).filter((n) => n.tagName === "img" || n.tagName === "video").flatMap((n) => (attrVal(n, "class") ?? "").split(/\s+/).filter((c) => LOST_ON_MEDIA.test(c))));
+  if (!lost.size) return [];
+  return [`page "${d.file.replace(/\.html$/, "")}": ${[...lost].join(", ")} on a picture or a film does nothing on a page with scroll scenes: each one stays a visible block, no wider than its box. End the class with an exclamation mark, such as ${[...lost][0]}!, or put it on an element around the picture`];
+}
 
 export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
   (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
@@ -342,6 +400,8 @@ export async function finishSite(
 ): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
+    addWarnings(warnings, offCentreWarnings(doc));
+    if (input.spec.mode === "scroll") addWarnings(warnings, lostClassWarnings(doc));
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {
@@ -364,6 +424,7 @@ export async function finishSite(
   for (const face of fonts.faces) { const name = face.src.slice(6), file = plan.copies.get(name); bytes += file ? copyOnce(file, input.mediaDir, name, input.newMediaDir) : statSync(join(input.mediaDir, name)).size; }
   for (const id of fonts.itemIds) sources.set(`${id}#font`, { itemId: id, part: null, role: "font" });
   warnings.push(...(fonts.warnings ?? []));
+  if ([...classes].some(isIosIconClass)) { bytes += copyOnce(verifiedIosIconFile(), input.mediaDir, IOS_ICON_MEDIA, input.newMediaDir); addWarnings(warnings, iconNameWarnings(docs)); }
   const scroll = input.spec.mode === "scroll";
   const css = (await compileSiteCss(classes, { palette: input.spec.palette, families: fonts.families, faces: fonts.faces, defaultFamily: fonts.defaultFamily }, input.tailwindDir)) + siteCssTail(scroll, docs);
   if (scroll) { try { bytes += copyScrollRuntime(input.outDir); } catch (e) { if (e instanceof ScrollRuntimeError) throw new SiteBuildError(e.message); throw e; } }
@@ -377,7 +438,9 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   if (new Set(input.spec.pages.map((p) => p.path)).size !== input.spec.pages.length) throw new SiteBuildError("two pages share one path");
   const spec = canonicalSiteSpec(input.spec), scroll = spec.mode === "scroll", max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   const authorized = authorizedResolver(spec, input.resolveMedia);
-  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: (ref, slot) => (boundElsewhere(input, ref, slot ?? "any") ? null : authorized(ref, slot)) }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
+  const filmWarnings: string[] = [];
+  const scrubbed = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: (ref, slot) => (boundElsewhere(input, ref, slot ?? "any") ? null : authorized(ref, slot)) }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
+  const resolveMedia = await withPlayable(scrubbed, specMediaUses(spec).filter(({ ref, slot }) => !boundElsewhere(input, ref, slot)), input.encodePlay, filmWarnings);
   mkdirSync(input.outDir, { recursive: true }); mkdirSync(input.mediaDir, { recursive: true });
   const sink = siteMediaSink({ resolveMedia, mediaDir: input.mediaDir, maxBytes: max, bindings: input.bindings, newMediaDir: input.newMediaDir, rebind: input.rebind });
   const envBase = { pages: new Set(spec.pages.map((p) => p.path)), scroll, canvas: input.source === "canvas" }, popover = popoverProbe(spec, envBase);
@@ -386,6 +449,7 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   const site = renderSitePages(spec, { ...envBase, media: sink.media, ...(popover.length ? { popover: false } : {}) }, (pi) => counters[pi]!);
   if (site.popover.length) throw new SiteBuildError(site.popover.join("; "));
   if (popover.length) site.warnings.push(`${POPOVER_OFF}: ${popover.join("; ")}`);
+  addWarnings(site.warnings, filmWarnings);
   const done = await finishSite({ ...input, spec }, site.classes, site.docs, sink.bytes(), site.warnings, sink.sources);
   return {
     pages: site.docs.map(({ path, title, file }) => ({ path, title, file })), bytes: done.bytes, warnings: site.warnings, sources: [...sink.sources.values()],
@@ -418,8 +482,9 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
   if (!range) throw new SiteBuildError(`section ${key} is not on this version; rebuild the whole site`);
   mkdirSync(input.outDir, { recursive: true }); mkdirSync(input.mediaDir, { recursive: true });
   const scroll = spec.mode === "scroll", authorized = authorizedResolver(spec, input.resolveMedia);
-  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, [section.html])) : authorized;
-  const warnings: string[] = [], sources = new Map<string, MadeFrom>(), used = pageIds(page.html, range), classes = new Set<string>();
+  const warnings: string[] = [], scrubbed = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, [section.html])) : authorized;
+  const resolveMedia = await withPlayable(scrubbed, sectionMediaRefs(section.html).uses, input.encodePlay, warnings);
+  const sources = new Map<string, MadeFrom>(), used = pageIds(page.html, range), classes = new Set<string>();
   let bytes = 0;
   const media = (ref: MediaRef, slot: MediaSlot): string | null => {
     const found = resolveMedia(ref, slot);

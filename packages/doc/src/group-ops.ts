@@ -238,6 +238,7 @@ export function replaceItemNode(doc: Y.Doc, nodeId: string, item: ReplaceItemInp
   const parsed = CanvasItemNodeSchema.safeParse(next);
   if (!parsed.success) throw new Error(`replaceItemNode: ${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}`);
   return tx(doc, origin, () => {
+    if (item.itemId !== m.get("itemId")) m.set("itemBy", origin);
     for (const [k, v] of Object.entries(fields)) { if (v === undefined) { if (m.has(k)) m.delete(k); } else m.set(k, v); }
     const pid = m.get("parentId");
     if (typeof pid === "string") refitAutoInPlace(doc, [pid]);

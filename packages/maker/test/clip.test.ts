@@ -81,7 +81,7 @@ describe("clip graph & helpers", () => {
     expect(p).toMatchObject({ durationS: 1.5, width: 2, height: 4, hasAudio: true, videoCodec: "h264" });
     expect(() => parseProbe({ streams: "x" })).toThrow();
 
-    const ok = { durationS: 5.5, width: 1280, height: 720, hasVideo: true, hasAudio: true, videoCodec: "h264", audioCodec: "aac", formatName: "mp4" };
+    const ok = { durationS: 5.5, width: 1280, height: 720, hasVideo: true, hasAudio: true, videoCodec: "h264", audioCodec: "aac", pixelFormat: "yuv420p", formatName: "mp4" };
     expect(checkOutput(ok, 1000, tl(), 5.5, 2000)).toBeNull();
     expect(checkOutput({ ...ok, durationS: 5.5 + durationTolerance(30) + 0.01 }, 1000, tl(), 5.5, 2000)).toMatch(/long/);
     expect(checkOutput({ ...ok, width: 640 }, 1000, tl(), 5.5, 2000)).toMatch(/640x720/);

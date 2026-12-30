@@ -229,7 +229,7 @@ export async function beginMcp(req: Request, isCall: boolean, waited = false) {
   const started = (c.lastSeen = Date.now()), runId = c.kind === "companion" ? c.job!.id : c.id, budget = c.budget;
   for (const key of makerKeys) { trimTimes(usage[key], started - MAKER_WINDOW); (budget.maker ??= {})[key] = usage[key].length; }
   trimTimes(usage.views, started - MINUTE);
-  budget.views = c.seeImages ? usage.views.length : caps.views; budget.siteViews = SITE_REVIEW_VIEWS;
+  budget.views = c.seeImages ? Math.max(usage.views.length, caps.views - lifetime(c).views.left) : caps.views; budget.siteViews = SITE_REVIEW_VIEWS;
   budget.telemetry = {
     report(input) {
       if (req.signal.aborted || authenticate(req, "mcp") !== c || c.budget !== budget) throw new ConnectError(401, "Pairing ended");

@@ -9,7 +9,7 @@ import { openCanvasPeerGrant, openJobCanvasPeerGrant, withCanvasPeer } from "./c
 import { agentServerConfig, paidRunAllowed } from "./config";
 import { choiceFor, estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
-import { isPlaceholderItem } from "./placeholders";
+import { isPlaceholderItem, cropChain } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
 import type { GenChoice } from "./providers/options";
 import { providerCopies, resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
@@ -38,20 +38,41 @@ export function nameFromPrompt(prompt: string): string {
   return n.charAt(0).toUpperCase() + n.slice(1).toLowerCase();
 }
 
-const outsideOf = (run: LiveRun, sources: readonly { itemId: string }[]) => sources.filter((s) => !run.sourceItemIds.has(s.itemId)).map((s) => s.itemId);
-
 export function refusePlaceholders(run: LiveRun, itemIds: readonly string[]): void {
   const mock = run.storeScope ? itemIds.filter((id) => isPlaceholderItem(run.storeScope, id)) : [];
   if (mock.length) throw err(403, `a mock placeholder is not a real image and cannot be used: ${mock.slice(0, 4).join(", ")}`, "source_not_found");
 }
 
-export async function checkRunSources(run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> {
+/** `ok` for the item, or for the item it was cropped from: a crop shows nothing its original does not, and cannot be edited. */
+function allowedOrCropOf(run: LiveRun, itemId: string, ok: (id: string) => boolean): boolean {
+  const chain = run.storeScope ? cropChain(run.storeScope, itemId) : [itemId];
+  if (run.storeScope && chain.some((id) => isPlaceholderItem(run.storeScope, id))) return false;
+  return chain.some(ok);
+}
+
+async function checkSources(run: LiveRun, sources: readonly { itemId: string }[], ok: (id: string) => boolean): Promise<void> {
   refusePlaceholders(run, sources.map((s) => s.itemId));
-  if (!outsideOf(run, sources).length) return;
+  const outsideOf = () => sources.filter((s) => !allowedOrCropOf(run, s.itemId, ok)).map((s) => s.itemId);
+  if (!outsideOf().length) return;
   if (run.refreshSources) try { await run.refreshSources(); } catch {}
-  const outside = outsideOf(run, sources);
+  const outside = outsideOf();
   if (outside.length) throw err(403, `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`, "source_not_found");
 }
+
+/** What may be sent to an image provider (generation and its estimate). Stricter than local use: see checkLocalUse. */
+export const checkRunSources = (run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> =>
+  checkSources(run, sources, (id) => run.sourceItemIds.has(id));
+
+/**
+ * What the makers may draw from on this machine (layers, clips, kits, sites): the generation sources, plus what the run
+ * or an earlier agent run put on the canvas, made or saved from it. None of this makes an item a generation source.
+ */
+export const checkLocalUse = (run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> =>
+  checkSources(run, sources, (id) => {
+    if (run.sourceItemIds.has(id) || run.siteSourceItemIds?.has(id) || run.localItemIds?.has(id)) return true;
+    const made = run.storeScope ? getStore(run.storeScope).getItem(id)?.provenance.sourceMeta : undefined;
+    return typeof made?.makeId === "string" && run.scope === `canvas:${made.canvasId}`;
+  });
 
 function checkReferences(req: { mode: "generate" | "remix"; sources: readonly unknown[] }): void {
   if (req.mode !== "generate" || !req.sources.length) return;

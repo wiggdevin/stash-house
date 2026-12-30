@@ -6,12 +6,13 @@ import { describe, expect, it } from "vitest";
 import { SCROLL_ALLOWED_ATTRS, SiteSpecSchema, type SiteSpec } from "@stash/schema";
 import { testChromium, testFfmpeg } from "./render-tools";
 import {
-  addRuntimeIntegrity, buildSite, cssProblems, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
+  addRuntimeIntegrity, buildSite, cssProblems, PLAY_FALLBACK_WARNING, ScrubEncodeError, encodePlayVideo, encodeScrubVideo, exportSite, htmlProblems, isScrollSiteDir, readScrollRuntime,
   readStoredScrollRuntime, rebuildSiteSection, runtimeIntegrity, sanitizeFragment, SCROLL_BODY_TAGS, SCROLL_FALLBACK_CSS,
   SCROLL_HEAD_TAGS, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_SITE_FILES,
-  scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs,
+  scrollRuntimeProblems, SCRUB_MAX_SECONDS, scrubEncodeArgs, scrubVideoRefs, SELECTION_SCRIPT_HASH, SiteExportError, specMediaRefs, verifySiteBase, writeSiteChange,
 } from "../src/site";
 import { SCROLL_RUNTIME_DIR } from "../src/site/runtime/hashes";
+import { SCENE_START_CSS } from "../src/site/scroll";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "../src/site/sanitize";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -57,6 +58,8 @@ describe("scroll runtime pins, sanitizer & refusal hints", () => {
 
     const [scrub, plain] = sanitizeFragment(`<video data-sc-scrub src="stash:v1" autoplay loop playsinline></video><video src="stash:v2" autoplay loop></video>`, opts(true)).html.split("</video>");
     expect([/autoplay|loop/.test(scrub!), / muted/.test(scrub!), scrub!.includes("data-sc-scrub"), /autoplay loop muted/.test(plain!)]).toEqual([false, true, true, true]);
+    const film = (attrs: string) => sanitizeFragment(`<video src="stash:v1" ${attrs}></video>`, opts(true)).html;
+    expect([film("controls playsinline"), film("playsinline"), film("autoplay"), film("data-sc-scrub controls")].map((h) => h.split(" controls").length - 1)).toEqual([1, 1, 0, 0]);
 
     const warn = (html: string) => sanitizeFragment(html, opts(true)).warnings;
     expect(warn(`<p data-sc-count="120">120</p>`)[0]).toMatch(/data-sc-count="120".*2 numbers.*e\.g\. "0 [\d,]+"/);
@@ -80,6 +83,89 @@ describe("scroll runtime pins, sanitizer & refusal hints", () => {
       expect(scrollAttrStatic(name).length).toBeLessThanOrEqual(218);
     }
     expect(STAGGER_NEEDS_IN.length).toBeLessThanOrEqual(218);
+  });
+});
+
+describe("pages with movement that follows the pointer", () => {
+  const MOVING = `<section data-sc-act="flow"><h1 data-sc-tilt="8" data-sc-in>Paper boats</h1><a href="#top" data-sc-magnet="0.4" class="p-2">Book</a><p data-sc-spotlight>Open late</p></section>`;
+  const names = (html: string) => [...html.matchAll(/ (data-sc-(?:tilt|magnet|spotlight)(?:="[^"]*")?)/g)].map((m) => m[1]);
+  const ALL = ['data-sc-tilt="8"', 'data-sc-magnet="0.4"', "data-sc-spotlight"];
+  const spec = scrollSpec({ pages: [
+    { path: "index", title: "Home", sections: [{ key: "boats", name: "Boats", html: MOVING }, { key: "words", name: "Words", html: `<section><h2 data-sc-tilt="5" data-sc-magnet="0.3">Plain</h2></section>` }] },
+    { path: "about", title: "About", sections: [{ key: "about", name: "About", html: `<section><h1 data-sc-tilt="6">About</h1></section>` }] },
+  ] });
+
+  /** The stored pages as a version that writes these attributes would have left them, on the elements `keep` names. */
+  async function stored(keep: (text: string) => boolean) {
+    const b = await buildRev(spec, { resolveMedia: () => null });
+    const put = (html: string) => [["h1", "Paper boats", ' data-sc-tilt="8"', " data-sc-in"], ["a", "Book", ' data-sc-magnet="0.4"', ""], ["p", "Open late", " data-sc-spotlight", ""], ["h2", "Plain", ' data-sc-tilt="5"', ""], ["h1", "About", ' data-sc-tilt="6"', ""]]
+      .reduce((out, [tag, text, attr, before]) => keep(text!) ? out.replace(new RegExp(`(<${tag} [^>]*?)(${before})>${text}<`), `$1${attr}$2>${text}<`) : out, html);
+    const current = b.current.map((p) => ({ ...p, html: put(p.html) }));
+    const id = (page: number, tag: string) => current[page]!.html.match(new RegExp(`<${tag} data-stash-id="([^"]+)"`))![1]!;
+    let k = 0;
+    type Base = Pick<Parameters<typeof writeSiteChange>[0], "spec" | "bindings" | "current">;
+    const change = async (ops: Parameters<typeof writeSiteChange>[0]["ops"], base: Base = { spec, bindings: b.out.bindings, current }) => {
+      const outDir = join(b.root, `next-${k++}`), r = await writeSiteChange({ ...base, ops, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+      if (r.unchanged) throw new Error("expected a change");
+      const html = ["index", "about"].map((n) => readFileSync(join(outDir, `${n}.html`), "utf8"));
+      const next: Base = { spec: r.spec, bindings: r.bindings, current: current.map((p, i) => ({ ...p, html: html[i]! })) };
+      verifySiteBase(next);
+      return { warnings: r.warnings, html, kept: html.map(names), next };
+    };
+    return { ...b, current, id, change, kept: current.map((p) => names(p.html)) };
+  }
+  const HOME = (t: string) => ["Paper boats", "Book", "Open late"].includes(t);
+
+  it("are never built by this version, which says so", async () => {
+    const b = await stored(() => false);
+    expect(b.kept).toEqual([[], []]);
+    expect(b.out.warnings.filter((w) => /data-sc-(tilt|magnet|spotlight)/.test(w)).length).toBeGreaterThanOrEqual(3);
+    for (const n of ["data-sc-tilt", "data-sc-magnet", "data-sc-spotlight"]) expect(Object.hasOwn(SCROLL_ALLOWED_ATTRS, n)).toBe(false);
+  });
+  it.each([
+    ["nowhere", () => false, [[], []]],
+    ["everywhere", () => true, [[...ALL, 'data-sc-tilt="5"'], ['data-sc-tilt="6"']]],
+    ["in one section of one page", HOME, [ALL, []]],
+    ["on one element of a section", (t: string) => t === "Book", [['data-sc-magnet="0.4"'], []]],
+    ["on another page only", (t: string) => t === "About", [[], ['data-sc-tilt="6"']]],
+  ])("can be read and changed when it is stored %s, and keep it exactly there", async (_, keep, kept) => {
+    const b = await stored(keep);
+    expect(b.kept).toEqual(kept);
+    verifySiteBase({ spec, bindings: b.out.bindings, current: b.current });
+    const text = await b.change([{ op: "text", page: "index", stashId: b.id(0, "h1"), text: "Tin boats" }]);
+    expect([text.html[0]!.includes("Tin boats"), text.kept]).toEqual([true, kept]);
+    const cls = await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }]);
+    expect([/class="p-8"/.test(cls.html[0]!), cls.kept]).toEqual([true, kept]);
+  });
+  it("cannot gain it from an edit, on a page that has it or one that does not", async () => {
+    const b = await stored(HOME);
+    expect((await b.change([{ op: "section", key: "about", html: `<section><h1 data-sc-magnet="0.4">About us</h1></section>` }])).kept).toEqual([ALL, []]);
+    const words = await b.change([{ op: "section", key: "words", html: `<section><h2 data-sc-tilt="3">New</h2></section>` }]);
+    expect([words.kept, words.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([[ALL, []], true]);
+  });
+  it("keep it through one change after another, and when no bindings were stored", async () => {
+    const b = await stored((t) => t !== "Open late"), kept = [['data-sc-tilt="8"', 'data-sc-magnet="0.4"', 'data-sc-tilt="5"'], ['data-sc-tilt="6"']];
+    expect(b.kept).toEqual(kept);
+    const link = await b.change([{ op: "attr", page: "index", stashId: b.id(0, "a"), name: "href", value: "/about" }], { spec, bindings: null, current: b.current });
+    expect([link.html[0]!.includes('href="about.html"'), link.kept]).toEqual([true, kept]);
+    const moved = await b.change([{ op: "move", key: "words", position: { at: "start" } }], link.next);
+    expect(moved.kept).toEqual([[kept[0]![2], kept[0]![0], kept[0]![1]], kept[1]]);
+    const gone = await b.change([{ op: "remove_element", page: "index", stashId: b.id(0, "a") }], moved.next);
+    expect(gone.kept).toEqual([[kept[0]![2], kept[0]![0]], kept[1]]);
+  });
+  it("lose it only in a section that is built again", async () => {
+    const b = await stored(() => true), outDir = join(b.root, "section");
+    const r = await rebuildSiteSection({ spec, key: "words", current: b.current, outDir, mediaDir: b.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
+    const html = ["index", "about"].map((n) => readFileSync(join(outDir, `${n}.html`), "utf8")), kept = [ALL, ['data-sc-tilt="6"']];
+    expect([html.map(names), r.warnings.some((w) => w.includes("data-sc-tilt"))]).toEqual([kept, true]);
+    const next = { spec, bindings: b.out.bindings, current: b.current.map((p, i) => ({ ...p, html: html[i]! })) };
+    verifySiteBase(next);
+    expect((await b.change([{ op: "class", page: "index", stashId: b.id(0, "a"), add: ["p-8"], remove: ["p-2"] }], next)).kept).toEqual(kept);
+  });
+  it("keep only values the engine can use, and none in a still page", () => {
+    const html = `<p data-sc-tilt="90">a</p><p data-sc-tilt="">b</p><p data-sc-magnet="4">c</p><p data-sc-spotlight="x">d</p><p data-sc-tilt="-12">e</p>`;
+    const run = (scroll: boolean) => { let n = 0; return names(sanitizeFragment(html, { ...opts(scroll), nextId: () => `s${n++}`, pointer: { has: () => true } }).html); };
+    expect([run(true), run(false)]).toEqual([['data-sc-tilt="-12"'], []]);
   });
 });
 
@@ -171,7 +257,7 @@ describe("scroll CSS cascade", () => {
   });
 
   it.skipIf(!testChromium())("computed styles: utilities win on links/buttons, plain link inherits, reveal hidden, stage sticky across build/rebuild/section-rebuild", async () => {
-    const RIGHT = { label: "rgb(17, 17, 17)", button: "rgb(17, 17, 17)", buttonWeight: "600", plainLink: "rgb(238, 237, 232)", section: "rgb(238, 237, 232)", revealOpacity: "0", stagePosition: "sticky" };
+    const RIGHT = { label: "rgb(17, 17, 17)", button: "rgb(17, 17, 17)", buttonWeight: "600", plainLink: "rgb(238, 237, 232)", section: "rgb(238, 237, 232)", revealOpacity: "0", stagePosition: "sticky", sceneProgress: "0" };
     const browser = await launchSiteBrowser();
     try {
       const tab = await browser.newPage();
@@ -180,7 +266,7 @@ describe("scroll CSS cascade", () => {
         expect(page).toContain(`<link rel="stylesheet" href="runtime/scrollcraft.css">\n<link rel="stylesheet" href="styles.css">`);
         writeFileSync(join(revDir, "probe.html"), page.replace(SCROLL_BODY_TAGS, ""));
         await tab.goto(`file://${join(revDir, "probe.html")}`);
-        return tab.evaluate(`(() => { const cs = (s) => getComputedStyle(document.querySelector(s)); return { label: cs('a[href="#cellar"].rounded-full').color, button: cs("button").color, buttonWeight: cs("button").fontWeight, plainLink: cs("a.underline").color, section: cs("section.p-8").color, revealOpacity: cs("[data-sc-in]").opacity, stagePosition: cs(".sc-stage").position }; })()`);
+        return tab.evaluate(`(() => { const cs = (s) => getComputedStyle(document.querySelector(s)); return { label: cs('a[href="#cellar"].rounded-full').color, button: cs("button").color, buttonWeight: cs("button").fontWeight, plainLink: cs("a.underline").color, section: cs("section.p-8").color, revealOpacity: cs("[data-sc-in]").opacity, stagePosition: cs(".sc-stage").position, sceneProgress: cs("[data-sc-act]").getPropertyValue("--sc-p") }; })()`);
       };
       const b1 = await buildRev(cSpec("scroll"));
       expect(await check(b1.outDir)).toEqual(RIGHT);
@@ -190,6 +276,31 @@ describe("scroll CSS cascade", () => {
       expect(await check(b2s.outDir)).toEqual(RIGHT);
       await rebuildSiteSection({ spec: cSpec("scroll", hero("Let's go")), key: "hero", current: b1.current, outDir: join(b1.root, "r2"), mediaDir: b1.mediaDir, resolveMedia: () => null, fonts: [], defaultFont: null });
       expect(await check(join(b1.root, "r2"))).toEqual(RIGHT);
+    } finally { await browser.close(); }
+  }, 30_000);
+
+  it.skipIf(!testChromium())("a scene opens on its first step before the runtime arrives, follows the scroll after it, and hides nothing without script", async () => {
+    const step = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage relative"><h2 class="opacity-[calc(1_-_var(--sc-p))]">First</h2><h3 class="opacity-[var(--sc-p)]">Second</h3></div></section>`;
+    const spec = cSpec("scroll", step), { outDir } = await buildRev(spec), browser = await launchSiteBrowser();
+    const READ = `(() => { const o = (s) => Number(getComputedStyle(document.querySelector(s)).opacity); return [o("h2"), o("h3")]; })()`;
+    writeFileSync(join(outDir, "probe.html"), readFileSync(join(outDir, "index.html"), "utf8").replace(SCROLL_BODY_TAGS, ""));
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`file://${join(outDir, "probe.html")}`);
+      expect(await tab.evaluate(READ)).toEqual([1, 0]);
+      await tab.goto(`file://${join(outDir, "index.html")}`);
+      await tab.evaluate("scrollTo(0, innerHeight)");
+      await tab.waitForFunction(`${READ}[1] > 0.5`);
+      const other = await buildRev(cSpec("scroll", step.replace('data-sc-span="2"', 'data-sc-span="2" class="[--sc-p:.25]"')));
+      writeFileSync(join(other.outDir, "probe.html"), other.page().replace(SCROLL_BODY_TAGS, ""));
+      await tab.goto(`file://${join(other.outDir, "probe.html")}`);
+      expect(await tab.evaluate(READ)).toEqual([0.75, 0.25]);
+      // Every kind of scene, read from the rule itself: the three pinned kinds start at 0, a flow scene has no value even inside one of them.
+      await tab.setContent(`<style>${SCENE_START_CSS}</style><i data-sc-act="pin"><b data-sc-act="flow"></b></i><i data-sc-act="scrub"></i><i data-sc-act="pan"></i><b data-sc-act="flow"></b>`);
+      expect(await tab.evaluate(`[..."ib"].map((s) => [...document.querySelectorAll(s)].map((e) => getComputedStyle(e).getPropertyValue("--sc-p")))`)).toEqual([["0", "0", "0"], ["", ""]]);
+      const still = await browser.newPage({ javaScriptEnabled: false });
+      await still.goto(`file://${join(outDir, "index.html")}`);
+      expect(await still.evaluate(READ)).toEqual([1, 1]);
     } finally { await browser.close(); }
   }, 30_000);
 });
@@ -215,4 +326,36 @@ describe("scrub encode", () => {
     const encOdd = await encodeScrubVideo(odd, cache);
     expect(execFileSync(bins!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", encOdd.video], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim()).toBe("852,480");
   }, 60_000);
+
+  it.skipIf(!ffmpeg)("makes a film that some browsers cannot play into one they can, with its sound, and leaves a good one alone", async () => {
+    const root = tmpDir(), deep = join(root, "deep.mp4"), good = join(root, "good.mp4"), cache = join(root, "cache");
+    const make = (...a: string[]) => execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1", "-f", "lavfi", "-i", "sine=duration=1", "-shortest", "-c:v", "libx264", ...a], { timeout: 60_000, killSignal: "SIGKILL" });
+    make("-pix_fmt", "yuv420p10le", "-c:a", "aac", deep); make("-pix_fmt", "yuv420p", "-c:a", "aac", good);
+    const film = (await encodePlayVideo(deep, cache))!, streams = execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", film], { encoding: "utf8" });
+    expect(streams.trim().split("\n")).toEqual(["h264,yuv420p", "aac"]);
+    expect(await encodePlayVideo(good, cache)).toBeNull();
+    await expect(encodePlayVideo(join(root, "none.mp4"), cache)).rejects.toThrow(ScrubEncodeError);
+    const sound = join(root, "sound.mp4");
+    execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", sound], { timeout: 60_000, killSignal: "SIGKILL" });
+    await expect(encodePlayVideo(sound, cache)).rejects.toThrow("no picture");
+  }, 60_000);
+});
+
+describe("films the visitor plays", () => {
+  const spec = (html: string, mode: "static" | "scroll" = "static") => scrollSpec({ mode, pages: [{ path: "index", title: "Home", sections: [{ name: "Film", key: "film", html }] }] as SiteSpec["pages"] });
+  const PLAYER = `<section><video src="stash:vid_1" controls playsinline></video></section>`;
+  const run = async (html: string, encodePlay: (f: string) => Promise<string | null>, mode?: "scroll") => {
+    const root = tmpDir("stash-play-"), vid = join(root, "src.mp4"), play = join(root, "play.mp4"); writeFileSync(vid, "raw-video"); writeFileSync(play, "playable");
+    const b = await buildSite({ spec: spec(html, mode), outDir: join(root, "r1"), mediaDir: join(root, "media"), fonts: [], defaultFont: null, resolveMedia: (ref) => (ref.itemId === "vid_1" ? { file: vid, bytes: 9 } : null), encodePlay: (f) => encodePlay(f === vid ? play : f) });
+    const name = /src="media\/([^"]+\.mp4)"/.exec(readFileSync(join(root, "r1/index.html"), "utf8"))![1]!;
+    return { warnings: b.warnings, film: readFileSync(join(root, "media", name), "utf8") };
+  };
+  it("serves the copy every browser can play, on a still page and on a scrolling one", async () => {
+    expect((await run(PLAYER, async (f) => f)).film).toBe("playable");
+    expect((await run(PLAYER, async (f) => f, "scroll")).film).toBe("playable");
+  });
+  it("keeps the original and says so when the film cannot be converted", async () => {
+    const r = await run(PLAYER, async () => { throw new ScrubEncodeError("no"); });
+    expect([r.film, r.warnings.includes(PLAY_FALLBACK_WARNING)]).toEqual(["raw-video", true]);
+  });
 });

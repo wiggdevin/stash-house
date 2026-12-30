@@ -28,6 +28,8 @@ const items: Record<string, unknown> = {
   img: { id: "img", kind: "image", payload: { media: media("uploads/"+imageName) }, cover: null, assets: [] },
   vid: { id: "vid", kind: "reference", payload: {}, cover: null, assets: [{ kind: "video", media: media("uploads/"+videoName), poster: null }] },
   clip: { id: "clip", kind: "video", payload: { media: media("uploads/"+videoName) }, cover: { media: media("uploads/"+imageName) }, assets: [{ kind: "video", media: media("uploads/"+videoName), poster: media("uploads/"+imageName) }] },
+  loop: { id: "loop", kind: "motion", payload: { variant: "background-loop", media: media("uploads/"+videoName) }, cover: { media: media("uploads/"+imageName) }, assets: [] },
+  logo: { id: "logo", kind: "motion", payload: { variant: "logo-animation", media: null }, cover: { media: media("uploads/"+imageName) }, assets: [] },
   link: { id: "link", kind: "image", payload: { media: media("uploads/"+linkName) }, cover: null, assets: [] },
   remote: { id: "remote", kind: "image", payload: { media: { root: "remote", url: "https://x.example/a.png" } }, cover: null, assets: [] },
   font: {
@@ -60,6 +62,14 @@ describe("resolveSiteMedia in an image slot", () => {
   });
 });
 
+describe("resolveSiteMedia for a motion item", () => {
+  it("answers its film, its cover for <img>, and its cover when it has no film", () => {
+    expect(resolveSiteMedia({ itemId: "loop", part: null }, find, repository)?.file).toMatch(/\.mp4$/);
+    expect(resolveSiteMedia({ itemId: "loop", part: null }, find, repository, "image")?.file).toMatch(/\.png$/);
+    expect(resolveSiteMedia({ itemId: "logo", part: null }, find, repository)?.file).toMatch(/\.png$/);
+  });
+});
+
 describe("strict targeted media resolution", () => {
   it("allows actual local image items/parts, not a cover or poster of another item or a non-image part", () => {
     const image = items.img as { assets: unknown[] };
@@ -74,6 +84,7 @@ describe("strict targeted media resolution", () => {
     expect(strict("img","cover[0]")).toBeNull();
     expect(strict("clip")).toBeNull();
     expect(strict("clip","assets[0]")).toBeNull();
+    expect(strict("loop")).toBeNull();
     expect(strict("font")).toBeNull();
     expect(strict("remote")).toBeNull();
     expect(strict("nope")).toBeNull();

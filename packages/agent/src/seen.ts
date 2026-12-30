@@ -6,6 +6,9 @@ const ITEM_ID_MAX = 200;
 const readable = (id: string) => id.length > 0 && id.length <= ITEM_ID_MAX && !/[\uD800-\uDFFF]/u.test(id);
 const finished = (n: { genStatus?: unknown }) => !n.genStatus || n.genStatus === "success";
 
+/** Every hint to look again goes through here, so none is given when no look of its kind is left. */
+export const ifLookLeft = (left: number, again: string, none = ""): string => (left > 0 ? again : none);
+
 export function recordSeen(ctx: ToolContext, itemIds: Iterable<unknown>): void {
   const seen = (ctx.budget.seen ??= new Set());
   for (const id of itemIds) if (typeof id === "string") seen.add(id);
@@ -42,11 +45,11 @@ export const viewable = (ctx: ToolContext): string[] =>
 export function notViewedFields(ctx: ToolContext, callsLeft: number): Record<string, unknown> {
   const ids = notViewed(ctx), partial = Array.from(ctx.budget.partialMotion?.values() ?? []);
   const gaps = partial.length ? { partialMotion: partial } : {};
-  const warning = partial.length ? " Report incomplete motion separately. See partialMotion for stills, windows and unexamined tails. Only a whole-clip scan clears an entry." : "";
+  const warning = partial.length ? " Report incomplete motion separately. See partialMotion for stills, windows and unexamined tails." + ifLookLeft(callsLeft, " Only a whole-clip scan clears an entry.") : "";
   if (!ids.length) return partial.length ? { ...gaps, note: warning.trim() } : {};
   const n = ids.length, listed = Math.min(n, NOT_VIEWED_MAX), open = viewable(ctx).length;
   const list = listed === n ? "notViewed lists them" : `notViewed lists the first ${listed}`;
-  const next = callsLeft <= 0 ? "no view calls are left this run" : open > 0 ? `view_items with no items shows the next ${Math.min(6, open)} (${callsLeft} view call${callsLeft === 1 ? "" : "s"} left this run)` : "view_items could not show the rest (see its skipped reasons)";
+  const next = ifLookLeft(callsLeft, open > 0 ? `view_items with no items shows the next ${Math.min(6, open)} (${callsLeft} view call${callsLeft === 1 ? "" : "s"} left this run)` : "view_items could not show the rest (see its skipped reasons)", "no view calls are left this run");
   const ask = listed === n ? "In your reply, name the ones you did not look at and why." : `In your reply, name the ${listed} listed in notViewed that you did not look at and why, and say that ${n - listed} more were not looked at.`;
   return { ...gaps, notViewedCount: n, notViewed: ids.slice(0, listed), note: `You have not looked at ${n} selected item${n === 1 ? "" : "s"} (${list}): ${next}. ${ask}${warning}` };
 }

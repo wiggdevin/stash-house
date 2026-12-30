@@ -76,6 +76,35 @@ describe("AwwwardsClient & fetchScreenshot", () => {
     await expect(client(async () => html("no", 403)).page("/websites/")).rejects.toMatchObject({ status: 403 });
   });
 
+  it("asks once more after a dropped connection, and never after a refusal", async () => {
+    const drop = () => { throw new TypeError("fetch failed"); };
+    const once = vi.fn<typeof fetch>().mockImplementationOnce(drop).mockResolvedValue(html("hello"));
+    expect([await client(once).page("/websites/"), once.mock.calls.length]).toEqual(["hello", 2]);
+    const down = vi.fn<typeof fetch>(drop), refused = vi.fn<typeof fetch>(async () => html("no", 429));
+    await expect(client(down).page("/websites/")).rejects.toThrow("fetch failed");
+    await expect(client(refused).page("/websites/")).rejects.toBeInstanceOf(BlockedError);
+    expect([down.mock.calls.length, refused.mock.calls.length]).toEqual([2, 1]);
+  });
+
+  it("keeps one spare try and one time limit for a page, however many redirects it takes", async () => {
+    const drop = () => { throw new TypeError("fetch failed"); };
+    const moved = () => new Response(null, { status: 301, headers: { location: "/websites/portfolio/" } });
+    const flaky = vi.fn<typeof fetch>().mockImplementationOnce(drop).mockResolvedValueOnce(moved()).mockImplementation(drop);
+    await expect(client(flaky).page("/websites/portfolio")).rejects.toThrow("fetch failed");
+    expect(flaky).toHaveBeenCalledTimes(3);
+
+    const signals = new Set<unknown>();
+    const slow = vi.fn<typeof fetch>(async (_, init) => { signals.add(init?.signal); await new Promise((r) => setTimeout(r, 40)); return moved(); });
+    await expect(new AwwwardsClient(new RateLimiter(0), slow, 60).page("/websites/portfolio")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect([signals.size, slow.mock.calls.length]).toEqual([1, 2]);
+  });
+
+  it("does not wait for a second turn longer than the page's time limit", async () => {
+    const down = vi.fn<typeof fetch>(() => { throw new TypeError("fetch failed"); }), from = Date.now();
+    await expect(new AwwwardsClient(new RateLimiter(5_000), down, 30).page("/websites/")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect([down.mock.calls.length, Date.now() - from < 2_000]).toEqual([1, true]);
+  });
+
   it("downloads valid screenshots and refuses bad paths, redirects, hosts, types, sizes, or corrupt bytes", async () => {
     const f = vi.fn<typeof fetch>(async () => image(jpeg(880, 660)));
     expect(await fetchScreenshot(PATH, 880, f)).toMatchObject({ mime: "image/jpeg", ext: "jpg", width: 880, height: 660 });

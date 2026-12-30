@@ -9,7 +9,7 @@ import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getRe
 import type { Store } from "../src/store";
 import { buildUserItem } from "../src/user-items";
 import { WORKSPACE_SCHEMA } from "../src/workspace-schema";
-import { fixtureStore, hex32, tempDirs } from "./fixture-store";
+import { fixtureMember, fixtureStore, hex32, tempDirs } from "./fixture-store";
 
 const temps = tempDirs(), savedMedia = process.env.STASH_STORE_MEDIA;
 afterEach(() => { temps.clean(); if (savedMedia === undefined) delete process.env.STASH_STORE_MEDIA; else process.env.STASH_STORE_MEDIA = savedMedia; });
@@ -72,6 +72,25 @@ describe("MakeStore, make versions & render jobs", () => {
     mkdirSync(join(storeDir, "workspaces", "personal", "makes"), { recursive: true });
     symlinkSync(outside, join(storeDir, "workspaces", "personal", "makes", linkId));
     expect(() => makePath(linkId, "r1/index.html")).toThrow(/symlink/);
+  });
+
+  it("lists the look of the sites this user built last, newest first", () => {
+    const store = fixtureStore(":memory:"), makes = new MakeStore(store);
+    store.registerCanvas("c1", "Fixture");
+    const add = (frameId: string, makeType: "site" | "ad", spec: Record<string, unknown> | null, built = true, by = makes) => {
+      const { id } = by.ensure({ canvasId: "c1", frameId, makeType, title: frameId });
+      by.update(id, { spec }, { bumpRev: built });
+      store.prepare("UPDATE makes SET created_at=? WHERE workspace_id=:workspace AND id=?").run(`2026-01-0${frameId.slice(1)}T00:00:00.000Z`, id);
+    };
+    add("f1", "site", { palette: ["#112233"], fontItemIds: ["font_a"] });
+    add("f2", "site", { pages: [] });
+    add("f3", "ad", { palette: ["#445566"] });
+    add("f4", "site", { palette: ["#445566"] }, false);
+    add("f5", "site", { palette: ["#778899"] });
+    add("f6", "site", { palette: ["#AABBCC"] }, true, new MakeStore(fixtureMember(store, "user_other")));
+    const look = (title: string, palette: string[] = [], fontItemIds: string[] = []) => ({ title, palette, fontItemIds });
+    expect(makes.recentSites(9)).toEqual([look("f5", ["#778899"]), look("f2"), look("f1", ["#112233"], ["font_a"])]);
+    expect(makes.recentSites(1)).toEqual([look("f5", ["#778899"])]);
   });
 
   it("commits make versions atomically and tracks render job lifecycle", () => {

@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvasDoc, createFrame } from "@stash/doc";
-import { AGENT_TOOL_INPUTS } from "@stash/schema";
+import { AGENT_TOOL_INPUTS, SITE_REVIEW_VIEWS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import { googleToolAllowed } from "../src/config";
 import { toolsForScope } from "../src/mcp-main";
 import { frameNote, framesInView, ImageResult, MAX_VIEW_CALLS, SKIP_REASON_MAX, TOOL_HANDLERS as H, UNTRUSTED_PREFIX } from "../src/tools";
-import { jsonRes, makeTestCtx, parseUntrusted as parse, TINY_JPEG as JPEG, withMcpClient, type RouteFn } from "./helpers";
+import { jsonRes, MAKE_D, makeSiteFrame, makeTestCtx, parseUntrusted as parse, TINY_JPEG as JPEG, withMcpClient, type RouteFn } from "./helpers";
 
 function canvasFrames() {
   const doc = createCanvasDoc();
@@ -79,7 +79,7 @@ describe("view_frame & framesInView", () => {
     const rEmpty = (await H.view_frame(cEmpty.ctx, { frameIds: [a] })) as ImageResult;
     expect(rEmpty.images).toEqual([]);
     expect((rEmpty.meta as { note: string }).note).toMatch(/NOT seen any frame.*could not see it.*layout only/);
-    expect(frameNote(1, 0, 2)).toMatch(/2 more frame\(s\) are in view/);
+    expect(frameNote(1, 0, 2, 1)).toMatch(/2 more frame\(s\) are in view/);
 
     expect(toolsForScope({ type: "canvas", canvasId: "main" })).toContain("view_frame");
     expect(toolsForScope({ type: "library" })).not.toContain("view_frame");
@@ -145,6 +145,38 @@ describe("view_items & get_board", () => {
     expect(read.partialMotion).toMatchObject([{ coverage: "still" }, { coverage: "window" }, { itemId: "tail", coverage: "partial", resumeAtMs: 12 }]);
     expect(read.note).toContain("incomplete motion");
 
+    // A long page: the agent hears that it is one, how many stops it has and how to ask for one.
+    const page = { width: 1366, height: 13623, stops: 12, columns: 3 };
+    const cPage = viewCtx(null, [], { "POST /agent/view": ({ body }) => [200, {
+      images: body.items.flatMap(({ itemId, stops }: { itemId: string; stops?: number[] }) => (stops?.[0] === 99 ? [] : [{ itemId, part: null, title: "Page", width: 999, height: 1024, mimeType: "image/jpeg", data: JPEG, longPage: { ...page, ...(stops ? { shownStops: stops } : {}) } }])),
+      skipped: body.items.filter((i: { stops?: number[] }) => i.stops?.[0] === 99).map(({ itemId }: { itemId: string }) => ({ itemId, part: null, reason: "this page has 12 stops", again: "Ask for 1 to 12 in another call" })),
+    }] });
+    const whole = (await H.view_items(cPage.ctx, { items: [{ itemId: "a" }] })) as ImageResult, close = (await H.view_items(cPage.ctx, { items: [{ itemId: "a", stops: [2] }] })) as ImageResult;
+    expect(whole.meta).toMatchObject({ shown: [{ itemId: "a", longPage: page }], note: expect.stringMatching(/longPage is a very tall picture.*call view_items again with stops/) });
+    expect(cPage.calls[1]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [2] }] });
+    expect(close.meta).toMatchObject({ shown: [{ itemId: "a", longPage: { ...page, shownStops: [2] } }], note: expect.not.stringContaining("longPage") });
+    expect(out.meta).toMatchObject({ note: expect.not.stringContaining("longPage") });
+    // The same page once per stop, as the description says: each comes back as its own picture.
+    const each = (await H.view_items(cPage.ctx, { items: [{ itemId: "a", stops: [1] }, { itemId: "a", stops: [2] }] })) as ImageResult;
+    expect(cPage.calls[2]!.body).toEqual({ items: [{ itemId: "a", part: null, stops: [1] }, { itemId: "a", part: null, stops: [2] }] });
+    expect([each.images.length, (each.meta as { shown: { longPage: { shownStops: number[] } }[] }).shown.map((s) => s.longPage.shownStops)]).toEqual([2, [[1], [2]]]);
+    // A sheet and a close look in one answer are told apart, and the last view does not send the agent back for more.
+    const noteOf = async (items: { itemId: string; stops?: number[] }[]) => ((await H.view_items(cPage.ctx, { items })) as ImageResult).meta as { note: string; viewsLeft: number };
+    const both = [{ itemId: "a" }, { itemId: "a", stops: [2] }];
+    expect((await noteOf(both)).note).toMatch(/longPage and no shownStops is a very tall picture.*call view_items again with stops.*shownStops is a close look at only those stops/);
+    cPage.ctx.budget.views = MAX_VIEW_CALLS - 1;
+    const last = await noteOf(both);
+    expect(last).toMatchObject({ viewsLeft: 0, note: expect.stringMatching(/very tall picture.*shownStops is a close look/) });
+    expect(last.note).not.toContain("view_items again");
+    cPage.ctx.budget.views = 0;
+    // Asking for a stop the page does not have is not a failed item: it can still be viewed.
+    await H.view_items(cPage.ctx, { items: [{ itemId: "b", stops: [99] }] });
+    expect(cPage.ctx.budget.tried?.has("b")).toBe(false);
+    // Nor is a motion window that gave nothing. An item with no way to be shown is.
+    const cTry = viewCtx(null, [], { "POST /agent/view": () => [200, { images: [], skipped: [{ itemId: "w", part: null, reason: "sampling this window failed", again: "Retry a shorter window" }, { itemId: "r", part: null, reason: "item not found" }] }] });
+    await H.view_items(cTry.ctx, { items: [{ itemId: "w", motion: range }, { itemId: "r" }] });
+    expect([...cTry.ctx.budget.tried!]).toEqual(["r"]);
+
     c1.ctx.budget.views = MAX_VIEW_CALLS;
     await expect(H.view_items(c1.ctx, { items: [{ itemId: "a" }] })).rejects.toThrow(/at most/);
 
@@ -177,10 +209,10 @@ describe("view_items & get_board", () => {
         expect((await call()).isError).toBeFalsy();
         expect((await call()).isError).toBeFalsy();
         expect(readFileSync(file, "utf8")).toBe(hash.repeat(2));
-        writeFileSync(file, hash.repeat(49));
+        writeFileSync(file, hash.repeat(65));
         expect((await call()).isError).toBeFalsy();
         expect((await call()).isError).toBe(true);
-        expect(readFileSync(file, "utf8")).toBe(hash.repeat(50));
+        expect(readFileSync(file, "utf8")).toBe(hash.repeat(66));
       });
     } finally {
       if (prev === undefined) delete process.env.STASH_AGY_VIEWS; else process.env.STASH_AGY_VIEWS = prev;
@@ -196,5 +228,63 @@ describe("view_items & get_board", () => {
     expect(out).toMatchObject({ total: 48, nextCursor: "c2", items: [{ id: "i1", typefaces: ["Inter", "GT America"] }] });
     const q = new URLSearchParams(cBoard.calls[1]!.path.split("?")[1]);
     expect([q.get("board"), q.get("limit"), q.get("cursor")]).toEqual(["b 1", "10", "c1"]);
+  });
+});
+
+describe("hints to look again", () => {
+  /** What the tool says, be it an answer or a refusal, when `left` looks remain once the call is done. */
+  type Ask = (left: 0 | 1) => Promise<string>;
+  const said = async (work: Promise<unknown>) => { try { return JSON.stringify(((await work) as ImageResult).meta); } catch (e) { return (e as Error).message; } };
+  const image = (extra: object) => ({ itemId: "a", part: null, title: "A", width: 10, height: 10, mimeType: "image/jpeg", data: JPEG, ...extra });
+  const items = (answer: object, input: object = { items: [{ itemId: "a" }] }, selected: string[] = []): Ask => (left) => {
+    const { ctx } = makeTestCtx({ canvas: null, scope: { type: "library" }, itemIds: selected, routes: { "POST /agent/view": () => [200, { images: [], skipped: [], ...answer }] } });
+    ctx.budget.views = MAX_VIEW_CALLS - 1 - left;
+    return said(H.view_items(ctx, input as never));
+  };
+  /** Site views remain or not; the ordinary ones are used up. `other` is a frame this run did not build. */
+  const site = (input: (own: string, other: string) => string[], siteViews: (left: 0 | 1) => number, views = MAX_VIEW_CALLS): Ask => (left) => {
+    const { doc, frame } = makeSiteFrame(undefined, MAKE_D, "Drop", "agent:chat"), other = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 5000, y: 0 }, "local-user");
+    const { ctx } = viewCtx(doc, [], { "POST /agent/view": ({ body }) => [200, { images: [], skipped: body.frames.map((frameId: string) => ({ frameId, reason: frameId === frame ? "own" : "other", again: "View it in another call" })) }] });
+    Object.assign(ctx.budget, { views, siteViews: siteViews(left), reviewSites: new Map([[frame, MAKE_D]]) });
+    return said(H.view_frame(ctx, { frameIds: input(frame, other) }));
+  };
+  const frames = (count: number): Ask => (left) => {
+    const doc = createCanvasDoc(), ids = Array.from({ length: count }, (_, i) => createFrame(doc, { makeType: "ad", presetId: "ad-square", x: i * 2000, y: 0 }, "local-user"));
+    const { ctx } = viewCtx(doc, ids);
+    ctx.budget.views = MAX_VIEW_CALLS - (count ? 1 : 0) - left;
+    return said(H.view_frame(ctx, {}));
+  };
+  const page = { longPage: { width: 1366, height: 13623, stops: 12, columns: 3 } }, lastSite = (left: 0 | 1) => SITE_REVIEW_VIEWS - 1 - left;
+
+  it.each<[string, Ask, hint: RegExp, always: RegExp]>([
+    ["a long page on one sheet", items({ images: [image(page)] }), /call view_items again with stops on that item/, /very tall picture.*to a row\./],
+    ["a skipped item", items({ skipped: [{ itemId: "a", part: null, reason: "too much", again: "View it in another call" }] }), /"too much\. View it in another call"/, /"too much/],
+    ["a still in place of a clip", items({ images: [image({ motion: { kind: "still", reason: "no motion", again: "Try a shorter motion window" } })] }), /"no motion\. Try a shorter motion window"/, /"no motion/],
+    ["selected items not looked at yet", items({ images: [image({})] }, undefined, ["a", "b"]), /view_items with no items shows the next 1 \(1 view call left this run\)/, /You have not looked at 1 selected item/],
+    ["selected items that could not be shown", items({ skipped: [{ itemId: "a", part: null, reason: "item not found" }] }, undefined, ["a"]), /could not show the rest \(see its skipped reasons\)/, /You have not looked at 1 selected item/],
+    ["motion seen only in part", items({ images: [image({ motion: { kind: "sampled", coverage: "partial" } })] }), /Only a whole-clip scan clears an entry/, /Report incomplete motion separately/],
+    ["an answer too large to send", items({ images: [image({ motion: { kind: "sampled", coverage: "clip", frameTimesMs: Array(200_000).fill(1) } })] }), /Request fewer images/, /image metadata is too large\./],
+    ["more frames in view than fit", frames(5), /pass their frameIds to see them/, /2 more frame\(s\) are in view but were not rendered/],
+    ["no frame in view", frames(0), /pass frameIds \(get_canvas lists the frames\)/, /you have seen nothing; .*say you cannot see one/],
+    ["a skipped site this run built", site((own) => [own], lastSite), /"own\. View it in another call"/, /"own/],
+    ["only site views left", site((own) => [own], lastSite), /"siteViewsLeft":1/, /"viewsLeft":0/],
+    ["a refusal of a frame this run did not build", site((_own, other) => [other], (left) => SITE_REVIEW_VIEWS - left), /only the sites and app screens it built can use remaining site views/, /may view images at most 8 times/],
+  ])("%s", async (_name, ask, hint, always) => {
+    const more = await ask(1), none = await ask(0);
+    expect(more).toMatch(hint);
+    expect(none).not.toMatch(hint);
+    for (const text of [more, none]) { expect(text).toMatch(always); expect(text).not.toContain('"again"'); }
+    expect(none).not.toMatch(/another call|again|Request fewer|site views/);
+  });
+
+  it("refuses attachments with items without suggesting another look, whether or not one is left", async () => {
+    const both = items({}, { attachments: [1], items: [{ itemId: "a" }] });
+    expect([await both(1), await both(-1 as 0)]).toEqual(Array(2).fill("pass attachments or items, not both"));
+  });
+
+  it("offers another look at the site it built, not at the frame beside it, once only site views remain", async () => {
+    const text = await site((own, other) => [own, other], () => 0, MAX_VIEW_CALLS - 1)(1);
+    expect(text).toContain('"own. View it in another call"');
+    expect(text).toContain('"reason":"other"');
   });
 });

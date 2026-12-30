@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_ATTACHMENTS_MAX, FrameTimesMsSchema, MotionWindowSchema, SiteFrameViewSchema } from "@stash/schema";
+import { AGENT_ATTACHMENTS_MAX, FrameTimesMsSchema, SiteFrameViewSchema, ViewItemSchema } from "@stash/schema";
 import { errorResponse } from "@/agent-server/errors";
 import { VIEW_MAX_FRAMES, VIEW_MAX_ITEMS, viewAttachments, viewFrames, viewItems } from "@/agent-server/view";
 import { apiRoute, assertGoogleRun, parseJson, requestStoreScope, requireLiveRun, scopedOptions } from "@/lib/api-kit";
@@ -8,7 +8,7 @@ import { ownOrigin } from "@/library/server/export/errors";
 export const dynamic = "force-dynamic";
 const path = "/api/agent/view";
 const BodySchema = z.union([
-  z.strictObject({ items: z.array(z.strictObject({ itemId: z.string().min(1).max(200), part: z.string().max(100).nullable().optional(), motion: MotionWindowSchema.optional() })).min(1).max(VIEW_MAX_ITEMS) }),
+  z.strictObject({ items: z.array(ViewItemSchema).min(1).max(VIEW_MAX_ITEMS) }),
   z.strictObject({ attachments: z.array(z.number().int().min(1).max(AGENT_ATTACHMENTS_MAX)).min(1).max(AGENT_ATTACHMENTS_MAX) }),
   z.strictObject({ frames: z.array(z.string().min(1).max(100)).min(1).max(VIEW_MAX_FRAMES), site: SiteFrameViewSchema.optional(), timesMs: FrameTimesMsSchema.optional() }),
 ]);
