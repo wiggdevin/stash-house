@@ -11,7 +11,7 @@ import {
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
-import { SCENE_START_CSS } from "./scroll";
+import { SCENE_START_CSS, SCROLL_FONT_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
 
@@ -603,8 +603,8 @@ async function verifyStyleEffects(
 }
 
 export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
-  const theme = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir), tail = siteCssTail(scroll, base.site.docs);
-  return css === theme + tail || css === theme + tail.replace(SCENE_START_CSS, "");
+  const theme = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir), tail = siteCssTail(scroll, base.site.docs), noFonts = tail.replace(SCROLL_FONT_CSS, "");
+  return [tail, noFonts, noFonts.replace(SCENE_START_CSS, "")].some((t) => css === theme + t);
 }
 
 export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteResult> {

@@ -80,12 +80,19 @@ export const SCENE_START_CSS = `/* stash scroll: a pinned scene opens on its fir
 
 `;
 
+/** The runtime names fonts that no site ships, outside the cascade layers, so plain text on a scroll page showed in a system font instead of the chosen one.
+ *  Later than SCENE_START_CSS, and one block that can be taken out whole for the same reason. */
+export const SCROLL_FONT_CSS = `/* stash scroll: text takes the site's own fonts */
+:root { --sc-font-text: var(--font-sans); --sc-font-display: var(--font-display); }
+
+`;
+
 export const SCROLL_FALLBACK_CSS = `
 /* stash scroll: let utilities colour links and form controls over the runtime's resets */
 :where(a) { color: revert-layer; }
 button, input, select, textarea { font: revert-layer; color: revert-layer; }
 
-${SCENE_START_CSS}/* stash scroll fallbacks */
+${SCROLL_FONT_CSS}${SCENE_START_CSS}/* stash scroll fallbacks */
 @media (scripting: none) {
   [data-sc-cue], [data-sc-in], [data-sc-stagger] > *, [data-sc-kinetic] { opacity: 1 !important; transform: none !important; }
   [data-sc-reveal] { clip-path: none !important; }
