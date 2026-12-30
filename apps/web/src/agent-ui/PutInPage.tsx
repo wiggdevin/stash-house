@@ -6,8 +6,8 @@ import { PanelCanvas } from "@/genui";
 import { Button } from "@/ui";
 import { useDrafts } from "./drafts";
 import type { GenerationResults } from "./GenerationResultActions";
-import { pagePicture, pictureNames, placedInPage, putInPageText, type PageOffer, type PagePicture } from "./page-pictures";
-import type { Turn } from "./thread";
+import { pageOffer, pagePicture, pictureNames, placedInPage, putInPageText, type PageOffer, type PagePicture } from "./page-pictures";
+import type { AssistantTurn, Turn } from "./thread";
 import { Collection } from "./thread/collection";
 
 export interface PageAsk { text: string; frameId: string | null; itemIds: string[]; refs: number[]; }
@@ -20,11 +20,20 @@ export function pageFrameId(doc: Y.Doc, makeId: string): string | null {
   return (own.find((f) => f.device !== "iphone") ?? own[0])?.id ?? null;
 }
 
-/** The page's frame while it is on this canvas. */
-export function usePageFrame(makeId: string | undefined): string | null {
+/** Reads one plain value from the open canvas and keeps up with it while `watch` is on. */
+function useCanvasValue(watch: boolean, read: (doc: Y.Doc) => string | null): string | null {
   const { doc } = useContext(PanelCanvas);
-  const subscribe = useCallback((fn: () => void) => (!doc || !makeId ? () => {} : (doc.on("update", fn), () => doc.off("update", fn))), [doc, makeId]);
-  return useSyncExternalStore(subscribe, () => (doc && makeId ? pageFrameId(doc, makeId) : null), () => null);
+  const subscribe = useCallback((fn: () => void) => (!doc || !watch ? () => {} : (doc.on("update", fn), () => doc.off("update", fn))), [doc, watch]);
+  return useSyncExternalStore(subscribe, () => (doc && watch ? read(doc) : null), () => null);
+}
+
+/** The page's frame while it is on this canvas. */
+export const usePageFrame = (makeId: string | undefined): string | null => useCanvasValue(!!makeId, (doc) => pageFrameId(doc, makeId!));
+
+/** The page an answer offers pictures for, kept up with the canvas. */
+export function usePageOffer(turn: AssistantTurn): PageOffer | null {
+  const makeId = useCanvasValue(turn.parts.some((p) => p.kind === "estimate"), (doc) => pageOffer(turn, (id) => pageFrameId(doc, id) !== null)?.makeId ?? null);
+  return makeId ? pageOffer(turn, (id) => id === makeId) : null;
 }
 
 /** Offers the pictures an answer's cards made to the page that answer built. It sends an ordinary chat message, and only when pressed. */

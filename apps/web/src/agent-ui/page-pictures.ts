@@ -19,14 +19,18 @@ const BUILDS: typeof SITE_MAKE_TOOLS = new Set(["build_site"]);
  * An answer that built one site and offered one to four loose pictures for it. A site of several pages is one make in one
  * frame, and the answer says which place each picture is for. Only the answer's own cards count, never a search result it
  * also shows. Any frame card, a fifth card, a second site or a site that was only changed means the pictures are not
- * plainly this one's, so there is no offer.
+ * plainly this one's, so there is no offer. A second site the answer took away again, such as a copy it built to look at
+ * another page, does not count: `here` says which sites are still on the canvas.
  */
-export function pageOffer(turn: AssistantTurn): PageOffer | null {
+export function pageOffer(turn: AssistantTurn, here: (makeId: string) => boolean = () => true): PageOffer | null {
   if (turn.status === "running" || turn.receipt?.undone) return null;
-  const cards = turn.parts.filter((p): p is EstimatePart => p.kind === "estimate"), makes = new Set(savedMakes(turn));
-  if (makes.size !== 1 || !savedMakes(turn, BUILDS).length || !cards.length || cards.length > PAGE_PICTURES_MAX) return null;
+  const cards = turn.parts.filter((p): p is EstimatePart => p.kind === "estimate");
+  if (!cards.length || cards.length > PAGE_PICTURES_MAX) return null;
+  const sites = [...new Set(savedMakes(turn))], tookAway = turn.parts.some((p) => p.kind === "tool" && p.name === "remove_nodes" && p.status === "ok");
+  const [makeId, second] = sites.length > 1 && tookAway ? sites.filter(here) : sites;
+  if (!makeId || second || !savedMakes(turn, BUILDS).includes(makeId)) return null;
   if (cards.some((c) => c.frameRequest || !c.request?.canvas || c.request.canvas.frameId)) return null;
-  return { makeId: [...makes][0]!, cards, keys: cards.flatMap((c) => c.estimate.approvalKey ?? []) };
+  return { makeId, cards, keys: cards.flatMap((c) => c.estimate.approvalKey ?? []) };
 }
 
 /** Every message that asks for pictures in a page starts this way, from the button or typed. */
@@ -34,14 +38,14 @@ const PUT_IN_PAGE = /^(?:(?:please|now|then|and|ok|okay|can you|could you)\b[\s,
 /** The pictures it names: a list right after "put" or after the word picture. In "the 2 selected pictures" the 2 is a count, and in "section 2" it is a place. */
 const NAMED = /\b(?:put|pictures?|photos?|images?)\s+(#?\d{1,7}\b(?:(?:\s*,\s*and\b|\s*,|\s+and\b|\s*&)\s*#?\d{1,7}\b)*)(?!\s+(?:selected|new|made|pictures?|photos?|images?)\b)/gi;
 
-/** Items a later message put in this page: the ones sent with it, and the ones a typed message names by number. The message must have asked for it and its answer must have saved the page, so a picture that was only selected during another edit does not count. The server keeps each message, so this holds after a reload. */
+/** Items a later message put in this page: the ones it names by number, and the ones sent with it when it names none or says the selected ones. The message must have asked for it and its answer must have saved the page, so a picture that was only selected during another edit does not count. The server keeps each message, so this holds after a reload. */
 export function placedInPage(turns: readonly Turn[], makeId: string, refs: readonly ConversationRef[]): ReadonlySet<string> {
   const placed = new Set<string>();
   turns.forEach((asked, i) => {
     const answer = turns[i + 1], wanted = asked.role === "user" && PUT_IN_PAGE.exec(asked.text);
     if (asked.role !== "user" || !wanted || answer?.role !== "assistant" || answer.status === "running" || answer.receipt?.undone || !savedMakes(answer).includes(makeId)) return;
-    asked.context?.itemIds.forEach((id) => placed.add(id));
     const named = new Set([...wanted[1]!.matchAll(NAMED)].flatMap((m) => m[1]!.match(/\d+/g) ?? []).map(Number));
+    if (!named.size || /\b(?:selected|this|these)\b/i.test(wanted[1]!)) asked.context?.itemIds.forEach((id) => placed.add(id));
     for (const r of refs) if (named.has(r.n) && r.status === "ready" && r.itemId) placed.add(r.itemId);
   });
   return placed;

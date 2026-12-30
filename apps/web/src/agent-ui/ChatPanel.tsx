@@ -24,8 +24,7 @@ import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
-import { pageOffer } from "./page-pictures";
-import { PutInPage, usePageFrame } from "./PutInPage";
+import { PutInPage, usePageFrame, usePageOffer } from "./PutInPage";
 import { ResearchResults } from "./ResearchResults";
 import { researchOf } from "./research-results";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
@@ -251,7 +250,7 @@ function AssistantView({ turn, canvasId, onContinue, onUndoReceipt }: { turn: As
   const [results, setResults] = useState(() => new Map<GenEstimate, GenerationResults>()), settled = useCallback((estimate: GenEstimate, result: GenerationResults) => setResults((prev) => new Map(prev).set(estimate, result)), []);
   const cards = turn.parts.flatMap((p) => (p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : [])), jobs = cards.flatMap((e) => results.get(e) ?? []);
   const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null, model = modelLabel(turn), using = inspirationText(turn.inspiration), skills = skillsText(turn.skills);
-  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : [])), offer = pageOffer(turn), pageHere = !!usePageFrame(offer?.makeId);
+  const steps = turn.cutOff && turn.status === "error" ? savedSteps(turn) : null, frameKeys = turn.parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : [])), offer = usePageOffer(turn), pageHere = !!usePageFrame(offer?.makeId);
   const replyStart = turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />, summary = completed ? <GenerationSummary results={completed}>{replyStart}</GenerationSummary> : replyStart, made = completed && <GenerationSummary results={completed} />;
   return (
     <div className="agent-reply flex flex-col gap-stack" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
