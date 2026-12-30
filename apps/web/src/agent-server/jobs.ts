@@ -240,6 +240,11 @@ function cardRequest(run: LiveRun, args: unknown, choice: GenChoice, estimate: G
   return { request: canvas ? { ...req, canvas } : req };
 }
 
+/** The source digests an approval key was made over, in the order of its request. Call it straight after the estimate. */
+export function approvedDigests(storeScope: StoreScope, key: string): string[] {
+  return (JSON.parse(scopeOf(key, storeScope)!.sourceApproval) as [string, string, string][]).map(([, digest]) => digest);
+}
+
 export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string, preview = false): Promise<GenEstimate> {
   recoverOpenJobs(storeScope);
   const run = liveRun(runId);

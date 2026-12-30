@@ -3,10 +3,10 @@ import { GEN_PROMPT_MAX, type GenProvider, type GenSource, type RestyleQuoteItem
 import { agentServerConfig } from "@/agent-server/config";
 import { choiceFor } from "@/agent-server/costs";
 import { AgentHttpError } from "@/agent-server/errors";
-import { estimateForRequest } from "@/agent-server/jobs";
+import { approvedDigests, estimateForRequest } from "@/agent-server/jobs";
 import { getProvider } from "@/agent-server/providers";
 import { findModel, frameFit, pixelSize, type GenChoice } from "@/agent-server/providers/options";
-import { resolveSource, sourceDigests, sourceShape, type ResolvedSource } from "@/agent-server/sources";
+import { resolveSource, sourceShape, type ResolvedSource } from "@/agent-server/sources";
 import { judgeEnabled } from "./judge";
 
 /** Measured: this model at this size kept layouts best, at the lowest price. */
@@ -17,7 +17,7 @@ export const restylePrompt = (notes: string | null) => `${PROMPT}${notes ? `\n\n
 
 const EXPIRES_MS = 23 * 60 * 60_000, AT_ONCE = 4;
 export interface Settings { provider: GenProvider; model: string; resolution: string | null; quality: string | null }
-/** `digests`: the layout and the style as they were priced, so that only those pictures are ever scored. */
+/** `digests`: the layout and the style as the approval key has them, so that only the priced pictures are ever scored. */
 export interface PricedItem extends RestyleQuoteItem { key: string | null; digests: [string, string] | null }
 export interface StoredQuote { id: string; createdAt: string; expiresAt: string; notes: string | null; judge: boolean; total: number; items: PricedItem[] }
 
@@ -59,14 +59,15 @@ export async function priceRows(scope: StoreScope, s: Settings, style: GenSource
   // A style that cannot be converted would refuse every layout, so it is refused once, before any is priced.
   const styleSource = resolveSource(scope, style);
   await sizeOf(styleSource);
-  const styleDigest = (await sourceDigests([styleSource]))[0]!;
   const table = getProvider(s.provider).table, items: PricedItem[] = [], refusals: AgentHttpError[] = [], queue = [...rows], judged = judgeEnabled();
   const price = async ({ index, layout }: { index: number; layout: GenSource }): Promise<PricedItem> => {
     try {
-      const source = resolveSource(scope, layout), size = await sizeOf(source), digest = (await sourceDigests([source]))[0]!, choice = choiceFor({ mode: "remix", sourceCount: 2, model: s.model, ...optional(s), ...size }), px = pixelSize(table, choice);
+      const source = resolveSource(scope, layout), size = await sizeOf(source), choice = choiceFor({ mode: "remix", sourceCount: 2, model: s.model, ...optional(s), ...size }), px = pixelSize(table, choice);
       const e = await estimateForRequest(scope, requestFor(s, layout, style, notes, px));
       if (!e.approvalKey || e.provider !== s.provider) throw new AgentHttpError(409, "the image provider changed; ask for the price again", "estimate_changed");
-      return { index, credits: e.credits, key: e.approvalKey, digests: [digest, styleDigest], refused: null, aspect: e.aspect ?? choice.aspect, ...px, shapeNote: shapeNote(size, choice) };
+      // Taken from the key itself: hashing the files again here could read a different picture from the one it priced.
+      const digests = approvedDigests(scope, e.approvalKey) as [string, string];
+      return { index, credits: e.credits, key: e.approvalKey, digests, refused: null, aspect: e.aspect ?? choice.aspect, ...px, shapeNote: shapeNote(size, choice) };
     } catch (e) {
       if (!(e instanceof AgentHttpError)) throw e;
       refusals.push(e);

@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The mock image provider, made-up pictures, no network. Palettes are given, so this needs no ffmpeg.
 import { FAKE_KEY } from "./helpers";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RestyleListResponseSchema, RestyleResponseSchema, type RestyleSet } from "@stash/schema";
 import { post, sleep, tempStore } from "../agent/server/helpers";
@@ -235,11 +235,11 @@ describe("what can change while a row is being prepared", () => {
   it("keeps the newer price when two are asked for at once", async () => {
     const { set } = await create(pictures(1)), real = mockProvider.estimate.bind(mockProvider);
     await start(set); await finished(set.id);
-    let go!: () => void;
-    const gate = new Promise<void>((r) => { go = r; });
-    vi.spyOn(mockProvider, "estimate").mockImplementationOnce(async (i) => { await gate; return real(i); });
+    let go!: () => void, entered!: () => void;
+    const gate = new Promise<void>((r) => { go = r; }), waiting = new Promise<void>((r) => { entered = r; });
+    vi.spyOn(mockProvider, "estimate").mockImplementationOnce(async (i) => { entered(); await gate; return real(i); });
     const slow = retry(set.id, { rows: [0], notes: "Older." });
-    await sleep(20);
+    await waiting;
     const quick = await retry(set.id, { rows: [0], notes: "Newer." });
     go();
     expect([quick.status, (await slow).status, (await read(set.id)).set.quote!.notes]).toEqual([200, 409, "Newer."]);
@@ -399,6 +399,19 @@ describe("scoring", () => {
     vi.spyOn(mockProvider, "follow").mockImplementation(async (id, input) => { writeFileSync(resolveSource(scope, { itemId: layout }).file, solidPng(640, 480, [7, 7, 7])); return real(id, input); });
     await start(set);
     expect((await finished(set.id)).rows[0]).toMatchObject({ state: "done", scores: { colour: null, layout: null, look: null, matches: false, note: expect.stringContaining("has changed since it was priced") } });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["layout", "style"] as const)("does not score against a %s that was swapped while its price was being made and put back after", async (which) => {
+    const fetch = jev(4, 4), layout = picture("Swapped"), style = picture("Swapped style");
+    const file = resolveSource(scope, { itemId: which === "layout" ? layout : style }).file, shown = readFileSync(file), other = solidPng(640, 480, [7, 7, 7]);
+    const price = mockProvider.estimate.bind(mockProvider), follow = mockProvider.follow.bind(mockProvider);
+    // The key is made after the provider answers, so it covers the other picture.
+    vi.spyOn(mockProvider, "estimate").mockImplementationOnce(async (i) => { writeFileSync(file, other); return price(i); });
+    vi.spyOn(mockProvider, "follow").mockImplementation(async (id, input) => { writeFileSync(file, shown); return follow(id, input); });
+    const { set } = await answer(await root.POST(post("/api/restyle", { style: { itemId: style }, layouts: [{ itemId: layout }] })));
+    await start(set);
+    expect((await finished(set.id)).rows[0]).toMatchObject({ state: "done", scores: { matches: false, note: expect.stringContaining("has changed since it was priced") } });
     expect(fetch).not.toHaveBeenCalled();
   });
 
