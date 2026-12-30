@@ -704,3 +704,56 @@ describe("exports, the harder cases", () => {
     expect(ts.getPreEmitDiagnostics(program).map((d) => `${d.file?.fileName.slice(dir.length)} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)).toEqual([]);
   }, 60_000);
 });
+
+describe("clipInset and 2.5D perspective warnings", () => {
+  it("validates numeric clip inset bounds and refuses arbitrary clipPath", () => {
+    const base = card();
+    expect(validateMotionSpec({ ...base, styles: { ...base.styles, card: { ...base.styles.card, clipTop: 0, clipRight: 25, clipBottom: 50, clipLeft: 100 } } }).ok).toBe(true);
+    expect(errorsOf({ ...base, styles: { ...base.styles, card: { ...base.styles.card, clipTop: -1 } } })).toContain("clipTop");
+    expect(errorsOf({ ...base, styles: { ...base.styles, card: { ...base.styles.card, clipRight: 101 } } })).toContain("clipRight");
+    expect(errorsOf({ ...base, styles: { ...base.styles, card: { ...base.styles.card, clipPath: "polygon(0 0, 100% 0, 100% 100%)" } } })).toContain('"clipPath" is not a field here');
+  });
+
+  it("compiles rest clip insets only when non-zero and formats animated clip-path", () => {
+    const c = card();
+    const zero = renderMotion(good({ ...c, styles: { ...c.styles, card: { ...c.styles.card, clipTop: 0, clipRight: 0, clipBottom: 0, clipLeft: 0 } } }), {});
+    expect(zero.css).not.toContain("clip-path:");
+    const clipped = good({ ...c, styles: { ...c.styles, card: { ...c.styles.card, clipTop: 10, clipRight: 20, clipBottom: 30, clipLeft: 40 } } });
+    expect(renderMotion(clipped, {}).css).toContain("clip-path:inset(10% 20% 30% 40%)");
+    expect(motionStyle({ clipTop: 25, clipLeft: 10 })).toEqual({ "clip-path": "inset(25% 0% 0% 10%)" });
+    expect(motionStyle({ clipTop: 0, clipRight: 0, clipBottom: 0, clipLeft: 0 })).toEqual({ "clip-path": "none" });
+    expect(motionStyle({ opacity: 0.5 })).toEqual({ opacity: "0.5" });
+  });
+
+  it("warns when 2.5D rotation or z is used without perspective, and clears with self or ancestor perspective", () => {
+    const base = card();
+    const { perspective: _p, ...cardNoPersp } = base.styles.card!;
+    const make = (styles: Record<string, MotionStudioStyle>, tracks: MotionStudioTrack[] = []) => {
+      const r = validateMotionSpec({ ...base, styles: { ...base.styles, card: cardNoPersp, ...styles }, tracks: [...base.tracks, ...tracks] });
+      expect(r.ok).toBe(true);
+      return r.warnings.map((w) => w.message).join("\n");
+    };
+    expect(make({ card: { ...cardNoPersp, rotateX: 20 } })).toContain("transformPerspective");
+    expect(make({ title: { ...base.styles.title, z: 40 } })).toContain("perspective");
+    expect(make({ title: { ...base.styles.title } }, [{ id: "ry", target: { part: "title" }, prop: "rotateY", keys: [{ t: 0, v: 0 }, { t: 400, v: 30 }], source: { status: "estimated" } }])).toContain("rotateY");
+    expect(make({ card: { ...cardNoPersp, rotateX: 20, transformPerspective: 800 } })).not.toContain("card:");
+    expect(make({ card: { ...cardNoPersp, perspective: 900 }, title: { ...base.styles.title, rotateY: 15, z: 30 } })).not.toContain("perspective");
+    // perspective on the element itself does not provide perspective to itself
+    expect(make({ card: { ...cardNoPersp, rotateX: 20, perspective: 900 } })).toContain("transformPerspective");
+    // transformPerspective on a split parent does not apply to child members, and non-preserve3d middle flattens grandparent perspective
+    const nested: MotionStudioSpec = {
+      ...base,
+      html: '<div data-part="outer"><div data-part="mid"><div data-part="leaf"></div></div><p data-part="word">Hi</p></div>',
+      styles: { outer: { perspective: 900 }, mid: {}, leaf: { rotateX: 20 }, word: { width: 80, height: 30, transformPerspective: 800 } },
+      fit: { word: { mode: "shrink" } }, splits: { word: { by: "characters" } }, slots: [], tracks: [{ id: "w-ry", target: { group: "word" }, prop: "rotateY", keys: [{ t: 0, v: 0 }, { t: 400, v: 30 }], source: { status: "estimated" } }], interactions: [],
+    };
+    const r = validateMotionSpec(nested);
+    expect(r.ok).toBe(true);
+    const w = r.warnings.map((x) => x.message).join("\n");
+    expect(w).toContain("leaf");
+    expect(w).toContain("word.0");
+    const preserved = validateMotionSpec({ ...nested, styles: { ...nested.styles, mid: { preserve3d: true } } });
+    expect(preserved.ok).toBe(true);
+    expect(preserved.warnings.map((x) => x.message).join("\n")).not.toContain("leaf");
+  });
+});

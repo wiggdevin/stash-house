@@ -234,7 +234,7 @@ async function cutFootage(file: string, source: MotionSource, wanted: readonly W
         const { path } = saveUpload(readFileSync(cuts[i]!.out), store);
         uploads.push(path); out.set(slot.id, { path });
       }
-    });
+    }, "interactive");
   } catch (e) {
     if (signal.aborted) throw e;
     for (const { slot } of wanted) if (!out.has(slot.id)) out.set(slot.id, { why: because(e) });

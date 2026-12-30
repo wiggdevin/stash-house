@@ -7,7 +7,7 @@ import type { MotionStudioSpec, StoreScope } from "@stash/schema";
 import { AgentHttpError } from "../errors";
 import { mediaFiles } from "./exports";
 import { fontFiles } from "./fonts";
-import { frameAt, frameReader, labelled, readFrame, sheetScale } from "./frames";
+import { frameReader, labelled, readFrames, sheetScale } from "./frames";
 import { MotionJobError, withMotionJob } from "./jobs";
 
 /** Well under the 90 seconds our MCP server waits for an answer (packages/agent/src/motion/server.ts): a call that is given up on tells the model nothing. */
@@ -24,7 +24,7 @@ const stills = <T>(scope: StoreScope, spec: MotionStudioSpec, timesMs: readonly 
   withMotionJob(stop, () => {}, (dir) => writeFileSync(join(dir, "spec.json"), JSON.stringify(spec), { mode: 0o600 }), async (dir, run) => {
     await run({ kind: "stills", spec: join(dir, "spec.json"), media: [...mediaFiles(scope, spec), ...fontFiles(spec)].map((m) => ({ key: m.key, file: m.file, type: m.mime })), timesMs: [...timesMs], ...(interaction === undefined ? {} : { interaction }), out: dir, timeoutMs: PAIR_MS });
     return take(timesMs.map((_, i) => readFileSync(join(dir, `${i}.png`))));
-  });
+  }, "interactive");
 const groupsOf = (n: number) => Array.from({ length: Math.ceil(n / PAIRS_ON_A_SHEET) }, (_, i) => Array.from({ length: Math.min(PAIRS_ON_A_SHEET, n - i * PAIRS_ON_A_SHEET) }, (_, j) => i * PAIRS_ON_A_SHEET + j));
 /** A drawing that could not be made, in words for the run. */
 function undrawn(e: unknown, late: AbortSignal, signal: AbortSignal): never {
@@ -49,8 +49,7 @@ export async function pairSheets(scope: StoreScope, source: MotionSource, spec: 
   const groups = groupsOf(timesMs.length), size = layout(Math.min(PAIRS_ON_A_SHEET, timesMs.length), source);
   const small = (input: Buffer, raw?: { width: number; height: number; channels: 3 }) => sharp(input, raw && { raw }).resize(size.w, size.h, { fit: raw ? "fill" : "contain", background: "#808080" }).flatten({ background: "#808080" }).png().toBuffer();
   try {
-    const video: { atMs: number; png: Buffer }[] = [];
-    for (const ms of timesMs) { stop.throwIfAborted(); const f = await readFrame(bin, file, source, frameAt(ms, source).frame, source.width, source.height, stop); video.push({ atMs: f.atMs, png: await small(f.pixels, { width: source.width, height: source.height, channels: 3 }) }); }
+    const video = await readFrames(bin, file, source, timesMs, source.width, source.height, stop, async (f) => ({ atMs: f.atMs, png: await small(f.pixels, { width: source.width, height: source.height, channels: 3 }) }));
     const atMs = video.map((v) => v.atMs);
     // A piece that runs on after the video, for the states of its interactions, is drawn at the time asked for.
     const pieceMs = timesMs.map((ms, i) => (ms >= source.durationMs && spec.durationMs > source.durationMs ? Math.min(ms, spec.durationMs) : atMs[i]!));

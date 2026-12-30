@@ -215,5 +215,9 @@ describe.skipIf(!canRender)("scoring a spec with no manifest", { timeout: 120_00
     const same = await specMotionKept({ before: ad(), after: ad({ copy: "Warm rolls today", fills: { banner: "#eb1f6f" } }) }); expect(same.instructions).toEqual([]); expect(same.kept).toBe(true);
     const late = await specMotionKept({ before: ad(), after: ad({ late: { badge: 150 } }) }); expect(late.kept).toBe(false); expect(late.instructions.join()).toContain("badge");
     const gone = await specMotionKept({ before: ad(), after: ad({ without: ["badge"] }) }); expect(gone.kept).toBe(false); expect(gone.instructions[0]).toMatch(/^badge: no longer moves/);
+    const wiped = ad(); wiped.tracks.push({ id: "banner-wipe", target: { part: "banner" }, prop: "clipRight", keys: [{ t: 0, v: 100 }, { t: 600, v: 0 }], source: { status: "estimated" } });
+    const dropWipe = await specMotionKept({ before: wiped, after: ad() });
+    expect(dropWipe.kept).toBe(false);
+    expect(dropWipe.instructions.join("\n")).toContain("banner");
   });
 });

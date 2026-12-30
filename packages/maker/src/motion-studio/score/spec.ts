@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MotionStudioSpec } from "@stash/schema";
-import { exportMp4, frameTimes, mp4Fps, type CaptureOptions, type PageSource } from "../frames";
+import { exportMp4, frameTimes, mp4Fps, type CaptureOptions, type PageSource, type PartRects } from "../frames";
 import { lanesFor } from "../frames/boxes";
 import { PAGE_ORIGIN, withMotionPages } from "../frames/page";
 import { colorOf, motionAssets } from "../compile";
@@ -13,7 +13,6 @@ import { measureVideo } from "../measure";
 import { oneDeadline, type DecodeOptions } from "../measure/decode";
 import type { Measurement } from "../measure/types";
 import { motionPage } from "../page";
-import { together } from "../together";
 import { validateMotionSpec } from "../validate";
 import { boxAt, pathOf } from "./boxes";
 import { partKey, type BoxLimits, type BoxSample, type Reused, type ScorePart } from "./manifest";
@@ -84,16 +83,18 @@ export const checked = (input: MotionStudioSpec): MotionStudioSpec => { const v 
  */
 export async function scoreSpec({ reference, measurement, spec: given, files, out }: ScoreSpecInput, options: ScoreSpecOptions = {}): Promise<SpecScore> {
   const began = performance.now(), spec = checked(given), cut = statesCut(spec, measurement.source.durationMs), page = { ...specPage(spec, files), ...(cut && { holdMs: cut.restMs }) }, durationMs = cut?.untilMs ?? spec.durationMs;
-  const base = oneDeadline(options), left = (signal: AbortSignal) => ({ ...base, signal, timeoutMs: Math.max(1, base.until - Date.now()) });
+  const base = oneDeadline(options), left = (signal?: AbortSignal) => ({ ...base, signal, timeoutMs: Math.max(1, base.until - Date.now()) });
   const fps = mp4Fps(1000 / measurement.source.frameMs, durationMs), size = { width: spec.width, height: spec.height }, dir = out ? await keepApart(reference, out) : await mkdtemp(join(tmpdir(), "motion-score-")), video = out ?? join(dir!, "render.mp4");
   const since = (t: number) => +((performance.now() - t) / 1000).toFixed(1);
   try {
-    let render = 0, laid = 0; const [made, layout] = await together(options.signal, (signal) => [
-      exportMp4(page, { ...size, fps, durationMs, out: video }, left(signal)).then(() => { render = since(began); return measureVideo(video, { ...base, signal }); }),
-      readLayout(page, size, fps, durationMs, left(signal)).then((v) => { laid = since(began); return v; }),
-    ]), measured = since(began), at = performance.now();
+    const layout: Layout = {};
+    await exportMp4(page, { ...size, fps, durationMs, out: video }, {
+      ...left(options.signal),
+      onRects: (t, rects) => addRectsToLayout(layout, t, rects, size),
+    });
+    const render = since(began), made = await measureVideo(video, { ...base, signal: options.signal }), measured = since(began), at = performance.now();
     const r = await compareRender({ reference, measurement, spec, video, made, layout }, { ...base, signal: options.signal });
-    return { ...r, seconds: { total: since(began), render, layout: laid, measure: +(measured - render).toFixed(1), compare: since(at) } };
+    return { ...r, seconds: { total: since(began), render, layout: 0, measure: +(measured - render).toFixed(1), compare: since(at) } };
   } finally { if (dir) await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -128,12 +129,16 @@ function pieceNames(all: { key: string; part: string | null; at: readonly BoxSam
   return out;
 }
 
+function addRectsToLayout(out: Layout, t: number, rects: PartRects, size: { width: number; height: number }): void {
+  for (const [id, r] of Object.entries(rects)) for (const kind of ["own", "content"] as const) { const [x, y, w, h] = r[kind], a = Math.max(0, x), b = Math.max(0, y), box = { t, x: a / size.width, y: b / size.height, w: (Math.min(size.width, x + w) - a) / size.width, h: (Math.min(size.height, y + h) - b) / size.height }; if (box.w <= 0 || box.h <= 0) continue; const l = (out[id] ??= { own: [], content: [], hidden: new Set() }); l[kind].push(box); if (!r.shown) l.hidden.add(t); }
+}
+
 /** Every part's place in every frame of the page. */
 export async function readLayout(page: PageSource, size: { width: number; height: number }, fps: number, durationMs: number, opts: CaptureOptions): Promise<Layout> {
   return withMotionPages(page, size, lanesFor(Infinity), opts, async (pages) => {
     const times = frameTimes(durationMs, fps), each = Math.ceil(times.length / pages.length), out: Layout = {};
-    const read = await Promise.all(pages.map(async (m, i) => { const seen: { t: number; rects: Awaited<ReturnType<typeof m.rects>> }[] = []; for (const t of times.slice(i * each, (i + 1) * each)) { await m.seek(t); seen.push({ t, rects: await m.rects() }); } return seen; }));
-    for (const { t, rects } of read.flat()) for (const [id, r] of Object.entries(rects)) for (const kind of ["own", "content"] as const) { const [x, y, w, h] = r[kind], a = Math.max(0, x), b = Math.max(0, y), box = { t, x: a / size.width, y: b / size.height, w: (Math.min(size.width, x + w) - a) / size.width, h: (Math.min(size.height, y + h) - b) / size.height }; if (box.w <= 0 || box.h <= 0) continue; const l = (out[id] ??= { own: [], content: [], hidden: new Set() }); l[kind].push(box); if (!r.shown) l.hidden.add(t); }
+    const read = await Promise.all(pages.map(async (m, i) => { const seen: { t: number; rects: PartRects }[] = []; for (const t of times.slice(i * each, (i + 1) * each)) { await m.seek(t); seen.push({ t, rects: await m.rects() }); } return seen; }));
+    for (const { t, rects } of read.flat()) addRectsToLayout(out, t, rects, size);
     return out;
   });
 }

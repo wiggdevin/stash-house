@@ -2763,3 +2763,175 @@ it("makes something original from a reference, which needs a request, and calls 
   renderUI(<MotionHome client={client} />);
   expect((await screen.findByRole("link", { name: /Intro\.webm/ })).textContent).toContain("Original · Version 1");
 });
+
+it("expands track lanes, selects on click, retimes once with exact payloads, and previews interaction states", async () => {
+  const client = await open(memoryClient(card()));
+  const tracksBtn = await screen.findByRole("button", { name: /^Tracks ·/ });
+  expect(tracksBtn.querySelector("svg")).toBeNull();
+  fireEvent.click(tracksBtn);
+  const region = within(screen.getByRole("region", { name: "Timeline tracks" }));
+  const bar = region.getByRole("button", { name: /add · 1000 to 1500 ms/i });
+  fireEvent.click(bar);
+  expect(screen.getByRole("heading", { name: "add" })).toBeTruthy();
+
+  const track = document.querySelector<HTMLElement>('[data-lane-track="add"]')!;
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 20));
+  const startHandle = track.querySelector<HTMLElement>('[data-handle="start"]')!;
+  const endHandle = track.querySelector<HTMLElement>('[data-handle="end"]')!;
+  expect(bar.querySelector("[data-handle]")).toBeNull();
+  expect(startHandle.getAttribute("role")).toBe("slider");
+  expect(endHandle.getAttribute("role")).toBe("slider");
+
+  const edit = vi.spyOn(client, "edit");
+  // End trim sends durationMs only, once.
+  fireEvent.pointerDown(endHandle, { button: 0, pointerId: 1, clientX: 150 });
+  fireEvent.pointerMove(endHandle, { pointerId: 1, clientX: 170 });
+  fireEvent.pointerUp(endHandle, { pointerId: 1, clientX: 170 });
+  await waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+  expect(edit.mock.calls[0]?.[1].edit).toEqual({ op: "retime", parts: ["add"], durationMs: 700 });
+
+  // Start trim sends startMs + durationMs (keeping end fixed at 1700), once.
+  edit.mockClear();
+  await version(2);
+  const startHandle2 = document.querySelector<HTMLElement>('[data-lane-track="add"] [data-handle="start"]')!;
+  fireEvent.pointerDown(startHandle2, { button: 0, pointerId: 2, clientX: 100 });
+  fireEvent.pointerUp(startHandle2, { pointerId: 2, clientX: 120 });
+  await waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+  expect(edit.mock.calls[0]?.[1].edit).toEqual({ op: "retime", parts: ["add"], startMs: 1200, durationMs: 500 });
+
+  // Whole-bar move sends startMs only, once.
+  edit.mockClear();
+  await version(3);
+  const bar3 = document.querySelector<HTMLElement>('[data-lane-bar="add"]')!;
+  fireEvent.pointerDown(bar3, { button: 0, pointerId: 3, clientX: 140 });
+  fireEvent.pointerUp(bar3, { pointerId: 3, clientX: 130 });
+  await waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+  expect(edit.mock.calls[0]?.[1].edit).toEqual({ op: "retime", parts: ["add"], startMs: 1100 });
+
+  // Clicking an interaction state preview pill seeks to its target marker time.
+  const pill = screen.getByRole("button", { name: /Preview press · add/i });
+  fireEvent.click(pill);
+  expect((field("Playhead") as HTMLInputElement).value).toBe("1150");
+});
+
+it("keeps zero-duration lanes movable without trim handles and avoids aria-pressed on owned pills", async () => {
+  const spec = card();
+  spec.tracks = [{ id: "snap", target: { part: "add" }, prop: "opacity", keys: [{ t: 500, v: 1 }], source: { status: "estimated" } }];
+  spec.interactions.push({ id: "own-count", trigger: "click", part: "count", from: "ready", to: "pressed", owns: ["count"] });
+  spec.tracks.push({ id: "count-flip", target: { part: "count" }, prop: "text", keys: [{ t: 1000, v: "0" }, { t: 1150, v: "1" }], source: { status: "estimated" } });
+  const client = await open(memoryClient(spec));
+  fireEvent.click(await screen.findByRole("button", { name: /^Tracks ·/ }));
+  const track = document.querySelector<HTMLElement>('[data-lane-track="add"]')!;
+  expect(track.querySelector("[data-handle]")).toBeNull();
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 20));
+  const bar = track.querySelector<HTMLElement>('[data-lane-bar="add"]')!;
+  const edit = vi.spyOn(client, "edit");
+  fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 50 });
+  fireEvent.pointerUp(bar, { pointerId: 1, clientX: 70 });
+  await waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+  expect(edit.mock.calls[0]?.[1].edit).toEqual({ op: "retime", parts: ["add"], startMs: 700 });
+
+  const ownedPill = screen.getByRole("button", { name: /click · count \(try it\)/i });
+  expect(ownedPill.hasAttribute("aria-pressed")).toBe(false);
+  fireEvent.click(ownedPill);
+  expect(ownedPill.hasAttribute("aria-pressed")).toBe(false);
+});
+
+it("supports curve presets, custom bezier inputs without turning blanks into 0, and spring bounce slider in Inspector", async () => {
+  const client = await open(memoryClient(card()));
+  const { hit } = connect();
+  hit("card");
+  change("Easing", JSON.stringify([0.2, 0.9, 0.25, 1]));
+  await version(2);
+  const x1 = await screen.findByLabelText("Bezier x1") as HTMLInputElement;
+  fireEvent.change(x1, { target: { value: "" } });
+  fireEvent.blur(x1);
+  expect(x1.value).toBe("0.2");
+  fireEvent.change(x1, { target: { value: "0.3" } });
+  fireEvent.keyDown(x1, { key: "Enter" });
+  await version(3);
+  expect((await client.version("1", 3)).spec.tracks.find(t => t.prop === "x")?.keys[1]?.ease).toEqual([0.3, 0.9, 0.25, 1]);
+
+  change("Easing", JSON.stringify({ spring: { bounce: 0.18 } }));
+  await version(4);
+  const slider = await screen.findByLabelText("Spring bounce") as HTMLInputElement;
+  expect(slider.value).toBe("0.18");
+  fireEvent.pointerUp(slider, { target: { value: "0.42" } });
+  await waitFor(async () => expect((await client.version("1", (await client.open("1")).revision)).spec.tracks.find(t => t.prop === "x")?.keys[1]?.ease).toEqual({ spring: { bounce: 0.42 } }));
+});
+
+it("downloads and imports JSON specs with validation errors, unrepresented-diff rejection, and no-op feedback", async () => {
+  const client = await open(memoryClient(card()));
+  const hadCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const hadRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  const createUrl = vi.fn(() => "blob:json-test");
+  const revokeUrl = vi.fn();
+  Object.defineProperty(URL, "createObjectURL", { value: createUrl, configurable: true, writable: true });
+  Object.defineProperty(URL, "revokeObjectURL", { value: revokeUrl, configurable: true, writable: true });
+  const clickLink = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    click("Export");
+    click("Download JSON");
+    expect(createUrl).toHaveBeenCalled();
+    expect(clickLink).toHaveBeenCalled();
+  } finally {
+    if (hadCreate) Object.defineProperty(URL, "createObjectURL", hadCreate); else delete (URL as Partial<typeof URL>).createObjectURL;
+    if (hadRevoke) Object.defineProperty(URL, "revokeObjectURL", hadRevoke); else delete (URL as Partial<typeof URL>).revokeObjectURL;
+  }
+
+  const input = screen.getByLabelText("Import JSON spec") as HTMLInputElement;
+  const badFile = new File(["{not json"], "bad.json", { type: "application/json" });
+  fireEvent.change(input, { target: { files: [badFile] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("not valid JSON");
+
+  const incompatible = { ...card(), durationMs: card().durationMs + 500 };
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(incompatible)], "diff.json", { type: "application/json" })] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("durationMs");
+
+  const reportOnly = { ...card(), report: { ...card().report, recreated: ["Changed report only"] } };
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(reportOnly)], "report.json", { type: "application/json" })] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("report");
+
+  const reordered = { ...card(), tracks: [...card().tracks].reverse() };
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(reordered)], "order.json", { type: "application/json" })] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("ordering");
+
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(card())], "same.json", { type: "application/json" })] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("No changes found");
+
+  const edited = card();
+  edited.styles.card = { ...edited.styles.card, opacity: 0.7 };
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(edited)], "good.json", { type: "application/json" })] } });
+  await version(2);
+  expect((await client.version("1", 2)).spec.styles.card?.opacity).toBe(0.7);
+});
+
+it("allows dropping an image onto the stage, blocks invalid slot drops from bubbling, and protects shared slots", async () => {
+  const client = await open(memoryClient(card()));
+  const stage = document.querySelector<HTMLElement>("[data-drop-stage]")!;
+  const file = new File([new Uint8Array(readFileSync("public/brand/models/google-gemini.png"))], "dropped.png", { type: "image/png" });
+  const edit = vi.spyOn(client, "edit");
+  fireEvent.dragOver(stage, { dataTransfer: { types: ["Files"], files: [file] } });
+  const slotChip = document.querySelector<HTMLElement>('[data-drop-slot="photo"]')!;
+  expect(slotChip).toBeTruthy();
+
+  const badDrop = new File(["x"], "clip.mp4", { type: "video/mp4" });
+  fireEvent.drop(slotChip, { dataTransfer: { types: ["Files"], files: [badDrop] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("isn’t a supported image file");
+  expect(edit).not.toHaveBeenCalled();
+
+  fireEvent.drop(stage, { dataTransfer: { types: ["Files"], files: [file] } });
+  await version(2);
+  expect((await client.version("1", 2)).spec.slots[0]).toMatchObject({ media: { root: "store" }, provenance: { from: "user" } });
+
+  cleanup();
+  const sharedSpec = card();
+  sharedSpec.html = sharedSpec.html.replace("</div>", '<img data-part="photo-b" data-slot="photo"></div>');
+  sharedSpec.styles["photo-b"] = { position: "absolute", left: 10, top: 10, width: 40, height: 40 };
+  const sharedClient = await open(memoryClient(sharedSpec));
+  const sharedEdit = vi.spyOn(sharedClient, "edit");
+  connect().hit("photo");
+  fireEvent.drop(document.querySelector<HTMLElement>("[data-drop-stage]")!, { dataTransfer: { types: ["Files"], files: [file] } });
+  expect((await screen.findByRole("alert")).textContent).toContain("shared with unselected parts");
+  expect(sharedEdit).not.toHaveBeenCalled();
+});

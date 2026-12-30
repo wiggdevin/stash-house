@@ -70,7 +70,7 @@ export function moversOf(track: MotionStudioTrack, members: MotionMembers): { pa
   return all.flatMap((part, i) => (except.has(part) ? [] : [{ part, delay: s ? staggerDelay(i, all.length, s.eachMs, s.from) : 0 }]));
 }
 
-const REST_PROPS = ["x", "y", "z", "scale", "scaleX", "scaleY", "rotate", "rotateX", "rotateY", "skewX", "skewY", "transformPerspective"] as const;
+const REST_PROPS = ["x", "y", "z", "scale", "scaleX", "scaleY", "rotate", "rotateX", "rotateY", "skewX", "skewY", "transformPerspective", "clipTop", "clipRight", "clipBottom", "clipLeft"] as const;
 
 export function compileMotion(spec: MotionStudioSpec, markup: MotionMarkup = readMotionMarkup(spec.html).markup, scope = motionScope(spec)): MotionDoc {
   const marks = new Map(spec.markers.map((m) => [m.id, m.t])), at = (id: string) => marks.get(id) ?? 0;
@@ -217,6 +217,7 @@ function styleCss(spec: MotionStudioSpec, s: MotionStudioStyle, scope: string): 
   if (s.originX !== undefined || s.originY !== undefined) add("transform-origin", `${s.originX ?? 50}% ${s.originY ?? 50}%`);
   if (s.perspectiveOriginX !== undefined || s.perspectiveOriginY !== undefined) add("perspective-origin", `${s.perspectiveOriginX ?? 50}% ${s.perspectiveOriginY ?? 50}%`);
   if (s.preserve3d) add("transform-style", "preserve-3d");
+  if (s.clipTop || s.clipRight || s.clipBottom || s.clipLeft) add("clip-path", `inset(${s.clipTop ?? 0}% ${s.clipRight ?? 0}% ${s.clipBottom ?? 0}% ${s.clipLeft ?? 0}%)`);
   return out;
 }
 

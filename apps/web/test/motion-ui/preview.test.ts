@@ -43,3 +43,40 @@ it("boots the generated player, follows the host clock and measures parts after 
     win.close();
   }
 });
+
+it("clips editor selection bounds to CSS clip-path inset values", async () => {
+  const spec = card();
+  spec.styles.count = { ...spec.styles.count, clipLeft: 50 };
+  const { html } = buildPreview({ spec, urls: {} });
+  const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true });
+  const win = dom.window as Window & typeof globalThis;
+  const send = (message: object) => win.dispatchEvent(new win.MessageEvent("message", {
+    source: win, data: { channel: "test", ...message },
+  }));
+  const post = vi.spyOn(win, "postMessage").mockImplementation(() => {});
+  try {
+    send({ type: "init" });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith({ type: "ready", channel: "test" }, "*"));
+    const count = win.document.querySelector<HTMLElement>('[data-part="count"]')!;
+    const stage = win.document.querySelector<HTMLElement>(".sm-stage")!;
+    vi.spyOn(stage.parentElement!, "getBoundingClientRect").mockReturnValue(new (win.DOMRect ?? DOMRect)(0, 0, 400, 300));
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new (win.DOMRect ?? DOMRect)(0, 0, 400, 300));
+    vi.spyOn(count, "getBoundingClientRect").mockReturnValue(new (win.DOMRect ?? DOMRect)(100, 200, 80, 40));
+    Object.defineProperty(count, "offsetWidth", { value: 80 });
+    Object.defineProperty(count, "offsetHeight", { value: 40 });
+    count.style.clipPath = "inset(0% 0% 0% 50%)";
+    send({ type: "watch", ids: ["count"] });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "bounds", channel: "test", boxes: [{ id: "count", x: 140, y: 200, width: 40, height: 40 }],
+    }), "*"));
+
+    post.mockClear();
+    count.style.clipPath = "inset(0% 0% 0% 100%)";
+    send({ type: "watch", ids: ["count"] });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "bounds", channel: "test", boxes: [],
+    }), "*"));
+  } finally {
+    win.close();
+  }
+});

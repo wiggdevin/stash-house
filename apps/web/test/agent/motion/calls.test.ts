@@ -10,14 +10,14 @@ import { onFrames } from "@/agent-server/motion/measured";
 import { resolveChromium } from "@stash/maker/export";
 import type { Measurement } from "@stash/maker/motion-studio/measurement";
 import { deleteUploads, getStore, MOTION_RUN_LIMITS, MotionStore, saveUpload, uploadExists, workspaceMediaPath } from "@stash/data";
-import { BRIEF_PAGE_BYTES, briefPages, briefPagesNeeded, FORMAT_EXAMPLE, HONEST, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS } from "@/agent-server/motion/brief";
+import { BRIEF_PAGE_BYTES, briefPageBytes, briefPages, briefPagesNeeded, CHOREOGRAPHY, FORMAT_EXAMPLE, HONEST, LARGE_BRIEF_PAGE_BYTES, MEASURED_NOTE, PATCH_EXAMPLE, REAL_THINGS, runnerOf } from "@/agent-server/motion/brief";
 import { interactionWarnings } from "@/agent-server/motion/calls";
 import { toggles } from "../../../../../packages/maker/test/fixtures/motion-studio";
 import { motionRebuild } from "@stash/agent/skills";
 import { callBudget, systemRules } from "@/agent-server/motion/runner";
 import { motionGlobals } from "@/agent-server/motion/state";
 import { editProject } from "@/agent-server/motion/projects";
-import { clip, fade, informed, motion, pageCount, picture, project, removeTemps, run, scope, send, SIZE, spec, specOf, tempStores } from "./kit";
+import { clip, fade, informed, motion, picture, project, removeTemps, run, scope, send, SIZE, spec, specOf, tempStores } from "./kit";
 
 tempStores("motion"); afterEach(removeTemps);
 
@@ -39,13 +39,25 @@ describe("motion calls", () => {
     expect((await send(run(p.id, { baseRevision: 1 }), "motion_get_brief", { page: n + 1 })).text).toContain('"version":2');
   });
   it("cuts long briefs into pages every CLI shows whole, and loses nothing", async () => {
-    const long = Array.from({ length: 900 }, (_, i) => `row ${i} \u00e9\u00e8 \u6e2c\u5b9a \u{1f600}`).join("\n"), p = project([long, "x".repeat(20_000)]), r = run(p.id), pages: string[] = [];
+    const long = Array.from({ length: 900 }, (_, i) => `row ${i} \u00e9\u00e8 \u6e2c\u5b9a \u{1f600}`).join("\n"), p = project([long, "x".repeat(20_000)]), r = run(p.id, { model: "gemini-4-neon-high" }), pages: string[] = [];
     const total = Number(/^Page 1 of (\d+)/.exec((await send(r, "motion_get_brief", { page: 1 })).text!)![1]);
     for (let n = 1; n <= total; n++) pages.push((await send(r, "motion_get_brief", { page: n })).text!);
     expect(Math.max(...pages.map((t) => Buffer.byteLength(t)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES);
     const at = pages.findIndex((t) => t.includes("row 0 ")), body = pages.slice(at).map((t) => t.split("\n").slice(2).join("\n")).join("");
     expect(body).toBe(long + "x".repeat(20_000));
     expect(pages[0]).toContain(`Measurements: pages ${at + 1} to ${total}`);
+    // Claude and Codex get larger brief pages to avoid excessive serial paging turns.
+    expect([briefPageBytes(), briefPageBytes("agy-cli"), briefPageBytes("claude-cli"), briefPageBytes("codex-cli")]).toEqual([BRIEF_PAGE_BYTES, BRIEF_PAGE_BYTES, LARGE_BRIEF_PAGE_BYTES, LARGE_BRIEF_PAGE_BYTES]);
+    const big = run(p.id, { model: "claude-opus-5-6" }), bigTotal = Number(/^Page 1 of (\d+)/.exec((await send(big, "motion_get_brief", { page: 1 })).text!)![1]);
+    expect(bigTotal).toBeLessThan(total);
+    const codex = run(p.id, { model: "gpt-6.3-astra" }), codexTotal = Number(/^Page 1 of (\d+)/.exec((await send(codex, "motion_get_brief", { page: 1 })).text!)![1]);
+    expect(codexTotal).toBe(bigTotal);
+    const p1 = (await send(big, "motion_get_brief", { page: 1 })).text!;
+    expect(p1).not.toContain(CHOREOGRAPHY);
+    expect(Buffer.byteLength(p1)).toBeLessThanOrEqual(LARGE_BRIEF_PAGE_BYTES);
+    const orig = motion().createProject({ title: "Orig", request: "Make one", mode: "original", source: project().source, brief: [] });
+    const origRun = run(orig.id, { model: "claude-opus-5-6" });
+    expect((await send(origRun, "motion_get_brief", { page: 1 })).text!).toContain(CHOREOGRAPHY);
   });
   it("keeps auditors and selection runs away from a full spec", async () => {
     const p = project();
@@ -80,7 +92,7 @@ describe("motion calls", () => {
     expect(motion().version(p.id, 1)!.bytes).toBe(MOTION_STUDIO_LIMITS.maxBytes);
   });
   it("stores nothing from a run that has not read what it needs, says what that is, and takes no submission for it", async () => {
-    const p = project(), r = run(p.id), n = r.run.pagesNeeded.length, others = r.run.pagesNeeded.filter((x) => x !== 2), hand = () => send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() });
+    const p = project(), r = run(p.id, { model: "gemini-4-neon-high" }), n = r.run.pagesNeeded.length, others = r.run.pagesNeeded.filter((x) => x !== 2), hand = () => send(r, "motion_submit_spec", { baseRevision: 0, spec: spec() });
     expect(n).toBeGreaterThan(2);
     expect(await hand()).toMatchObject({ status: 409, code: "unread", error: expect.stringContaining(`brief pages 1 to ${n} (motion_get_brief) or any frame`) });
     for (const page of others) await send(r, "motion_get_brief", { page });
@@ -93,7 +105,8 @@ describe("motion calls", () => {
   });
   it.skipIf(!resolveFfmpeg())("asks a selection run for the task and the stored spec only, and counts no failed look at the video", async () => {
     const p = project(); await send(informed(p.id), "motion_submit_spec", { baseRevision: 0, spec: spec() });
-    const r = run(p.id, { baseRevision: 1, selection: ["card"] }), hand = () => send(r, "motion_patch_spec", { baseRevision: 1, patch: fade() }), all = pageCount(motion().project(p.id)!), needed = r.run.pagesNeeded;
+    const full = run(p.id, { model: "gemini-4-neon-high", baseRevision: 1 }).run; motion().endRun(full.id, "stopped");
+    const r = run(p.id, { model: "gemini-4-neon-high", baseRevision: 1, selection: ["card"] }), hand = () => send(r, "motion_patch_spec", { baseRevision: 1, patch: fade() }), all = full.pagesNeeded.length, needed = r.run.pagesNeeded;
     // Its two pages of measurements are the ones it may leave out.
     expect([needed[0], needed.at(-1), needed.length]).toEqual([1, all, all - 2]);
     // This upload holds no frames.
@@ -195,7 +208,7 @@ describe("what a model is told", () => {
       const req = { projectId: p.id, model: "claude-opus-5-6", role: "maker", baseRevision: 1, selection, instruction: "" } as const, calls = callBudget(motion(), req), r = motion().startRun(req, { ...MOTION_RUN_LIMITS, calls, deadlineMs: 60_000 }, briefPagesNeeded), pages: string[] = [];
       for (const page of r.run.pagesNeeded) pages.push((await send(r, "motion_get_brief", { page })).text!);
       motion().gaveFrames(r.run.id, [0]);
-      expect(Math.max(...pages.map((t) => Buffer.byteLength(t)))).toBeLessThanOrEqual(BRIEF_PAGE_BYTES);
+      expect(Math.max(...pages.map((t) => Buffer.byteLength(t)))).toBeLessThanOrEqual(briefPageBytes(runnerOf(req.model)));
       expect(pages.filter((t) => t.includes(": stored spec, piece ")).map((t) => t.split("\n").slice(2).join("\n")).join("")).toBe(motion().version(p.id, 1)!.specJson);
       expect(calls - motion().run(r.run.id)!.calls).toBeGreaterThanOrEqual(40);
       if (selection) expect((await send(r, "motion_patch_spec", { baseRevision: 1, patch: { styles: { card: { ...spec().styles.card, left: 21 } } } })).text).toContain("revision 2");

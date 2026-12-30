@@ -10,7 +10,7 @@ import { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS } from "../motion-sa
 
 /** What every provider takes as one image: Claude and GPT shrink a longer side themselves, the Antigravity hook refuses more bytes. */
 export const SHEET_SIDE = 1536, SHEET_MAX_BYTES = 1_400_000;
-const POSTER_SIDE = 640, LABEL = 30, GAP = 12, FRAME_TIMEOUT_MS = 15_000;
+const POSTER_SIDE = 640, LABEL = 30, GAP = 12, FRAME_TIMEOUT_MS = 15_000, FRAME_GRAB_CONCURRENCY = 4;
 
 /** The frame on screen at `ms`: its number, its own time, and a seek point just before it. Times are whole ms rounded down, as in the preview and the MP4: a key set at a frame's time shows in that frame. A stored length is rounded to a millisecond, so the count is rounded too: 2 frames at 30 a second are 67 ms, not a third frame. */
 export function frameAt(ms: number, s: Pick<MotionSource, "fps" | "durationMs">): { frame: number; atMs: number; seek: number } {
@@ -62,6 +62,34 @@ export async function readFrame(bin: FrameReader, file: string, source: Pick<Mot
   }
 }
 
+/** Reads multiple frames with bounded parallel concurrency and deduplicates identical target frame numbers. An optional `onFrame` transforms each frame inside its worker so full-res buffers are not retained together. */
+export function readFrames(bin: FrameReader, file: string, source: Pick<MotionSource, "fps" | "durationMs">, timesMs: readonly number[], width: number, height: number, signal: AbortSignal): Promise<Frame[]>;
+export function readFrames<R>(bin: FrameReader, file: string, source: Pick<MotionSource, "fps" | "durationMs">, timesMs: readonly number[], width: number, height: number, signal: AbortSignal, onFrame: (frame: Frame) => Promise<R> | R): Promise<R[]>;
+export async function readFrames<R>(bin: FrameReader, file: string, source: Pick<MotionSource, "fps" | "durationMs">, timesMs: readonly number[], width: number, height: number, signal: AbortSignal, onFrame?: (frame: Frame) => Promise<R> | R): Promise<(Frame | R)[]> {
+  if (!timesMs.length) return [];
+  const targets = timesMs.map((ms) => frameAt(ms, source).frame);
+  const unique = [...new Set(targets)], byFrame = new Map<number, Frame | R>(), abort = new AbortController(), stop = AbortSignal.any([signal, abort.signal]);
+  let cursor = 0, hasErr = false, firstErr: unknown = null;
+  const worker = async () => {
+    try {
+      for (;;) {
+        stop.throwIfAborted();
+        const idx = cursor++; if (idx >= unique.length) return;
+        const frame = unique[idx]!;
+        const raw = await readFrame(bin, file, source, frame, width, height, stop);
+        const value = onFrame ? await onFrame(raw) : raw;
+        stop.throwIfAborted();
+        byFrame.set(frame, value);
+      }
+    } catch (e) {
+      if (!hasErr) { hasErr = true; firstErr = e; abort.abort(); }
+    }
+  };
+  await Promise.allSettled(Array.from({ length: Math.min(FRAME_GRAB_CONCURRENCY, unique.length) }, worker));
+  if (hasErr) throw firstErr;
+  return targets.map((frame) => byFrame.get(frame)!);
+}
+
 /** A still from the middle of the video, for a small preview. */
 export async function posterOf(file: string, source: Omit<MotionSource, "file">, signal: AbortSignal): Promise<Buffer> {
   const scale = Math.min(1, POSTER_SIDE / Math.max(source.width, source.height)), w = Math.max(16, Math.round(source.width * scale)), h = Math.max(16, Math.round(source.height * scale));
@@ -73,12 +101,12 @@ export async function posterOf(file: string, source: Omit<MotionSource, "file">,
 export const sheetScale = (columns: number, rows: number, s: Pick<MotionSource, "width" | "height">): number => Math.min(1, (SHEET_SIDE - GAP * (columns + 1)) / columns / s.width, ((SHEET_SIDE - GAP * (rows + 1)) / rows - LABEL) / s.height);
 /** Pictures of one size in rows, each with its label above. */
 export async function labelled(cells: readonly { label: string; picture: Pick<OverlayOptions, "input" | "raw"> }[], w: number, h: number, columns = Math.ceil(Math.sqrt(cells.length))): Promise<Buffer> {
-  const rows = Math.ceil(cells.length / columns), layers: OverlayOptions[] = [];
-  for (const [i, { label, picture }] of cells.entries()) {
+  const rows = Math.ceil(cells.length / columns);
+  const layers = (await Promise.all(cells.map(async ({ label, picture }, i) => {
     const left = GAP + (i % columns) * (w + GAP), top = GAP + Math.floor(i / columns) * (h + LABEL + GAP);
     const text = await sharp({ text: { text: label, font: "sans bold", width: Math.max(w, 90), height: LABEL - 12, rgba: true } }).png().toBuffer();
-    layers.push({ input: text, left, top: top + 4 }, { ...picture, left, top: top + LABEL });
-  }
+    return [{ input: text, left, top: top + 4 }, { ...picture, left, top: top + LABEL }] satisfies OverlayOptions[];
+  }))).flat();
   const sheet = sharp({ create: { width: Math.max(120, columns * (w + GAP) + GAP), height: rows * (h + LABEL + GAP) + GAP, channels: 3, background: "#ffffff" } }).composite(layers);
   for (const quality of [84, 70, 55]) {
     const jpeg = await sheet.clone().jpeg({ quality }).toBuffer();
@@ -97,8 +125,7 @@ export async function contactSheet(file: string, source: MotionSource, timesMs: 
   const columns = Math.ceil(Math.sqrt(timesMs.length)), rows = Math.ceil(timesMs.length / columns);
   const scale = sheetScale(columns, rows, source);
   const w = Math.max(16, Math.round(source.width * scale)), h = Math.max(16, Math.round(source.height * scale));
-  const frames: Frame[] = [];
-  for (const ms of timesMs) { signal.throwIfAborted(); frames.push(await readFrame(bin, file, source, frameAt(ms, source).frame, w, h, signal)); }
+  const frames = await readFrames(bin, file, source, timesMs, w, h, signal);
   const jpeg = await labelled(frames.map((f, i) => ({ label: `${i + 1}   ${f.atMs} ms`, picture: { input: f.pixels, raw: { width: w, height: h, channels: 3 } } })), w, h);
   return { jpeg, frames: frames.map(({ frame, atMs }, i) => ({ n: i + 1, frame, atMs })) };
 }
