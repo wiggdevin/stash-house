@@ -28,20 +28,21 @@ function useCanvasValue(watch: boolean, read: (doc: Y.Doc) => string | null): st
 }
 
 /** The page's frame while it is on this canvas. */
-export const usePageFrame = (makeId: string | undefined): string | null => useCanvasValue(!!makeId, (doc) => pageFrameId(doc, makeId!));
+export const usePageFrame = (makeId: string | null | undefined): string | null => useCanvasValue(!!makeId, (doc) => pageFrameId(doc, makeId!));
 
 /** The page an answer offers pictures for, kept up with the canvas. */
 export function usePageOffer(turn: AssistantTurn): PageOffer | null {
   const makeId = useCanvasValue(turn.parts.some((p) => p.kind === "estimate"), (doc) => pageOffer(turn, (id) => pageFrameId(doc, id) !== null)?.makeId ?? null);
-  return makeId ? pageOffer(turn, (id) => id === makeId) : null;
+  return pageOffer(turn, (id) => id === makeId);
 }
 
 /** Offers the pictures an answer's cards made to the page that answer built. It sends an ordinary chat message, and only when pressed. */
 export function PutInPage({ offer, results, className }: { offer: PageOffer; results: ReadonlyMap<PageOffer["cards"][number]["estimate"], GenerationResults>; className?: string }) {
   const sender = useContext(PageSender), frameId = usePageFrame(offer.makeId), collection = useContext(Collection), drafts = useDrafts(), references = collection?.references;
-  if (!sender || !frameId || !collection?.key || !references) return null;
-  const placed = placedInPage(sender.turns, offer.makeId, references.refs), { numbering } = collection;
-  const pics = offer.cards.flatMap((c): PagePicture[] => { const r = results.get(c.estimate), pic = r && pagePicture(r, { reference: references.job, numbering, placed, gone: (id) => drafts.get(id) === "gone" }); return pic ? [pic] : []; });
+  if (!sender || !offer.makeId || !frameId || !collection?.key) return null;
+  // With no numbers read yet, or none that could be, the pictures go by item.
+  const placed = placedInPage(sender.turns, offer.makeId, references?.refs ?? []), { numbering } = collection;
+  const pics = offer.cards.flatMap((c): PagePicture[] => { const r = results.get(c.estimate), pic = r && pagePicture(r, { reference: (job) => references?.job(job), numbering, placed, gone: (id) => drafts.get(id) === "gone" }); return pic ? [pic] : []; });
   if (!pics.length) return null;
   const names = pictureNames(pics);
   return (

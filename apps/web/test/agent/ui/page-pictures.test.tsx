@@ -49,15 +49,19 @@ describe("which answers offer pictures for a page", () => {
   ])("offers nothing when %s", (_, turn) => expect(pageOffer(turn)).toBeNull());
 
   it("looks past a copy the answer built to check a page and then removed", () => {
-    const removed: TurnPart = { kind: "tool", callId: "rm", name: "remove_nodes", status: "ok", summary: "removed 1, refused 0", error: null };
+    const took = (summary = "removed 1, refused 0"): TurnPart => ({ kind: "tool", callId: "rm", name: "remove_nodes", status: "ok", summary, error: null }), removed = took();
     const only = (...ids: string[]) => (id: string) => ids.includes(id), turn = reply([site(), site(OTHER), removed, card(1)]);
     expect(pageOffer(turn, only(MAKE))).toMatchObject({ makeId: MAKE, keys: [uid(1, "a")] });
-    expect(pageOffer(turn, only(MAKE, OTHER))).toBeNull();
-    expect(pageOffer(turn, only())).toBeNull();
+    // The copy is back, or both are gone: the cards still belong together, but to no page.
+    expect(pageOffer(turn, only(MAKE, OTHER))).toMatchObject({ makeId: null, keys: [uid(1, "a")] });
+    expect(pageOffer(turn, only())).toMatchObject({ makeId: null });
     // Without a removal in the answer, two sites stay two sites, even if the user deletes one later.
     expect(pageOffer(reply([site(), site(OTHER), card(1)]), only(MAKE))).toBeNull();
+    // So does a removal that took nothing, or that came before the second site.
+    expect(pageOffer(reply([site(), site(OTHER), took("removed 0, refused 1"), card(1)]), only(MAKE))).toBeNull();
+    expect(pageOffer(reply([removed, site(), site(OTHER), card(1)]), only(MAKE))).toBeNull();
     // The site that is left was only changed.
-    expect(pageOffer(reply([site(MAKE, { name: "change_site" }), site(OTHER), removed, card(1)]), only(MAKE))).toBeNull();
+    expect(pageOffer(reply([site(MAKE, { name: "change_site" }), site(OTHER), removed, card(1)]), only(MAKE))).toMatchObject({ makeId: null });
   });
 });
 
@@ -154,7 +158,8 @@ describe("which pictures are already in the page", () => {
 
   it("does not count a picture that was only selected while the message named another", () => {
     expect(placed(ask("Put picture 1 in the page.", 2), changed())).toEqual([uid(1)]);
-    expect(placed(ask("Put picture 1 and the selected one in the page", 2), changed()).sort()).toEqual([uid(1), uid(2)]);
+    expect(placed(ask("Put picture 1 in this section in the page", 2), changed())).toEqual([uid(1)]);
+    expect(placed(ask("Put picture number 1 in the page", 2), changed())).toEqual([uid(1)]);
     expect(placed(ask("Put this in the page", 2), changed())).toEqual([uid(2)]);
   });
 
@@ -253,6 +258,37 @@ describe("the page rows in the canvas chat", () => {
     // The copy comes back, so the pictures are not plainly one site's.
     act(() => { createFrame(s.doc, { makeType: "site", presetId: "site-desktop", name: "Copy", x: 0, y: 0, makeId: OTHER }, LOCAL); });
     await waitFor(() => expect(row()).toBeNull());
+  });
+
+  it("keeps Stop when the removed copy comes back while the pictures are being made", async () => {
+    const removed: ChatEvent = { type: "tool_result", callId: "rm", name: "remove_nodes", ok: true, error: null, summary: "removed 1, refused 0", items: [] };
+    let go = () => {};
+    const hold: Record<number, Promise<void>> = {}, s = await open({ events: [siteEvent(), siteEvent(OTHER, "build_site", "copy"), removed, cardEvent(1), cardEvent(2)], made: [], hold });
+    await waitFor(() => expect(runAll()).not.toBeNull());
+    hold[1] = hold[2] = new Promise((r) => { go = r; });
+    fireEvent.click(within(runAll()!).getByRole("button"));
+    await waitFor(() => expect(runAll()?.dataset.phase).toBe("running"));
+    act(() => { createFrame(s.doc, { makeType: "site", presetId: "site-desktop", name: "Copy", x: 0, y: 0, makeId: OTHER }, LOCAL); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(runAll()?.dataset.phase).toBe("running");
+    fireEvent.click(screen.getByTestId("agent-run-all-stop"));
+    go();
+    await waitFor(() => expect(runAll()?.dataset.phase).not.toBe("running"));
+    expect(row()).toBeNull();
+  });
+
+  it("offers a new chat's pictures when its numbers could never be read", async () => {
+    const live = controlledBody(), s = await open({ made: [], chat: () => ndjson(live.body), reread: async () => { throw new Error("offline"); } });
+    fireEvent.click(screen.getByTestId("agent-new-chat"));
+    fireEvent.change(screen.getByTestId("agent-composer"), { target: { value: "Build a page for a florist" } });
+    fireEvent.click(screen.getByTestId("agent-send"));
+    await waitFor(() => expect(s.sent()).toHaveLength(1));
+    await act(async () => {
+      for (const e of [{ type: "start", runId: "live", model: "claude-opus-5-6", conversationId: CONV }, siteEvent(), cardEvent(1), { type: "done", answer: "Done", conversationId: CONV }]) live.push(JSON.stringify(e));
+      live.close();
+    });
+    fireEvent.click(await screen.findByTestId("agent-estimate-run"));
+    await waitFor(() => expect(row()?.textContent).toContain("1 picture is ready for the page"));
   });
 
   it("gives loose pictures with no page neither row", async () => {
