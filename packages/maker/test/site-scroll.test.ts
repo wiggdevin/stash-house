@@ -346,15 +346,24 @@ describe("films too heavy for a slow connection", () => {
   it("picks out heavy short H.264 films only, never a WebM that may be see-through", () => {
     expect([isHeavyFilm(film, 4_500_000), isHeavyFilm(film, 1_500_000), isHeavyFilm({ ...film, videoCodec: "vp9" }, 4_500_000), isHeavyFilm({ ...film, durationS: 300 }, 400_000_000), isHeavyFilm({ ...film, durationS: null }, 4_500_000)]).toEqual([true, false, false, false, false]);
   });
-  it.skipIf(!ffmpeg)("serves a clearly lighter copy at the same size and length with its sound, and the original when a copy saves nothing or fails", async () => {
-    const root = tmpDir(), heavy = join(root, "heavy.mp4"), noisy = join(root, "noisy.mp4"), cache = join(root, "cache");
-    const make = (src: string, out: string, crf: string) => execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=duration=1", "-shortest", "-c:v", "libx264", "-crf", crf, "-pix_fmt", "yuv420p", "-c:a", "aac", out], { timeout: 60_000, killSignal: "SIGKILL" });
-    make("testsrc2=size=640x360:rate=24:duration=1,noise=alls=12:allf=t", heavy, "4"); make("testsrc2=size=640x360:rate=24:duration=1,noise=alls=40:allf=t", noisy, "23");
-    const light = (await encodePlayVideo(heavy, cache))!, facts = (f: string) => execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,width,height,nb_frames", "-of", "csv=p=0", f], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim().split("\n");
-    expect([statSync(light).size < statSync(heavy).size * 0.8, facts(light)[0], facts(light)[1]!.startsWith("aac")]).toEqual([true, facts(heavy)[0], true]);
+  const make = (out: string, src: string, ...a: string[]) => execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", src, ...a, "-c:v", "libx264", "-pix_fmt", "yuv420p", out], { timeout: 60_000, killSignal: "SIGKILL" });
+  const facts = (f: string, entries: string) => execFileSync(bins!.ffprobe, ["-v", "error", "-show_entries", entries, "-of", "csv=p=0", f], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }).trim().split("\n");
+  const NOISE = "testsrc2=size=640x360:rate=24:duration=1,noise=alls=";
+  it.skipIf(!ffmpeg)("serves a clearly lighter copy of the same size and length, with every sound track as it was", async () => {
+    const root = tmpDir(), heavy = join(root, "heavy.mp4"), wide = join(root, "wide.mp4"), cache = join(root, "cache");
+    make(heavy, `${NOISE}12:allf=t`, "-f", "lavfi", "-i", "anullsrc=d=1", "-f", "lavfi", "-i", "sine=duration=1", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-disposition:a:0", "0", "-disposition:a:1", "default", "-t", "1", "-c:a", "aac", "-crf", "4");
+    make(wide, "testsrc2=size=2560x1440:rate=24:duration=0.5,noise=alls=8:allf=t", "-crf", "6");
+    const light = (await encodePlayVideo(heavy, cache))!, seen = "stream=codec_name,width,height,nb_frames:stream_disposition=default";
+    expect(statSync(light).size).toBeLessThan(statSync(heavy).size * 0.8);
+    expect(facts(light, seen)).toEqual(facts(heavy, seen));
     expect(await encodePlayVideo(heavy, cache)).toBe(light);
-    expect([await encodePlayVideo(noisy, cache), await encodePlayVideo(noisy, cache)]).toEqual([null, null]);
-    expect(await encodePlayVideo(heavy, join(root, "other"), { timeoutMs: 1 })).toBeNull();
+    expect(facts((await encodePlayVideo(wide, cache))!, "stream=width,height")).toEqual(["2560,1440"]);
+  }, 60_000);
+  it.skipIf(!ffmpeg)("serves the film as it is when a copy saves too little, takes too long or has nowhere to go", async () => {
+    const root = tmpDir(), heavy = join(root, "heavy.mp4"), noisy = join(root, "noisy.mp4"), blocked = join(root, "blocked"), cache = join(root, "cache");
+    make(heavy, `${NOISE}12:allf=t`, "-crf", "4"); make(noisy, `${NOISE}40:allf=t`, "-crf", "23"); writeFileSync(blocked, "a file, not a folder");
+    expect([await encodePlayVideo(noisy, cache), await encodePlayVideo(noisy, cache), await encodePlayVideo(heavy, cache, { timeoutMs: 1 }), await encodePlayVideo(heavy, blocked)]).toEqual([null, null, null, null]);
+    expect(readdirSync(cache).filter((f) => f.startsWith("."))).toEqual([]);
   }, 60_000);
 });
 
@@ -370,6 +379,18 @@ describe("films the visitor plays", () => {
   it("serves the copy every browser can play, on a still page and on a scrolling one", async () => {
     expect((await run(PLAYER, async (f) => f)).film).toBe("playable");
     expect((await run(PLAYER, async (f) => f, "scroll")).film).toBe("playable");
+  });
+  it("never passes a film that follows the scroll through a second time, on a build or a section rebuild", async () => {
+    const root = tmpDir("stash-scrub-once-"), vid = join(root, "src.mp4"), enc = join(root, "enc.mp4"), poster = join(root, "enc.jpg"), again: string[] = [];
+    writeFileSync(vid, "raw-video"); writeFileSync(enc, "scrub-video"); writeFileSync(poster, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    const io = { resolveMedia: () => ({ file: vid, bytes: 9 }), encodeScrub: async () => ({ video: enc, poster }), encodePlay: async (f: string) => { again.push(f); return null; } };
+    const films = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".mp4")).map((f) => readFileSync(join(dir, f), "utf8"));
+    const act = (html: string) => scrollSpec({ pages: [{ path: "index", title: "Home", sections: [{ key: "act", name: "Act", html }] }] });
+    const built = await buildRev(act(SCROLL_HERO), io);
+    expect([again, films(built.mediaDir)]).toEqual([[], ["scrub-video"]]);
+    const still = await buildRev(act(`<section><p>Still</p></section>`), io);
+    await rebuildSiteSection({ ...io, spec: act(SCROLL_HERO), key: "act", current: still.current, outDir: join(still.root, "r2"), mediaDir: still.mediaDir, fonts: [], defaultFont: null });
+    expect([again, films(still.mediaDir)]).toEqual([[], ["scrub-video"]]);
   });
   it("keeps the original and says so when the film cannot be converted", async () => {
     const r = await run(PLAYER, async () => { throw new ScrubEncodeError("no"); });

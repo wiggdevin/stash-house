@@ -13,7 +13,8 @@ import { compileSiteCss, isIosIconClass, type SiteFontFace } from "./tailwind";
 export class SiteBuildError extends Error {}
 export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
 export class FragmentIdsMismatch extends Error {}
-export interface ResolvedMedia { file: string; bytes: number; }
+/** `scrubReady`: a film already made ready to follow the scroll, to be served exactly as it is. */
+export interface ResolvedMedia { file: string; bytes: number; scrubReady?: true; }
 export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; weight?: number }[]; }
 export interface SiteBoundFonts { families: string[]; faces: SiteFontFace[]; defaultFamily: string; itemIds: string[]; warnings?: string[]; }
 export interface SiteBindings { media: Record<string, string | null>; fonts?: SiteBoundFonts; }
@@ -108,16 +109,16 @@ async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMe
   return out;
 }
 const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
-  !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
+  !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size, scrubReady: true } : resolve(ref, slot); };
 
 export const PLAY_FALLBACK_WARNING = "A film could not be checked or converted, so the site uses the original file. Some browsers may not play it.";
-/** Films the visitor plays, in a form every browser can play. A scrubbed film already is. */
+/** Films the visitor plays, in a form every browser can play and no heavier than needed. A scrubbed film already is, and another pass would cost it the key frames it seeks by. */
 export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
   if (!encodePlay) return resolve;
   const plays = new Map<string, string>();
   for (const { ref, slot } of uses) {
     const found = slot === "image" ? null : resolve(ref, slot);
-    if (!found || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
+    if (!found || found.scrubReady || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
     try { const file = await encodePlay(found.file); if (file) plays.set(found.file, file); }
     catch (e) { if (!(e instanceof ScrubEncodeError)) throw e; addWarnings(warnings, [PLAY_FALLBACK_WARNING]); }
   }
