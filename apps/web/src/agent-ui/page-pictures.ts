@@ -8,7 +8,7 @@ export const PAGE_PICTURES_MAX = 4;
 type EstimatePart = Extract<TurnPart, { kind: "estimate" }>;
 export interface PageOffer { makeId: string; cards: EstimatePart[]; keys: string[]; }
 
-/** The makes an answer saved a site page to with one of `tools`, in order. */
+/** The site makes an answer saved with one of `tools`, in order. */
 const savedMakes = (turn: AssistantTurn, tools = SITE_MAKE_TOOLS): string[] => turn.parts.flatMap((p) => {
   const id = p.kind === "tool" && p.status === "ok" && tools.has(p.name) ? MAKE_MARK.exec(p.summary)?.[1] : undefined;
   return id ? [id] : [];
@@ -16,9 +16,10 @@ const savedMakes = (turn: AssistantTurn, tools = SITE_MAKE_TOOLS): string[] => t
 const BUILDS: typeof SITE_MAKE_TOOLS = new Set(["build_site"]);
 
 /**
- * An answer that built one page and offered one to four loose pictures for it. Only the answer's own cards count, never
- * a search result it also shows. Any frame card, a fifth card, a second page or a page that was only changed means the
- * pictures are not plainly this page's, so there is no offer.
+ * An answer that built one site and offered one to four loose pictures for it. A site of several pages is one make in one
+ * frame, and the answer says which place each picture is for. Only the answer's own cards count, never a search result it
+ * also shows. Any frame card, a fifth card, a second site or a site that was only changed means the pictures are not
+ * plainly this one's, so there is no offer.
  */
 export function pageOffer(turn: AssistantTurn): PageOffer | null {
   if (turn.status === "running" || turn.receipt?.undone) return null;
@@ -29,9 +30,9 @@ export function pageOffer(turn: AssistantTurn): PageOffer | null {
 }
 
 /** Every message that asks for pictures in a page starts this way, from the button or typed. */
-const PUT_IN_PAGE = /^put\b(.*?)\bin the page\b/i;
-/** The numbers it names. In "the 2 selected pictures" the 2 is a count. */
-const NAMED = /\b\d{1,7}\b(?!\s+(?:selected|new|made|pictures?|photos?|images?)\b)/gi;
+const PUT_IN_PAGE = /^(?:(?:please|now|then|and|ok|okay|can you|could you)\b[\s,]*)*(put\b.*?)\bin the page\b/i;
+/** The pictures it names: a list right after "put" or after the word picture. In "the 2 selected pictures" the 2 is a count, and in "section 2" it is a place. */
+const NAMED = /\b(?:put|pictures?|photos?|images?)\s+(#?\d{1,7}\b(?:(?:\s*,\s*and\b|\s*,|\s+and\b|\s*&)\s*#?\d{1,7}\b)*)(?!\s+(?:selected|new|made|pictures?|photos?|images?)\b)/gi;
 
 /** Items a later message put in this page: the ones sent with it, and the ones a typed message names by number. The message must have asked for it and its answer must have saved the page, so a picture that was only selected during another edit does not count. The server keeps each message, so this holds after a reload. */
 export function placedInPage(turns: readonly Turn[], makeId: string, refs: readonly ConversationRef[]): ReadonlySet<string> {
@@ -40,7 +41,7 @@ export function placedInPage(turns: readonly Turn[], makeId: string, refs: reado
     const answer = turns[i + 1], wanted = asked.role === "user" && PUT_IN_PAGE.exec(asked.text);
     if (asked.role !== "user" || !wanted || answer?.role !== "assistant" || answer.status === "running" || answer.receipt?.undone || !savedMakes(answer).includes(makeId)) return;
     asked.context?.itemIds.forEach((id) => placed.add(id));
-    const named = new Set((wanted[1]!.match(NAMED) ?? []).map(Number));
+    const named = new Set([...wanted[1]!.matchAll(NAMED)].flatMap((m) => m[1]!.match(/\d+/g) ?? []).map(Number));
     for (const r of refs) if (named.has(r.n) && r.status === "ready" && r.itemId) placed.add(r.itemId);
   });
   return placed;
@@ -60,9 +61,9 @@ export function pagePicture({ original, fixes, retries, good = [], waiting }: Ge
   const made = [original, ...fixes, ...retries].filter((j) => j.status === "success" && !gone(j.itemId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const pick = made.findLast((j) => good.includes(j.id)) ?? made.at(-1);
   if (!pick || placed.has(pick.itemId)) return null;
-  const known = reference(pick), number = (j: GenJob) => { const r = reference(j); return r?.status === "ready" && r.itemId === j.itemId ? r.n : null; };
-  // Its number is still on the way, or the picture behind it was deleted. A second try never gets one, nor does a fix of it: those go by item.
-  if (known ? number(pick) === null : numbering) return null;
+  const known = reference(pick)?.status, number = (j: GenJob) => { const r = reference(j); return r?.status === "ready" && r.itemId === j.itemId ? r.n : null; };
+  // With no number yet, wait while the chat is fetching them, then go by item: that read can fail, and a second try or a fix of one never gets a number. A number that says anything else means the picture behind it is gone.
+  if (number(pick) === null && (numbering || (known && known !== "pending"))) return null;
   const earlier = made.findLast((j) => j !== pick && placed.has(j.itemId));
   return { itemId: pick.itemId, n: number(pick), replaces: earlier ? { n: number(earlier) } : null };
 }

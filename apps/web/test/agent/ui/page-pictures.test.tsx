@@ -64,8 +64,6 @@ describe("which picture a card gives", () => {
     // Another version may still come: hold rather than offer the picture that was sent back.
     expect(pick({ waiting: true })).toBeNull();
     expect(pick({ waiting: true, good: [uid(1, "g")] })).toBeNull();
-    // The fix's number is not in yet: wait for it rather than offer the picture that was sent back.
-    expect(pick({ fixes: [made(2)] }, { refs: [ref(1), ref(2, { status: "pending", itemId: null })] })).toBeNull();
   });
 
   it("uses the one marked Good over a newer one", () => {
@@ -83,6 +81,11 @@ describe("which picture a card gives", () => {
     expect(pick({ fixes: [made(2)] }, { refs: [ref(1)], numbering: true })).toBeNull();
     expect(pick({ fixes: [made(2)] }, { refs: [ref(1)] })).toMatchObject({ itemId: uid(2), n: null });
     expect(pick({ fixes: [made(2)] }, { numbering: true })).toMatchObject({ itemId: uid(2), n: 2 });
+    // A card's own number is there from the start and says pending until the chat is read again. That read can fail.
+    const pending = [ref(1, { status: "pending", itemId: null })];
+    expect(pick({}, { refs: pending, numbering: true })).toBeNull();
+    expect(pick({}, { refs: pending })).toEqual({ itemId: uid(1), n: null, replaces: null });
+    expect(pick({}, { refs: [ref(1, { status: "failed", itemId: null })] })).toBeNull();
   });
 
   it("offers nothing that is deleted, failed or already in the page", () => {
@@ -129,6 +132,12 @@ describe("which pictures are already in the page", () => {
     ["Put the 2 pictures in the page", []],
     ["Put the 2 selected pictures in the page.", []],
     ["Put pictures 3 and 40 in the page", []],
+    ["Put picture 1 in section 2 in the page", [1]],
+    ["Put picture 1 at the top and photo #2 under it in the page", [1, 2]],
+    ["Put pictures 1, 2, and 3 in the page", [1, 2]],
+    ["Please put picture 1 in the page", [1]],
+    ["Ok, now put picture 2 in the page", [2]],
+    ["Don't put picture 1 in the page", []],
   ])("reads the numbers a typed message names: %s", (text, ns) => expect(placed(ask(text), changed())).toEqual(ns.map((n) => uid(n))));
 
   it.each<[string, Turn[]]>([
@@ -282,6 +291,19 @@ describe("the page rows in the canvas chat", () => {
     expect(row()?.textContent).toContain("Picture 2 is ready for the page");
     answer();
     await waitFor(() => expect(row()?.textContent).toContain(text));
+  });
+
+  it("still offers a new picture when the chat cannot be read again for its number", async () => {
+    let answer = () => {};
+    const read = new Promise<void>((r) => { answer = r; });
+    const s = await open({ made: [], events: [siteEvent(), cardEvent(1)], refs: [refOf(1, { status: "pending", itemId: null })], reread: async () => { await read; throw new Error("offline"); } });
+    fireEvent.click(await screen.findByTestId("agent-estimate-run"));
+    await waitFor(() => expect(s.find("GET", `/api/agent/conversations/${CONV}`)).toHaveLength(2));
+    expect(row()).toBeNull();
+    answer();
+    await waitFor(() => expect(row()?.textContent).toContain("1 picture is ready for the page"));
+    fireEvent.click(button());
+    await waitFor(() => expect(s.sent()[0]).toMatchObject({ message: "Put the selected picture in the page.", context: { itemIds: [uid(1)] } }));
   });
 
   it("offers the first picture when its fix was priced but never run", async () => {
