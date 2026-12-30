@@ -54,8 +54,8 @@ describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }
     await expect((async () => { for await (const _ of streamFrames(v, { width: 80, height: 46, pix: "gray" }, { bins: loud })); })()).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" });
   });
   it("counts the time of every step against the same deadline", async () => {
-    const { existsSync } = await import("node:fs"), begun = work.path("begun"), slow = await before("slow", { ffprobe: "sleep 0.7", ffmpeg: `touch '${begun}'; sleep 1` });
-    // Each step alone is well within the time. Together they are not.
-    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 2200 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
+    const { existsSync } = await import("node:fs"), begun = work.path("begun"), slow = await before("slow", { ffprobe: "sleep 0.7", ffmpeg: `touch '${begun}'; sleep 3` });
+    // Each step alone is well within the time. Together they are not. The room before ffmpeg is wide: a script's first start can be slow.
+    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 4000 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
   });
 });
