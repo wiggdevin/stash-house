@@ -3,7 +3,7 @@
 // command-line rule are all tested on any machine with /bin/sh.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { exportStage, planExport } from "../src/export/index.ts";
 import { blenderArgs } from "../src/export/run.ts";
 import type { Snapshot } from "../src/types.ts";
@@ -106,7 +106,7 @@ describe("the job folder and the tool's processes", () => {
   it("runs in a private folder that is removed after success, failure and timeout, and kills the whole group", async () => {
     for (const outcome of ["ok", "fail", "hang"] as const) {
       const fake = fakeBlender(outcome, base.input, bytes);
-      const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: outcome === "hang" ? 1500 : 20_000 });
+      const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, usdcheckerPath: fakeChecker(0), timeoutMs: outcome === "hang" ? 4000 : 20_000 });
       if (outcome === "hang") expect(r).toMatchObject({ status: "failed", reason: "timeout" });
       const dir = fake.read("cwd").trim();
       expect(fake.read("mode").trim(), outcome).toBe("drwx------");
@@ -119,12 +119,15 @@ describe("the job folder and the tool's processes", () => {
   it("stops the whole group and removes the folder when the export is cancelled", async () => {
     const fake = fakeBlender("hang", base.input, bytes);
     const ac = new AbortController();
-    setTimeout(() => ac.abort(), 800);
-    const r = await exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, timeoutMs: 20_000, signal: ac.signal });
+    const running = exportStage(base.input, bytes, { assetsTrusted: true, blenderPath: fake.bin, timeoutMs: 20_000, signal: ac.signal });
+    // A new script can take over a second to start on a busy Mac. Cancel once the tool has started its grandchild.
+    await vi.waitFor(() => expect(fake.read("grandchild")).toMatch(/^\d+\n$/), { timeout: 15_000, interval: 20 });
+    ac.abort();
+    const r = await running;
     expect(r).toMatchObject({ status: "failed", reason: "cancelled" });
     expect(existsSync(fake.read("cwd").trim())).toBe(false);
     expect(await gone(Number(fake.read("grandchild").trim()))).toBe(true);
-  });
+  }, 30_000);
 
   it("never puts text from the scene or a file on the command line or into the script", async () => {
     const input = withSentinel();

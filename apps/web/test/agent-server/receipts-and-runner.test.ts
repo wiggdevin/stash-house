@@ -152,7 +152,8 @@ describe("Move 1: per-run receipt collector & SSE emission", () => {
       expect(done, name).toMatchObject({ name, ok: true });
       expect(done?.type === "tool_result" && done.noUndo, `${name} ${JSON.stringify(result)}`).toBe(want);
     }
-  });
+    // Twelve runs, each of a new script: about half a second apiece on a busy Mac.
+  }, 30_000);
 
   it("persists receipt before done on normal completion and never crashes finish() if ReceiptStore throws", async () => {
     const scope: StoreScope = fixtureScope();
