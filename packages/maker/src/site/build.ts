@@ -120,11 +120,12 @@ export const PLAY_FALLBACK_WARNING = "A film could not be checked or converted, 
 /** Films the visitor plays, in a form every browser can play and no heavier than needed. A film that follows the scroll is never lightened here: that would cost it the key frames it seeks by. */
 export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
   if (!encodePlay) return resolve;
-  const plays = new Map<string, string>();
-  for (const { ref, slot } of uses) {
-    const found = slot === "image" ? null : resolve(ref, slot);
-    if (!found || found.scrub === "ready" || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
-    try { const file = await encodePlay(found.file, { lighten: found.scrub === undefined }); if (file) plays.set(found.file, file); }
+  const plays = new Map<string, string>(), playable = uses.flatMap(({ ref, slot }) => (slot === "image" ? [] : resolve(ref, slot) ?? []));
+  // One file can be asked for under two names, so what follows the scroll is decided by the file.
+  const followed = new Set(playable.filter((m) => m.scrub === "failed").map((m) => m.file));
+  for (const found of playable) {
+    if (found.scrub === "ready" || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
+    try { const file = await encodePlay(found.file, { lighten: !followed.has(found.file) }); if (file) plays.set(found.file, file); }
     catch (e) { if (!(e instanceof ScrubEncodeError)) throw e; addWarnings(warnings, [PLAY_FALLBACK_WARNING]); }
   }
   return !plays.size ? resolve : (ref, slot) => { const found = resolve(ref, slot), file = found && slot !== "image" ? plays.get(found.file) : undefined; return file ? { file, bytes: statSync(file).size } : found; };
