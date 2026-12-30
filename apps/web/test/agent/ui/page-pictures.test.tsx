@@ -161,6 +161,8 @@ describe("which pictures are already in the page", () => {
     expect(placed(ask("Put picture 1 in this section in the page", 2), changed())).toEqual([uid(1)]);
     expect(placed(ask("Put picture number 1 in the page", 2), changed())).toEqual([uid(1)]);
     expect(placed(ask("Put this in the page", 2), changed())).toEqual([uid(2)]);
+    // With no numbers read, a number says nothing, so what was sent with it counts.
+    expect([...placedInPage([ask("Put picture 1 in the page.", 1), changed()], MAKE, [])]).toEqual([uid(1)]);
   });
 
   it.each<[string, Turn[]]>([

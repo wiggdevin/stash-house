@@ -41,14 +41,14 @@ const PUT_IN_PAGE = /^(?:(?:please|now|then|and|ok|okay|can you|could you)\b[\s,
 /** The pictures it names: a list right after "put" or after the word picture. In "the 2 selected pictures" the 2 is a count, and in "section 2" it is a place. */
 const NAMED = /\b(?:put|pictures?|photos?|images?)\s+(?:numbers?\s+)?(#?\d{1,7}\b(?:(?:\s*,\s*and\b|\s*,|\s+and\b|\s*&)\s*#?\d{1,7}\b)*)(?!\s+(?:selected|new|made|pictures?|photos?|images?)\b)/gi;
 
-/** Items a later message put in this page: the ones it names by number, or the ones sent with it when it names none. The message must have asked for it and its answer must have saved the page, so a picture that was only selected during another edit does not count. The server keeps each message, so this holds after a reload. */
+/** Items a later message put in this page: the ones it names by number, or the ones sent with it when it names none or the chat's numbers are not there. The message must have asked for it and its answer must have saved the page, so a picture that was only selected during another edit does not count. The server keeps each message, so this holds after a reload. */
 export function placedInPage(turns: readonly Turn[], makeId: string, refs: readonly ConversationRef[]): ReadonlySet<string> {
   const placed = new Set<string>();
   turns.forEach((asked, i) => {
     const answer = turns[i + 1], wanted = asked.role === "user" && PUT_IN_PAGE.exec(asked.text);
     if (asked.role !== "user" || !wanted || answer?.role !== "assistant" || answer.status === "running" || answer.receipt?.undone || !savedMakes(answer).includes(makeId)) return;
     const named = new Set([...wanted[1]!.matchAll(NAMED)].flatMap((m) => m[1]!.match(/\d+/g) ?? []).map(Number));
-    if (!named.size) asked.context?.itemIds.forEach((id) => placed.add(id));
+    if (!named.size || !refs.length) asked.context?.itemIds.forEach((id) => placed.add(id));
     for (const r of refs) if (named.has(r.n) && r.status === "ready" && r.itemId) placed.add(r.itemId);
   });
   return placed;
