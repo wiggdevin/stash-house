@@ -42,10 +42,11 @@ export interface OpenMotion {
   /** A lossless PNG. With `scale` it is that much smaller. */
   shot(scale?: number): Promise<Buffer>;
   /** Layout boxes in px of the `data-part` elements that show now: the element's own, and that of what is in it. Quick, but a line of text has the height of its line, not of its ink. */
-  rects(): Promise<Record<string, { own: PxRect; content: PxRect; /** False while it is in place but fully see-through. */ shown: boolean }>>;
+  rects(): Promise<PartRects>;
   /** What each `data-part` element adds by itself: its own transform, size and opacity, without those of what it lies in, and never its colours. */
   poses(): Promise<Record<string, Pose>>;
 }
+export type PartRects = Record<string, { own: PxRect; content: PxRect; /** False while it is in place, fully see-through, or clipped empty. */ shown: boolean }>;
 export interface Pose {
   /** As in CSS: a, b, c, d, e, f. */
   matrix: [number, number, number, number, number, number]; /** Size in px before the transform, and the point it turns and grows about as shares of it. */ w: number; h: number; originX: number; originY: number;
@@ -53,7 +54,7 @@ export interface Pose {
 }
 export type PxRect = [x: number, y: number, w: number, h: number];
 interface Rect { x: number; y: number; width: number; height: number }
-interface El { dataset: { part?: string }; getBoundingClientRect(): Rect; checkVisibility(o: object): boolean }
+interface El { dataset: { part?: string }; parentElement: El | null; offsetParent: El | null; offsetWidth: number; offsetHeight: number; offsetLeft: number; offsetTop: number; clientLeft: number; clientTop: number; scrollLeft: number; scrollTop: number; getBoundingClientRect(): Rect; checkVisibility(o: object): boolean }
 type Win = { __motion?: MotionPage; document: { documentElement: { style: { background: string } }; adoptedStyleSheets: unknown[]; createRange(): { selectNodeContents(e: El): void; getBoundingClientRect(): Rect }; fonts: Iterable<{ status: string }> & { ready: Promise<unknown> }; images: Iterable<{ complete: boolean; naturalWidth: number; decode(): Promise<void> }>; querySelectorAll(tag: "[data-part]"): Iterable<El>; querySelectorAll(tag: "video"): Iterable<{ error: unknown; readyState: number; seeking: boolean; videoWidth: number; addEventListener(n: string, f: () => void, o: { once: boolean }): void }> }; requestAnimationFrame(f: () => void): void };
 
 /** Runs in the page. Resolves once everything on it is drawn, or names what is not. */
@@ -74,7 +75,10 @@ const settle = async (): Promise<string | null> => {
 /** Opens a page that follows the contract, with no network at all, and closes it when `use` ends, fails or is cancelled. */
 export const withMotionPage = <T>(source: PageSource, size: { width: number; height: number }, opts: CaptureOptions, use: (m: OpenMotion) => Promise<T>): Promise<T> => withMotionPages(source, size, 1, opts, ([m]) => use(m!));
 /** The same page opened several times in one browser, so that work on it can be shared out. */
-export async function withMotionPages<T>(source: PageSource, size: { width: number; height: number }, count: number, opts: CaptureOptions, use: (all: OpenMotion[]) => Promise<T>): Promise<T> {
+export const withMotionPages = <T>(source: PageSource, size: { width: number; height: number }, count: number, opts: CaptureOptions, use: (all: OpenMotion[]) => Promise<T>): Promise<T> =>
+  withMotionPool(source, size, count, opts, (all) => use(all));
+/** Opens `initial` pages and lets `use` open additional tabs in the same browser context once duration/frame count is known. */
+export async function withMotionPool<T>(source: PageSource, size: { width: number; height: number }, initial: number, opts: CaptureOptions, use: (all: OpenMotion[], openMore: (total: number) => Promise<OpenMotion[]>, stop: AbortSignal) => Promise<T>): Promise<T> {
   if (![size.width, size.height].every((n) => Number.isInteger(n) && n >= 2 && n <= 4096)) throw new CaptureError("the frame size must be 2 to 4096 px", "bad_input");
   const executablePath = opts.executablePath === undefined ? resolveChromium() : opts.executablePath;
   if (!executablePath) throw new CaptureError("headless Chromium is not installed (set STASH_CHROMIUM_PATH)", "unavailable");
@@ -127,8 +131,96 @@ export async function withMotionPages<T>(source: PageSource, size: { width: numb
       // `only` shows and hides what `seek` has already waited for, and taking the picture draws the page first.
       async shot(scale = 1) { stopped(); return Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, ...(scale === 1 ? {} : { clip: { x: 0, y: 0, ...size, scale } }) })).data, "base64"); },
       rects: () => page.evaluate(() => {
-        const d = (globalThis as unknown as Win).document, range = d.createRange(), out: Record<string, { own: PxRect; content: PxRect; shown: boolean }> = {};
-        for (const e of d.querySelectorAll("[data-part]")) { if (!e.checkVisibility({ visibilityProperty: true })) continue; range.selectNodeContents(e); const a = e.getBoundingClientRect(), b = range.getBoundingClientRect(); out[e.dataset.part ?? ""] = { own: [a.x, a.y, a.width, a.height], content: [b.x, b.y, b.width, b.height], shown: e.checkVisibility({ opacityProperty: true }) }; }
+        type Style = { clipPath?: string; transform?: string; translate?: string; rotate?: string; scale?: string; transformOrigin?: string; position?: string; perspective?: string; perspectiveOrigin?: string };
+        type Mat = { m34: number; translate(x: number, y: number, z?: number): Mat; rotate(z: number): Mat; rotateAxisAngle(x: number, y: number, z: number, a: number): Mat; scale(x: number, y: number, z?: number): Mat; multiply(o: Mat): Mat };
+        type Pt = { x: number; y: number; w: number; matrixTransform(m: Mat): Pt };
+        const w = globalThis as unknown as Win & { scrollX: number; scrollY: number; getComputedStyle(e: El): Style; DOMMatrixReadOnly: new (v?: string) => Mat; DOMMatrix: new () => Mat; DOMPointReadOnly: new (x: number, y: number, z: number, w: number) => Pt }, d = w.document, range = d.createRange(), out: PartRects = {};
+        const clips = new Map<El, [number, number, number, number] | null>();
+        for (const e of d.querySelectorAll("[data-part]")) {
+          if (!e.checkVisibility({ visibilityProperty: true })) continue;
+          range.selectNodeContents(e); const a = e.getBoundingClientRect(), b = range.getBoundingClientRect();
+          const chain: El[] = [];
+          let cur: El | null = e, clip: [number, number, number, number] | null = null;
+          while (cur) { if (clips.has(cur)) { clip = clips.get(cur)!; break; } chain.push(cur); cur = cur.parentElement; }
+          // Walk top-down with no inner helper functions (tsx/esbuild injects __name on named closures).
+          for (let i = chain.length - 1; i >= 0; i--) {
+            const node = chain[i]!, cp = w.getComputedStyle(node).clipPath, m = cp && cp !== "none" ? /^inset\(([^)]+)\)/.exec(cp) : null;
+            if (m) {
+              const parts = m[1]!.split(/\s+round\b/i)[0]!.trim().split(/\s+/).filter(Boolean);
+              if (parts.length >= 1 && parts.length <= 4) {
+                const raw = [parts[0]!, parts[1] ?? parts[0]!, parts[2] ?? parts[0]!, parts[3] ?? parts[1] ?? parts[0]!];
+                let anyT = false;
+                for (let p: El | null = node; p; p = p.parentElement) {
+                  const ps = w.getComputedStyle(p);
+                  if ((ps.transform && ps.transform !== "none") || (ps.translate && ps.translate !== "none") || (ps.rotate && ps.rotate !== "none") || (ps.scale && ps.scale !== "none")) { anyT = true; break; }
+                }
+                let s0 = 0, s1 = 0, s2 = 0, s3 = 0, ok = false;
+                if (!anyT) {
+                  const ar = node.getBoundingClientRect(), dims = [ar.height, ar.width, ar.height, ar.width], vals: number[] = [];
+                  for (let j = 0; j < 4; j++) { const tok = raw[j]!, n = parseFloat(tok); if (!Number.isFinite(n) || !(tok.endsWith("%") || tok === "0" || tok.endsWith("px"))) break; vals.push(tok.endsWith("%") ? (n / 100) * dims[j]! : n); }
+                  if (vals.length === 4) { s0 = ar.x + vals[3]!; s1 = ar.y + vals[0]!; s2 = ar.x + ar.width - vals[1]!; s3 = ar.y + ar.height - vals[2]!; ok = true; }
+                } else {
+                  const lw = node.offsetWidth, lh = node.offsetHeight, dims = [lh, lw, lh, lw], vals: number[] = [];
+                  for (let j = 0; j < 4; j++) { const tok = raw[j]!, n = parseFloat(tok); if (!Number.isFinite(n) || !(tok.endsWith("%") || tok === "0" || tok.endsWith("px"))) break; vals.push(tok.endsWith("%") ? (n / 100) * dims[j]! : n); }
+                  if (vals.length === 4) {
+                    const x0 = vals[3]!, y0 = vals[0]!, x1 = lw - vals[1]!, y1 = lh - vals[2]!;
+                    if (x1 <= x0 || y1 <= y0) { s0 = s1 = s2 = s3 = 0; ok = true; }
+                    else {
+                      let mat = new w.DOMMatrixReadOnly(), up: El | null = node;
+                      while (up) {
+                        const cs = w.getComputedStyle(up), op: El | null = up.offsetParent;
+                        const orig = (cs.transformOrigin ?? "").split(" ").map(parseFloat), ox = Number.isFinite(orig[0]!) ? orig[0]! : up.offsetWidth / 2, oy = Number.isFinite(orig[1]!) ? orig[1]! : up.offsetHeight / 2;
+                        let step = new w.DOMMatrixReadOnly();
+                        const hasLocal = (cs.translate && cs.translate !== "none") || (cs.rotate && cs.rotate !== "none") || (cs.scale && cs.scale !== "none") || (cs.transform && cs.transform !== "none");
+                        if (hasLocal) {
+                          step = step.translate(ox, oy);
+                          if (cs.translate && cs.translate !== "none") {
+                            const t = cs.translate.split(/\s+/), t0 = t[0] ?? "0", t1 = t[1] ?? "0", t2 = t[2] ?? "0";
+                            const tx = t0.endsWith("%") ? (parseFloat(t0) / 100) * up.offsetWidth : parseFloat(t0), ty = t1.endsWith("%") ? (parseFloat(t1) / 100) * up.offsetHeight : parseFloat(t1);
+                            step = step.translate(tx, ty, parseFloat(t2) || 0);
+                          }
+                          if (cs.rotate && cs.rotate !== "none") {
+                            const t = cs.rotate.split(/\s+/), at = t.length === 4 ? t[3]! : t[0]!, rawA = parseFloat(at);
+                            const deg = at.endsWith("rad") ? (rawA * 180) / Math.PI : at.endsWith("turn") ? rawA * 360 : at.endsWith("grad") ? rawA * 0.9 : rawA;
+                            step = t.length === 4 ? step.rotateAxisAngle(Number(t[0]), Number(t[1]), Number(t[2]), deg) : step.rotate(deg);
+                          }
+                          if (cs.scale && cs.scale !== "none") { const t = cs.scale.split(/\s+/), sx = Number(t[0] ?? 1); step = step.scale(sx, t.length > 1 ? Number(t[1]) : sx, t.length > 2 ? Number(t[2]) : 1); }
+                          if (cs.transform && cs.transform !== "none") step = step.multiply(new w.DOMMatrixReadOnly(cs.transform));
+                          step = step.translate(-ox, -oy);
+                        }
+                        let dx = up.offsetLeft + (op ? op.clientLeft : 0), dy = up.offsetTop + (op ? op.clientTop : 0);
+                        if (!op && cs.position !== "fixed") { dx -= w.scrollX; dy -= w.scrollY; }
+                        for (let sp: El | null = up.parentElement; sp && sp !== op && (sp as unknown) !== d.documentElement; sp = sp.parentElement) { dx -= sp.scrollLeft; dy -= sp.scrollTop; }
+                        mat = new w.DOMMatrixReadOnly().translate(dx, dy).multiply(step).multiply(mat);
+                        const pe = up.parentElement, ps = pe ? w.getComputedStyle(pe) : null, persp = ps?.perspective && ps.perspective !== "none" ? parseFloat(ps.perspective) : 0;
+                        if (pe && persp > 0) {
+                          const po = (ps!.perspectiveOrigin ?? "").split(" ").map(parseFloat), pox = Number.isFinite(po[0]!) ? po[0]! : pe.offsetWidth / 2, poy = Number.isFinite(po[1]!) ? po[1]! : pe.offsetHeight / 2;
+                          const px = (pe === op ? 0 : pe.offsetLeft + (op ? op.clientLeft : 0)) + pox, py = (pe === op ? 0 : pe.offsetTop + (op ? op.clientTop : 0)) + poy;
+                          const pm = new w.DOMMatrix(); pm.m34 = -1 / persp;
+                          mat = new w.DOMMatrixReadOnly().translate(px, py).multiply(pm).translate(-px, -py).multiply(mat);
+                        }
+                        up = op;
+                      }
+                      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, good = true;
+                      for (const [lx, ly] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] as const) {
+                        const pt = new w.DOMPointReadOnly(lx, ly, 0, 1).matrixTransform(mat);
+                        if (pt.w <= 1e-6) { good = false; break; }
+                        const sx = pt.x / pt.w, sy = pt.y / pt.w;
+                        minX = Math.min(minX, sx); minY = Math.min(minY, sy); maxX = Math.max(maxX, sx); maxY = Math.max(maxY, sy);
+                      }
+                      if (good) { s0 = minX; s1 = minY; s2 = maxX; s3 = maxY; ok = true; }
+                    }
+                  }
+                }
+                if (ok) clip = clip ? [Math.max(clip[0], s0), Math.max(clip[1], s1), Math.min(clip[2], s2), Math.min(clip[3], s3)] : [s0, s1, s2, s3];
+              }
+            }
+            clips.set(node, clip);
+          }
+          const ox0 = clip ? Math.max(a.x, clip[0]) : a.x, oy0 = clip ? Math.max(a.y, clip[1]) : a.y, own: PxRect = clip ? [ox0, oy0, Math.max(0, Math.min(a.x + a.width, clip[2]) - ox0), Math.max(0, Math.min(a.y + a.height, clip[3]) - oy0)] : [a.x, a.y, a.width, a.height];
+          const cx0 = clip ? Math.max(b.x, clip[0]) : b.x, cy0 = clip ? Math.max(b.y, clip[1]) : b.y, content: PxRect = clip ? [cx0, cy0, Math.max(0, Math.min(b.x + b.width, clip[2]) - cx0), Math.max(0, Math.min(b.y + b.height, clip[3]) - cy0)] : [b.x, b.y, b.width, b.height];
+          out[e.dataset.part ?? ""] = { own, content, shown: e.checkVisibility({ opacityProperty: true }) && (!clip || (own[2] > 0 && own[3] > 0) || (content[2] > 0 && content[3] > 0)) };
+        }
         return out;
       }),
       poses: () => page.evaluate(() => {
@@ -141,7 +233,14 @@ export async function withMotionPages<T>(source: PageSource, size: { width: numb
       }),
     };
     };
-    const made = await use(await Promise.all(Array.from({ length: count }, open)));
+    const pages = await Promise.all(Array.from({ length: Math.max(1, initial) }, open));
+    const openMore = async (total: number) => {
+      const need = Math.max(0, total - pages.length);
+      if (!need) return pages;
+      pages.push(...(await Promise.all(Array.from({ length: need }, open))));
+      return pages;
+    };
+    const made = await use(pages, openMore, stop);
     // Cancelled during the last step is still cancelled.
     stopped(); return made;
   } catch (e) {

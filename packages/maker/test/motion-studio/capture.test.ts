@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolveFfmpeg } from "../../src/clip/run";
-import { encodeArgs } from "../../src/motion/encode";
+import { encodeArgs, encodePipedSequence, pipedEncodeArgs, startPipedEncode } from "../../src/motion/encode";
 import { captureFrames, capturePartBoxes, exportMp4, frameTimes, readPng, withMotionPage } from "../../src/motion-studio/frames";
 import { openVideo, streamFrames } from "../../src/motion-studio/measure/decode";
 import { canRender, ffmpeg, fixturePage, workDir, type Fixture } from "./fixture";
@@ -17,6 +17,25 @@ describe("motion studio capture", () => {
   it("only adds BT.709 to the encoder when asked", () => {
     const o = { dir: "/d", fps: 24, out: "/o.mp4", maxBytes: 9 };
     expect(encodeArgs(o).join(" ")).not.toContain("709"); expect(encodeArgs({ ...o, color: "bt709" }).join(" ")).toContain("-colorspace bt709");
+    expect(pipedEncodeArgs(o).join(" ")).toContain("-f image2pipe -c:v png");
+    expect(pipedEncodeArgs(o).join(" ")).not.toContain("709"); expect(pipedEncodeArgs({ ...o, color: "bt709" }).join(" ")).toContain("-colorspace bt709");
+  });
+  it("rejects pre-aborted piped encode before spawning and unblocks stalled encodePipedSequence on abort", async () => {
+    const ac = new AbortController(); ac.abort();
+    expect(() => startPipedEncode({ fps: 10, frames: 2, width: 64, height: 36, tmpPath: "/tmp/a.tmp.mp4", finalPath: "/tmp/a.mp4", deadline: Date.now() + 5000, signal: ac.signal }, { ffmpeg: "/nonexistent-ffmpeg", ffprobe: "/nonexistent-ffprobe" })).toThrow(/cancelled/);
+    const bins = resolveFfmpeg();
+    if (!bins) return;
+    const w = workDir();
+    try {
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 150);
+      await expect(encodePipedSequence(
+        { fps: 10, frames: 2, width: 64, height: 36, tmpPath: w.path("stalled.tmp.mp4"), finalPath: w.path("stalled.mp4"), deadline: Date.now() + 5000, signal: stop.signal },
+        async (_write, sig) => { await new Promise<void>((_, reject) => sig.addEventListener("abort", () => reject(new Error("aborted")), { once: true })); },
+        bins,
+      )).rejects.toThrow(/cancelled/);
+      expect(readdirSync(w.path("."))).toEqual([]);
+    } finally { w.clean(); }
   });
 });
 
@@ -93,5 +112,25 @@ describe.skipIf(!canRender)("motion studio capture (headless Chromium)", { timeo
     const all = new Uint8Array(20).map((_, i) => i), html = `<script>window.__motion={durationMs:1,only(){},seek(){},ready:async()=>{const ask=(r)=>fetch("a.bin",{headers:{range:"bytes="+r}});const a=await ask("50-"),b=await ask("2-3"),v=new Uint8Array(await b.arrayBuffer());window.__motion.durationMs=a.status*1000+v.length*100+v[0]*10+v[1]}}</script>`;
     // The file is a view into a larger buffer, as a pooled read gives.
     expect(await withMotionPage({ html, files: { "a.bin": { bytes: all.subarray(5, 15), type: "application/octet-stream" } } }, { width: 64, height: 64 }, {}, async (m) => m.durationMs)).toBe(416_000 + 200 + 70 + 8);
+  });
+  it("clips rects() by CSS clip-path inset() on the part and its ancestors", async () => {
+    const html = `<style>body{margin:0}.wrap{position:absolute;left:10px;top:20px;width:100px;height:80px;clip-path:inset(25% 10% 0% 20%)}.child{position:absolute;left:0;top:0;width:100px;height:80px;background:#000}.hidden{position:absolute;left:0;top:0;width:40px;height:40px;clip-path:inset(0% 100% 0% 0%)}.gone{position:absolute;left:0;top:0;width:10px;height:10px;clip-path:inset(0% 0% 0% 0%)}</style><div class="wrap" data-part="wrap"><div class="child" data-part="child">hi</div><div class="hidden" data-part="hidden"></div></div><div class="gone" data-part="gone"></div><script>window.__motion={ready:async()=>{},durationMs:100,seek(){},only(){}}</script>`;
+    const r = await withMotionPage({ html }, { width: 200, height: 200 }, {}, (m) => m.rects());
+    // Ancestor box [10,20,100,80] inset(25% 10% 0% 20%) => [30,40,70,60].
+    expect(r.wrap).toMatchObject({ own: [30, 40, 70, 60], shown: true });
+    expect(r.child).toMatchObject({ own: [30, 40, 70, 60], shown: true });
+    expect(r.hidden).toMatchObject({ shown: false });
+    expect(r.hidden!.own[2]).toBe(0);
+    expect(r.gone).toMatchObject({ own: [0, 0, 10, 10], shown: true });
+  });
+  it("captures multi-lane frames and onRects in strict frame order", async () => {
+    const html = `<style>body{margin:0}#p{position:absolute;top:0;left:0;width:10px;height:10px;background:#fff}</style><div id="p" data-part="p"></div><script>const p=document.getElementById("p");window.__motion={ready:async()=>{},durationMs:1600,seek:(t)=>{p.style.left=(t/1600*50)+"px"},only(){}}</script>`;
+    const seen: number[] = [], rectTimes: number[] = [], rectXs: number[] = [];
+    const res = await captureFrames({ html }, { width: 64, height: 36, fps: 30, durationMs: 1600 }, (f) => { seen.push(f.index); }, { onRects: (t, r) => { rectTimes.push(t); rectXs.push(r.p!.own[0]); } });
+    expect(res.times).toHaveLength(48);
+    expect(seen).toEqual(Array.from({ length: 48 }, (_, i) => i));
+    expect(rectTimes).toEqual(res.times);
+    expect(rectXs.every((x, i) => i === 0 || x >= rectXs[i - 1]!)).toBe(true);
+    expect(rectXs.at(-1)!).toBeGreaterThan(rectXs[0]!);
   });
 });
