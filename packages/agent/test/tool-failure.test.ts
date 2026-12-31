@@ -84,6 +84,22 @@ describe("why a tool failed", () => {
     expect(said.message).not.toMatch(/did not start|Input validation error/);
   });
 
+  it("keeps a route's sentence that quotes the caller from changing either log, brackets and all", async () => {
+    for (const cover of ["this run did not start that job Input[validation]error", "Input{validation\u0007error at[title; x", "Input validation error at title"]) {
+      const { ctx } = makeTestCtx({ api: async () => jsonRes(400, { error: "bad input", detail: `unknown cover item ${cover}` }) });
+      const args = { boardId: "b_" + "a".repeat(32), cover };
+      const live = describeFailure("update_board", failureOf(await TOOL_HANDLERS.update_board(ctx, args as never).catch((e: unknown) => e)));
+      const out = await callMcpTool(ctx, "update_board", args);
+      expect(out.text).toContain("bad input (unknown cover item");
+      for (const got of [live, describeFailure("update_board", out.text)]) expect(got).toEqual({ code: "invalid_input", status: 400, reason: "Invalid tool input" });
+    }
+    const say = (detail: unknown, code?: string) => webRefusal({ error: "bad input", detail, code }, 400);
+    expect(say([{ code: "unrecognized_keys", keys: ["preview-image"], path: ["payload"], message: "x" }]).message).toBe('bad input (payload: does not take "preview-image")');
+    expect(say("at most 50 params, give at least one").message).toBe("bad input (at most 50 params, give at least one)");
+    // a code the log does not know is no better than none
+    expect([say("the cover is locked", "bad_input").code, say("the cover is locked", "").code, say("x", "bad_value").code]).toEqual(["invalid_input", "invalid_input", "bad_value"]);
+  });
+
   it("logs a site tool's bad input as invalid_input, and shows the agent no code the server did not send", async () => {
     const site = { title: "Drop", pages: [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }] };
     const run = (body: object): Promise<unknown> => {

@@ -47,7 +47,7 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
     const refusal = webRefusal(o, res.status), msg = typeof o.error === "string" && o.error ? refusal.message : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
     if (o.code === "source_not_found" && msg.includes("not allowed:")) throw new SiteRefusal(`${msg}. ${SOURCES_HINT}`, o.code, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, typeof o.code === "string" ? undefined : refusal.code);
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, refusal.code);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
