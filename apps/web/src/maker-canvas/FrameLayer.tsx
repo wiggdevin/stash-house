@@ -170,7 +170,12 @@ export const DragOutPreview = ({ ids, byId }: { ids: readonly string[]; byId: Re
 function TextEditor({ frame, node, onCommit, onCancel }: { frame: FrameNode; node: TextNode; onCommit: FrameLayerProps["onCommitText"]; onCancel: () => void }) {
   const ref = useRef<HTMLTextAreaElement>(null), done = useRef(false), opened = useRef(node.text), { box, css } = nodeCss(frame, node);
   useLayoutEffect(() => { ref.current?.focus({ preventScroll: true }); ref.current?.select(); }, []);
-  const grow = () => { if (ref.current) ref.current.style.height = `${Math.max(box.height, ref.current.scrollHeight)}px`; };
+  const grow = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = `${box.height}px`; // scrollHeight is never less than the height it has, so lines taken out again must not count
+    el.style.height = `${Math.max(box.height, el.scrollHeight)}px`;
+  };
   useEffect(grow, []); // eslint-disable-line react-hooks/exhaustive-deps
   const commit = () => {
     if (done.current) return;
@@ -180,6 +185,6 @@ function TextEditor({ frame, node, onCommit, onCancel }: { frame: FrameNode; nod
     if (onCommit(node.id, el.value, el.scrollHeight) === false) done.current = false;
   };
   return (
-    <textarea ref={ref} data-testid={`maker-text-editor-${node.id}`} aria-label={`Edit text ${node.name}`} defaultValue={node.text} maxLength={TEXT_NODE_MAX} spellCheck={false} className="caret-brand ring-[1.5px] ring-brand" onInput={grow} onBlur={commit} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); } }} style={{ ...(css as CSSProperties), resize: "none", border: 0, padding: 0, margin: 0, background: "transparent", outline: "none", overflow: "hidden" }} />
+    <textarea ref={ref} data-testid={`maker-text-editor-${node.id}`} aria-label={`Edit text ${node.name}`} defaultValue={node.text} maxLength={TEXT_NODE_MAX} spellCheck={false} className="caret-brand ring-[1.5px] ring-brand" onInput={grow} onBlur={commit} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); } }} style={{ ...(css as CSSProperties), transformOrigin: `50% ${box.height / 2}px`, resize: "none", border: 0, padding: 0, margin: 0, background: "transparent", outline: "none", overflow: "hidden" }} />
   );
 }

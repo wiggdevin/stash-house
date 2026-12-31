@@ -115,22 +115,30 @@ describe("snapping in CanvasHost (N5)", () => {
   });
   it("text that grows in a scaled or turned layer keeps its first line where it was", () => {
     // scrollHeight is measured on the editor, which is laid out at the size on screen
-    for (const [scale, angle] of [[1, 0], [2, 0], [0.5, 0], [-2, 0], [1, 90], [2, 90]] as const) {
+    for (const [scale, angle, measured, after, start = 40] of [[1, 0, 90, 90], [2, 0, 90, 90], [2, 0, 60, 80], [0.5, 0, 90, 90], [0.5, 0, 30, 30], [-2, 0, 90, 90], [0, 0, 90, 90], [1, 90, 90, 90], [2, 90, 90, 90], [100, 0, 60, 100, 0.5]] as const) {
+      const by = Math.abs(scale || 1), name = `scale ${scale}, angle ${angle}, measured ${measured}`;
       const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
       const text = addText(doc, { frameId: f, text: "Before", x: 100, y: 100, width: 200, height: 40 }, LOCAL);
+      if (start !== 40) (doc.getMap("artboards").get(text) as Y.Map<number>).set("height", start);
       ops.setNodeTransform(doc, text, { scaleX: scale, scaleY: scale, angle }, LOCAL);
       const seen = () => {
-        const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(), up = (n.height * Math.abs(scale)) / 2, a = (angle * Math.PI) / 180;
-        return { edge: [n.left + Math.sin(a) * up, n.top - Math.cos(a) * up].map((v) => Math.round(v * 1000) / 1000), shown: n.height * Math.abs(scale) };
+        const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(), up = (n.height * by) / 2, a = (angle * Math.PI) / 180;
+        return { edge: [n.left + Math.sin(a) * up, n.top - Math.cos(a) * up].map((v) => Math.round(v * 1000) / 1000), shown: n.height * by };
       };
       const { edge, shown } = seen();
       mkHost(doc);
       fireEvent.doubleClick(screen.getByTestId(`maker-node-${text}`));
       const editor = screen.getByTestId(`maker-text-editor-${text}`);
       expect(editor.style.height).toBe(`${shown}px`);
-      Object.defineProperty(editor, "scrollHeight", { value: 90 });
-      fireEvent.change(editor, { target: { value: "Before\nand after" } }); fireEvent.blur(editor);
-      expect(seen(), `scale ${scale}, angle ${angle}`).toEqual({ edge, shown: 90 });
+      // it turns around the middle it had, so it does not move while it grows either
+      expect(editor.style.transformOrigin, name).toBe(`50% ${shown / 2}px`);
+      // like a browser's: what the text needs, but never less than the height it has
+      let needs: number = measured + 200;
+      Object.defineProperty(editor, "scrollHeight", { get: () => Math.max(needs, parseFloat(editor.style.height)) });
+      fireEvent.input(editor, { target: { value: "Before\nand\nfar\ntoo\nmuch" } });
+      needs = measured;
+      fireEvent.input(editor, { target: { value: "Before\nand after" } }); fireEvent.blur(editor);
+      expect(seen(), name).toEqual({ edge, shown: after });
       cleanup();
     }
   });

@@ -1311,7 +1311,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // measured is the height on screen; the layer stores it before its scale, and its first line stays put, turned or not
       const scale = Math.abs(n.scaleY || 1), shown = n.height * scale;
       if (frame?.type === "frame" && measured > shown + 0.5) {
-        const height = Math.min(WORLD_LIMIT, measured / scale), down = (height * scale - shown) / 2, turn = ((n.angle ?? 0) * Math.PI) / 180;
+        const height = Math.min(WORLD_LIMIT, Math.max(1, measured / scale)), down = (height * scale - shown) / 2, turn = ((n.angle ?? 0) * Math.PI) / 180;
         setBounds(doc, id, { left: n.left - Math.sin(turn) * down, top: n.top + Math.cos(turn) * down, height }, LOCAL);
       }
     }, LOCAL));
