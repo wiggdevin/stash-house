@@ -4,10 +4,10 @@ import {
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
   sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, STALE_REMOVAL_REASON,
-  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin,
+  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin, type SkippedCopy,
 } from "@stash/doc";
 import {
-  resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
+  FRAME_CHILDREN_MAX, resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
   type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type PlaceAssetsResult, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { AbstractType, Doc } from "yjs";
@@ -39,6 +39,11 @@ type WriteId = { client: number; clock: number };
 const entryWrite = (doc: Doc, id: string): WriteId | undefined =>
   (doc.getMap<unknown>("artboards") as unknown as { _map: Map<string, { id: WriteId }> })._map.get(id)?.id;
 
+const COPY_SKIPPED: Record<SkippedCopy["why"], string> = {
+  generating: "its picture is still being generated; duplicate it when it is done",
+  generation_failed: "its picture could not be generated, so there is nothing to copy",
+  frame_full: `its frame already holds ${FRAME_CHILDREN_MAX} layers, the most a frame can hold`,
+};
 const safeDocOp = <T>(fn: () => T, fallback: string): T => {
   try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
 };
@@ -865,11 +870,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
     assertEditableIds(ctx, doc, input.nodeIds, "Duplicate only nodes you placed or the user selected.");
     const dx = input.dx ?? 40, dy = input.dy ?? 40;
+    let left: SkippedCopy[] = [];
     const createdIds = safeDocOp(
-      () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy)),
+      () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy, (left = []))),
       "could not duplicate nodes",
     );
-    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds }, doc);
+    const skipped = left.map(({ id, why }) => ({ nodeId: id, reason: COPY_SKIPPED[why] }));
+    if (!createdIds.length && skipped.length) throw new ToolError(`${skipped.slice(0, 5).map((s) => `node ${s.nodeId}: ${s.reason}`).join("; ")}. Nothing was duplicated.`, { failure: { code: "structure" } });
+    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds, ...(skipped.length ? { skipped } : {}) }, doc);
   },
 
   async set_node_lock(ctx, input) {
@@ -1409,7 +1417,7 @@ For a file already uploaded here, media is {"root":"store","path":...} with the 
   delete_canvas: "Delete a canvas by canvasId.",
   place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section (one group per operationId and sectionName, so a retry or another peer fills the same group). Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
   rename_node: "Rename a node or section on this canvas.",
-  duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
+  duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset. `skipped` in the result names each node left out and why.",
   set_node_lock: "Lock or unlock one or more canvas nodes.",
   set_node_visibility: "Show or hide one or more canvas nodes.",
   transform_node: "Set exact position, size, scale, angle or parentId on a canvas node in one operation.",

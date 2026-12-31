@@ -446,7 +446,10 @@ function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number
     put(doc, "artboards", { ...withoutAgentKeys({ ...c, id: uuidv7(), parentId: to, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + dx), top: clampWorld(c.top + dy) }), ...stamped } as Entity);
   }
 }
-function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean): string[] {
+/** A node a duplicate left out: its picture is not there yet (or never came), or its frame has no room for another layer. */
+export interface SkippedCopy { id: string; why: "generating" | "generation_failed" | "frame_full" }
+const unfinished = (n: Json): SkippedCopy["why"] => (n.genStatus === "failure" ? "generation_failed" : "generating");
+function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean, skipped: SkippedCopy[] = []): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {
     const index = parentIndex(doc), groups = new Set([...wanted].filter((id) => secs(doc).has(id)));
@@ -463,7 +466,9 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
     }
     for (const id of ids) {
       const mapName = nodeMap(doc, id), e = get<Json>(doc, mapName, id);
-      if (!e || e.genJobId != null || comesAlong(e) || (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX)) continue;
+      if (!e || comesAlong(e)) continue;
+      if (e.genJobId != null) { skipped.push({ id, why: unfinished(e) }); continue; }
+      if (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX) { skipped.push({ id, why: "frame_full" }); continue; }
       const copy: Json = { ...e, id: uuidv7(), name: `${String(e.name).slice(0, 193)} (copy)`, orderIndex: nextOrderIndex(doc), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy) };
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
       const frameShift = copy.type === "frame"
@@ -474,7 +479,8 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
       if (typeof copy.parentId === "string" && secs(doc).has(copy.parentId)) refit.add(copy.parentId);
       if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, frameShift.dy, origin);
       if (mapName === "sections") {
-        const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!).filter((m) => m.genJobId == null).sort(byOrder as (a: Json, b: Json) => number);
+        const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!)
+          .filter((m) => m.genJobId == null || (skipped.push({ id: m.id, why: unfinished(m) }), false)).sort(byOrder as (a: Json, b: Json) => number);
         const renamed = new Map<string, string>(), copies: Json[] = [], shifts = new Map<string, { dx: number; dy: number }>();
         let key: string | null = null;
         const nextKey = () => (key = key === null ? nextOrderIndex(doc) : generateKeyBetween(key, null));
@@ -498,16 +504,17 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
       }
     }
     if (refit.size) refitAutoInPlace(doc, refit);
-    touch(doc);
+    if (out.length) touch(doc);
     return out;
   });
 }
 export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
   return duplicateInternal(doc, ids, origin, BEHAVIOUR.duplicateOffset, BEHAVIOUR.duplicateOffset, false);
 }
-export function duplicateNodes(doc: Y.Doc, ids: string[], origin: OpOrigin, dx = 40, dy = 40): string[] {
+/** Returns the new top-level ids. Nodes it could not copy are added to `skipped`. */
+export function duplicateNodes(doc: Y.Doc, ids: string[], origin: OpOrigin, dx = 40, dy = 40, skipped: SkippedCopy[] = []): string[] {
   finite(dx, "dx"); finite(dy, "dy");
-  return duplicateInternal(doc, ids, origin, dx, dy, true);
+  return duplicateInternal(doc, ids, origin, dx, dy, true, skipped);
 }
 export interface NodeSnapshot {
   id: string;
