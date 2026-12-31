@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   SITE_ALLOWED_ATTRS, SITE_ANCHOR_ID, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SKIP_MAX,
   SITE_DIRECTION_TYPE_MAX, SITE_MAKER_TOOL_INPUTS, SiteBuildRequestSchema, SiteChangeRequestSchema,
@@ -140,5 +141,30 @@ describe("build_site direction schema", () => {
     const spec = { title: "S", lang: "en", palette: ["#101010", "#FAFAFA80"], fontItemIds: [], pages, mode: "static" };
     ok(SiteSpecSchema, spec); bad(SiteSpecSchema, { ...spec, direction: dir });
     expect(SiteStoredSpecSchema.parse({ title: "S", palette: [], fontItemIds: [], pages: [{ path: "index", title: "Home", sections: [{ name: "A", html: "<p>x</p>", anchor: "s-a" }] }] }).mode).toBe("static");
+  });
+});
+
+describe("a section name past its limit", () => {
+  const long = "Hero, black poster with the headline set in dark grey, static orange rule beside the short motto";
+  const change = (op: object) => SITE_MAKER_TOOL_INPUTS.change_site.parse({ frameId: "f1", expectRev: 1, ops: [op] }).ops[0] as { name?: string; html?: string };
+  it("is cut at a word, and the HTML sent with it is kept", () => {
+    const html = "<p>x</p>", cut = "Hero, black poster with the headline set in dark grey, static orange rule beside";
+    expect(long.length).toBeGreaterThan(80);
+    expect(change({ op: "section", key: "hero", name: long, html })).toMatchObject({ name: cut, html });
+    expect(change({ op: "insert", page: "index", name: long, html, position: { at: "end" } })).toMatchObject({ name: cut, html });
+    const built = SITE_MAKER_TOOL_INPUTS.build_site.parse({ title: "S", pages: [{ path: "index", title: "Home", sections: [{ name: long, html }] }] });
+    expect(built.pages[0]!.sections[0]).toMatchObject({ name: cut, html });
+  });
+  it("keeps a name that fits, splits no character and still refuses an empty one", () => {
+    const named = (name: string) => change({ op: "section", key: "hero", name, html: "<p>x</p>" }).name;
+    expect(named(` ${"n".repeat(80)} `)).toBe("n".repeat(80));
+    expect(named("n".repeat(90))).toBe("n".repeat(80));
+    expect(named(`${"n".repeat(79)}😀 tail`)).toBe("n".repeat(79));
+    expect(named("-".repeat(90))).toBe("-".repeat(80));
+    expect(() => named("  ")).toThrow();
+  });
+  it("still tells the model the limit, and a plan the user wrote is not cut", () => {
+    expect(JSON.stringify(z.toJSONSchema(SITE_MAKER_TOOL_INPUTS.change_site, { io: "input" }))).toContain('"name":{"type":"string","minLength":1,"maxLength":80}');
+    bad(SitePlanSchema, { sections: [{ key: "hero", type: "hero", name: long }] });
   });
 });
