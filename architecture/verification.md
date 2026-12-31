@@ -30,8 +30,8 @@ Chromium's sandbox stays on. So it does not start as root, and Ubuntu has to all
 as the `renders` job does. Without Chromium installed these tests are skipped.
 CI splits the check over two jobs with `STASH_CHECK_PART`: `renders` runs the maker package
 and the web test files that look for one of the two tools, `rest` runs everything else.
-The web files in `tools/ci/stand-in-library-web.txt` load a library, but any will do: `rest` runs them last, on an
-invented one from `tools/ci/stand-in-library.mjs`.
+The web files in `tools/ci/stand-in-library-web.txt` need a library, but not the real one: 400 pictures or more, with their
+files on disk. `rest` runs them last, on an invented one from `tools/ci/stand-in-library.mjs`.
 Neither runs the web files listed in `tools/ci/needs-library-web.txt`, which need the real library, and
 `tools/ci/mac-only-web.txt`; most of the second list needs ffmpeg and has not been moved over yet.
 On Linux the Motion Studio tests need Inter as the system font, which is close to the

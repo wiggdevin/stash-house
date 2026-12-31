@@ -95,6 +95,11 @@ export STASH_AUTH_MODE=open
 export STASH_NEXT_DIST="${STASH_NEXT_DIST:-.tmp/next-check}"
 
 cd "$root"
+# Folders this run makes for itself, and removes. Set here, so nothing inherited is ever removed.
+stand_in="" scan=""
+trap 'rm -rf ${stand_in:+"$stand_in"} ${scan:+"$scan"}' EXIT
+# Only the stand-in run below sets this. Inherited, it would cut every web run down to those few files.
+unset STASH_CI_STAND_IN
 # CI runs this in two jobs side by side: `renders` is every test that draws with ffmpeg or headless Chromium, `rest` is
 # everything else. Unset, both run here, one after the other.
 part="${STASH_CHECK_PART:-all}"
@@ -149,7 +154,10 @@ done
 if [ "${STASH_CI_NO_LIBRARY:-}" = 1 ]; then
   echo "check: test @stash/web (on the stand-in library)"
   stand_in="$(mktemp -d)"
-  trap 'rm -rf "$stand_in"' EXIT
+  # mktemp follows TMPDIR, which could point into a live folder.
+  for l in "${live[@]}"; do
+    case "$(real_path "$stand_in")/" in "$l"/*) fail "the temporary folder is inside the live data/ folder ($l): $stand_in" ;; esac
+  done
   mkdir "$stand_in/store"
   node tools/ci/stand-in-library.mjs "$stand_in/home"
   STASH_CI_STAND_IN=1 STASH_DATA_HOME="$stand_in/home" STASH_DB="$stand_in/stash.db" \
@@ -159,7 +167,6 @@ fi
 if command -v gitleaks >/dev/null 2>&1; then
   # Scan a copy of the tracked files only: the checkout also holds data/, capture/ and .tmp/ (never read them).
   scan="$(mktemp -d)"
-  trap 'rm -rf "$scan" "${stand_in:-}"' EXIT
   git ls-files -z | while IFS= read -r -d '' f; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi
   done | rsync -a --from0 --files-from=- ./ "$scan/"

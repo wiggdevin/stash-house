@@ -84,10 +84,11 @@ export function setup({ atShot, css: extraCss = "" }: { atShot?: (tab: Tab) => P
       const res = await preview.GET(new Request(target, { headers: { host } }) as never, {
         params: Promise.resolve({ makeId: id!, rev: rev!, path }),
       });
+      const body = Buffer.concat([Buffer.from(await res.arrayBuffer()), Buffer.from(path.at(-1) === "styles.css" ? extraCss : "")]);
       await route.fulfill({
         status: res.status,
-        headers: Object.fromEntries(res.headers),
-        body: Buffer.concat([Buffer.from(await res.arrayBuffer()), Buffer.from(path.at(-1) === "styles.css" ? extraCss : "")]),
+        headers: { ...Object.fromEntries(res.headers), "content-length": String(body.length) },
+        body,
       });
     });
   };
