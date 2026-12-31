@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 20
     env:
       GITLEAKS_VERSION: 8.30.1
-      # No reference library on the runner: leave out the tests that load it (tools/ci/needs-library-web.txt).
+      # No reference library on the runner: the tests that load it are left out, or run on an invented one (tools/check.sh).
       STASH_CI_NO_LIBRARY: "1"
       # Everything but the render tests, which run beside this in the job below.
       STASH_CHECK_PART: rest
