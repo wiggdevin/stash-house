@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SITE_READ_MAX_BYTES, SiteReadThemeSchema, SiteSpecSchema, type SiteSpec } from "@stash/schema";
 import { readSiteBase, verifySiteBase, writeSiteChange, type SiteRevPage } from "../src/site";
-import { elementRecords, pagesListed } from "../src/site/write";
+import { elementRecords } from "../src/site/write";
 import { buildRev, tmpDir } from "./site-browser";
 
 const longClasses = Array.from({ length: 80 }, (_, i) => `mt-[${i + 1}px]`);
@@ -65,8 +65,14 @@ describe("a read or an edit that names a page or section the site does not have"
     const page = (sections: SiteSpec["pages"][number]["sections"]) => SiteSpecSchema.parse({ title: "T", palette: ["#111111", "#EEEEEE"], fontItemIds: [], pages: [{ path: "index", title: "Home", sections }] });
     const bare = page([{ name: "One", html: "<p>One</p>" }]);
     await withBuilt(bare, (f) => expect(edit(bare, { bindings: f.base.bindings, current: f.current }, [{ op: "section", key: "one", html: "<p>Two</p>" }])).rejects.toMatchObject({ code: "no_section", message: expect.stringMatching(/have no keys; build the whole site with keys first$/) }));
-    const pages = Array.from({ length: 32 }, (_, i) => ({ path: `p${i}`, title: "P", sections: [] })) as unknown as SiteSpec["pages"];
-    expect(pagesListed({ ...bare, pages })).toMatch(/^the site has "p0", .*"p29" and 2 more$/);
+    // four pages of 12 sections: 30 keys are named in all, and the rest are counted
+    const pages = Array.from({ length: 4 }, (_, p) => ({ path: p ? `p${p}` : "index", title: "P", sections: Array.from({ length: 12 }, (_, i) => ({ key: `k${p}-${i}`, name: "S", html: "<p>S</p>" })) }));
+    const wide = SiteSpecSchema.parse({ title: "T", palette: ["#111111", "#EEEEEE"], fontItemIds: [], pages });
+    await withBuilt(wide, async (f) => {
+      const said: string = await edit(wide, { bindings: f.base.bindings, current: f.current }, [{ op: "remove_section", key: "gone" }]).then(() => "", (e: Error) => e.message);
+      expect(said.match(/"k\d-\d+"/g)).toHaveLength(30);
+      expect(said).toMatch(/page "p2" has "k2-0", .*"k2-5" and 6 more; page "p3" has 12 more/);
+    });
   });
 });
 

@@ -27,8 +27,8 @@ type Reference = { id: string; kind: string; colors: string[] };
 const siteReview = (ctx: ToolContext, frameId: string, makeId: string) => ((ctx.budget.reviewSites ??= new Map()).set(frameId, makeId), viewBalance(ctx));
 export const viewBalance = (ctx: ToolContext) => ({ viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0), siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0 });
 class SiteRefusal extends ToolError {
-  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number) {
-    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status } });
+  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number, failureCode?: string) {
+    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status, code: failureCode } });
   }
 }
 /** How a picture or film a site was refused becomes one it may use, said wherever a site is written. */
@@ -45,9 +45,9 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   const res = await apiFetch(ctx, path, body === undefined ? undefined : post(body)), json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
-    const msg = typeof o.error === "string" && o.error ? webRefusal(o, res.status).message : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
+    const refusal = webRefusal(o, res.status), msg = typeof o.error === "string" && o.error ? refusal.message : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
     if (o.code === "source_not_found" && msg.includes("not allowed:")) throw new SiteRefusal(`${msg}. ${SOURCES_HINT}`, o.code, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, typeof o.code === "string" ? undefined : refusal.code);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");

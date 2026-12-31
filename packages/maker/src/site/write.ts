@@ -32,14 +32,19 @@ export const NEVER_TEXT: ReadonlySet<string> = new Set(["html", "head", "body", 
 const PLACEHOLDER = /^media\/ref-(\d+)$/, LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
 function fail(msg: string, code: SiteWriteErrorCode, i: number | null = null): never { throw new SiteWriteError(msg, code, i); }
 const LISTED_MAX = 30;
-const listed = (names: readonly string[]) => names.slice(0, LISTED_MAX).map((n) => `"${n}"`).join(", ") + (names.length > LISTED_MAX ? ` and ${names.length - LISTED_MAX} more` : "");
+const quotedList = (names: readonly string[]) => names.map((n) => `"${n}"`).join(", ");
 /** For a refusal: the page paths this site has. */
-export const pagesListed = (spec: SiteSpec) => `the site has ${listed(spec.pages.map((p) => p.path))}`;
-/** For a refusal: the section keys these pages have, so the caller can pick the right one instead of guessing again. */
-export const sectionsListed = (pages: SiteSpec["pages"], extra: readonly string[] = []) => pages.map((p) => {
-  const keys = [...extra, ...p.sections.flatMap((s) => (s.key ? [s.key] : []))];
-  return keys.length ? `page "${p.path}" has ${listed(keys)}` : `page "${p.path}" has no section keys`;
-}).join("; ");
+export const pagesListed = (spec: SiteSpec) => `the site has ${quotedList(spec.pages.map((p) => p.path))}`;
+/** For a refusal: the section keys these pages have, so the caller can pick the right one instead of guessing again. 30 at most in all; past that a page gives its count. */
+export function sectionsListed(pages: SiteSpec["pages"], extra: readonly string[] = []): string {
+  let left = LISTED_MAX;
+  return pages.map((p) => {
+    const keys = [...extra, ...p.sections.flatMap((s) => (s.key ? [s.key] : []))], shown = keys.slice(0, left), more = keys.length - shown.length;
+    left -= shown.length;
+    if (!keys.length) return `page "${p.path}" has no section keys`;
+    return `page "${p.path}" has ${shown.length ? quotedList(shown) + (more ? ` and ${more} more` : "") : `${more} more`}`;
+  }).join("; ");
+}
 function tooBig(): never { throw new SiteBuildError("the site is larger than its byte limit"); }
 function tooManyMedia(): never { throw new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`); }
 const needsRebuild = (why: string) => new SiteWriteError(`${SITE_NEEDS_REBUILD.message}: ${why}. ${SITE_NEEDS_REBUILD.detail}`, "needs_rebuild");
