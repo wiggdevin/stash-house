@@ -1,5 +1,5 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { addLayer, addShape, createCanvasDoc, createFrame, getFrame, LOCAL, ops, setBounds, setLocked } from "@stash/doc";
+import { addLayer, addShape, addText, createCanvasDoc, createFrame, getFrame, LOCAL, ops, setBounds, setLocked } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -90,7 +90,57 @@ describe("snapping in CanvasHost (N5)", () => {
     const x = (screen.getByTestId("maker-node-x") as HTMLInputElement).value;
     type("maker-node-w", "1");
     expect(boxOf(doc, box)).toMatchObject({ width: 1, height: 100 });
+    // asked again, the field still shows the width it has, and the next edit is not taken for someone else's
+    const w = () => (screen.getByTestId("maker-node-w") as HTMLInputElement).value;
+    type("maker-node-w", "1"); expect(w()).toBe("4");
+    type("maker-node-w", "40"); expect(w()).toBe("40");
+    expect(boxOf(doc, box)).toMatchObject({ width: 10, height: 100 });
+    type("maker-node-w", "4");
     expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
+  });
+  it("the W and H fields only take a size the layer can have at its scale, so the next edit is never a false conflict", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+    const box = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 200, height: 100 }, LOCAL);
+    mkHost(doc); pickNode(`maker-node-${box}`); openPosition();
+    const type = (id: string, value: string) => { const el = screen.getByTestId(id); fireEvent.change(el, { target: { value } }); fireEvent.blur(el); return (screen.getByTestId(id) as HTMLInputElement).value; };
+    for (const [scale, typed, shown, next] of [[0.000001, "20", "10", "5"], [10000, "1", "10000", "10000"], [1.25, "1.25", "1", "40"], [-1.25, "1.25", "1", "40"], [2.5, "1", "3", "40"], [1, "40.4", "40", "50"]] as const) {
+      act(() => { ops.setNodeTransform(doc, box, { scaleX: scale, scaleY: scale }, LOCAL); });
+      for (const id of ["maker-node-w", "maker-node-h"]) {
+        expect(type(id, typed), `${id} at ${scale}`).toBe(shown);
+        expect(type(id, typed), `${id} at ${scale}, again`).toBe(shown);
+        expect(type(id, next), `${id} at ${scale}, next`).toBe(next);
+        expect(screen.queryByTestId(`${id}-conflict`)).toBeNull();
+      }
+    }
+  });
+  it("text that grows in a scaled or turned layer keeps its first line where it was", () => {
+    // scrollHeight is measured on the editor, which is laid out at the size on screen
+    for (const [scale, angle, measured, after, start = 40] of [[1, 0, 90, 90], [2, 0, 90, 90], [2, 0, 60, 80], [0.5, 0, 90, 90], [0.5, 0, 30, 30], [-2, 0, 90, 90], [0, 0, 90, 90], [1, 90, 90, 90], [2, 90, 90, 90], [100, 0, 60, 100, 0.5]] as const) {
+      const by = Math.abs(scale || 1), name = `scale ${scale}, angle ${angle}, measured ${measured}`;
+      const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+      const text = addText(doc, { frameId: f, text: "Before", x: 100, y: 100, width: 200, height: 40 }, LOCAL);
+      if (start !== 40) (doc.getMap("artboards").get(text) as Y.Map<number>).set("height", start);
+      ops.setNodeTransform(doc, text, { scaleX: scale, scaleY: scale, angle }, LOCAL);
+      const seen = () => {
+        const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(), up = (n.height * by) / 2, a = (angle * Math.PI) / 180;
+        return { edge: [n.left + Math.sin(a) * up, n.top - Math.cos(a) * up].map((v) => Math.round(v * 1000) / 1000), shown: n.height * by };
+      };
+      const { edge, shown } = seen();
+      mkHost(doc);
+      fireEvent.doubleClick(screen.getByTestId(`maker-node-${text}`));
+      const editor = screen.getByTestId(`maker-text-editor-${text}`);
+      expect(editor.style.height).toBe(`${shown}px`);
+      // it turns around the middle it had, so it does not move while it grows either
+      expect(editor.style.transformOrigin, name).toBe(`50% ${shown / 2}px`);
+      // like a browser's: what the text needs, but never less than the height it has
+      let needs: number = measured + 200;
+      Object.defineProperty(editor, "scrollHeight", { get: () => Math.max(needs, parseFloat(editor.style.height)) });
+      fireEvent.input(editor, { target: { value: "Before\nand\nfar\ntoo\nmuch" } });
+      needs = measured;
+      fireEvent.input(editor, { target: { value: "Before\nand after" } }); fireEvent.blur(editor);
+      expect(seen(), name).toEqual({ edge, shown: after });
+      cleanup();
+    }
   });
   it("moving or widening a thin line does not thicken it", () => {
     const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);

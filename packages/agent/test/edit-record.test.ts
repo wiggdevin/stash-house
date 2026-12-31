@@ -1,4 +1,4 @@
-import { addText, createCanvasDoc, createFrame } from "@stash/doc";
+import { addCard, addText, createCanvasDoc, createFrame, createSection, ops, remove } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
 import { jsonRes, MAKE_D, makeTestCtx, siteMake, siteState, siteVersion } from "./helpers";
@@ -36,6 +36,29 @@ describe("recording agent canvas edits for undo", () => {
     await H.move_nodes(ctx, { nodeIds: [id], dx: 5, dy: 0 });
     await H.resize_node(ctx, { nodeId: id, width: 300, height: 90 });
     expect(sent.map((s) => s.body.record.action)).toEqual(["edit_nodes", "edit_nodes"]);
+  });
+
+  it("resize_node answers with the size its own edit gave, also when someone changes or removes the node meanwhile", async () => {
+    for (const meanwhile of ["resize", "remove"] as const) {
+      const made = make(() => {
+        if (meanwhile === "resize") ops.resizeNode(made.doc, made.id, 700, 700, "local-user"); else remove(made.doc, [made.id], "local-user");
+        return jsonRes(200, { ok: true, recorded: true, changeId: 1 });
+      });
+      expect(await H.resize_node(made.ctx, { nodeId: made.id, width: 300, height: 0.5 }), meanwhile).toMatchObject({ resized: made.id, width: 300, height: 1 });
+    }
+  });
+
+  it("resize_node answers with the stored size of a card, a frame, a scaled layer and a group", async () => {
+    const { ctx, doc, id, frame } = make();
+    ops.setNodeTransform(doc, id, { scaleX: 2, scaleY: 2 }, "local-user");
+    const card = addCard(doc, { cardKind: "note", x: 2000, y: 0, title: "Note" }, "local-user"), group = createSection(doc, { left: 5000, top: 5000 }, "local-user");
+    ctx.config.context.selectedNodeIds.push(frame, card, group);
+    for (const nodeId of [id, frame, card, group]) {
+      const out = await H.resize_node(ctx, { nodeId, width: 640, height: 480 });
+      const held = (doc.getMap(nodeId === group ? "sections" : "artboards").get(nodeId) as { toJSON(): Record<string, unknown> }).toJSON();
+      expect(out).toMatchObject({ resized: nodeId, width: 640, height: 480 });
+      expect(held).toMatchObject({ width: 640, height: 480 });
+    }
   });
 
   it("says when an edit could not be recorded", async () => {
