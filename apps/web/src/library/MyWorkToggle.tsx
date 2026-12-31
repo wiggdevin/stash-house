@@ -12,6 +12,6 @@ export function MyWorkToggle({ shown }: { shown: boolean }) {
     document.cookie = `${MY_WORK_COOKIE}=${shown ? "" : MY_WORK_SHOWN}; path=/; SameSite=Lax${shown ? "; max-age=0" : ""}`;
     start(() => router.refresh());
   }
-  return <Button size="sm" variant="secondary" pressed={shown} busy={busy} icon={shown ? Eye : EyeOff}
-    data-testid="my-work-toggle" onClick={toggle}>Show my work</Button>;
+  return <Button size="sm" variant="secondary" busy={busy} icon={shown ? EyeOff : Eye}
+    data-testid="my-work-toggle" onClick={toggle}>{shown ? "Hide my work" : "Show my work"}</Button>;
 }
