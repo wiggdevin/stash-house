@@ -1,7 +1,7 @@
 "use client";
 import { appPath, INSPIRATION_ID, INSPIRATION_RESULTS_MAX, InspirationCollectionSchema, type Board, type InspirationCollection, type InspirationResult } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, LayoutDashboard, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, CircleAlert, Ellipsis, Info, LayoutDashboard, Loader2, SquareMousePointer, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -30,15 +30,49 @@ export function Collection({ id }: { id: string }) {
     refetchOnWindowFocus: closest && "always",
     queryFn: ({ signal }) => call(appPath(`/api/inspiration/${id}`), InspirationCollectionSchema, { signal }),
   });
+  const missing = !valid || (query.error instanceof ApiError && query.error.status === 404);
   return (
-    <div className="inspiration pt-4 text-white">
-      <Link href="/inspiration" className={cn(control("quiet", "md"), "-ml-4")}><ArrowLeft aria-hidden className="size-4" /> Inspiration</Link>
-      {!valid || (query.error instanceof ApiError && query.error.status === 404) ? <h1 className="mt-4 text-3xl font-medium">Collection not found</h1>
-        : query.data ? <Review collection={query.data} scrollAtToggle={scrollAtToggle} setScrollAtToggle={setScrollAtToggle} />
-        : query.isPending ? <p role="status" className="mt-4 text-muted-foreground">Loading collection…</p>
-        : <p role="alert">Could not load this collection. <Button variant="quiet" onClick={() => void query.refetch()}>Try again</Button></p>}
+    <div className="inspiration pt-7 text-white">
+      {!missing && query.data ? <Review collection={query.data} scrollAtToggle={scrollAtToggle} setScrollAtToggle={setScrollAtToggle} /> : <>
+        <BackLink />
+        {missing ? <h1 className="mt-4 text-3xl font-medium">Collection not found</h1>
+          : query.isPending ? <p role="status" className="mt-4 text-muted-foreground">Loading collection…</p>
+          : <p role="alert">Could not load this collection. <Button variant="quiet" onClick={() => void query.refetch()}>Try again</Button></p>}
+      </>}
     </div>
   );
+}
+
+function BackLink() {
+  return <IconButton href="/inspiration" label="Inspiration" icon={ArrowLeft} size="md" />;
+}
+
+function CollectionInfo({ brief, sources }: Pick<InspirationCollection, "brief" | "sources">) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null), content = useRef<HTMLDivElement>(null);
+  useFocusTrap(content, open, trigger);
+  return <>
+    <IconButton ref={trigger} label="Collection info" icon={Info} size="md" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} />
+    <Popover open={open} trigger={trigger} onClose={() => setOpen(false)} label="Collection info" className="w-md max-w-full p-1">
+      <div ref={content} tabIndex={-1} data-hotkey-boundary className={cn(focusRing, "max-h-[min(55dvh,28rem)] overflow-y-auto overscroll-contain rounded-row p-3 [overflow-wrap:anywhere]")}>
+        <div className="flex items-start gap-2">
+          <p className="flex-1 text-sm2 font-medium">{brief}</p>
+          <IconButton label="Close collection info" icon={X} onClick={() => setOpen(false)} />
+        </div>
+        <ul aria-label="Sources" className="mt-2 divide-y divide-border">
+          {sources.map((s) => <li key={s.source} className="py-2">
+            <div className="flex justify-between gap-2">
+              <span>{s.source}</span>
+              <span className={cn("shrink-0 tabular-nums", s.status === "failed" && "text-destructive")}>
+                {s.status === "ok" ? s.count : s.status === "empty" ? "No finds" : s.status === "failed" ? "Failed" : "Skipped"}
+              </span>
+            </div>
+            <p className="text-muted-foreground">{s.detail}</p>
+          </li>)}
+        </ul>
+      </div>
+    </Popover>
+  </>;
 }
 
 function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
@@ -106,28 +140,23 @@ function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
     <>
       <span role="status" className="sr-only">{status && `Collection actions · ${status}`}</span>
       <span role="status" aria-label="Find order" className="sr-only">{taste.announcement && `Find order · ${taste.announcement}`}</span>
-      <header className="mt-2 flex flex-wrap items-center justify-between gap-4">
-        <h1 className="min-w-0 text-3xl font-medium text-white [overflow-wrap:anywhere] sm:text-4xl">{brief}</h1>
-        <div className="flex flex-wrap items-center gap-2">
+      <header className="relative flex flex-col gap-stack sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <BackLink />
+          <h1 className="truncate text-3xl font-medium sm:text-4xl">{brief}</h1>
+        </div>
+        <div className="flex shrink-0 items-center gap-1 max-sm:justify-between sm:gap-2">
           {!!results.length && <>
-            <Button variant="secondary" pressed={selecting} icon={SquareMousePointer} disabled={busy} aria-keyshortcuts="M" onClick={() => mode(!selecting)}>
+            <Button variant="secondary" pressed={selecting} icon={SquareMousePointer} disabled={busy} aria-keyshortcuts="M" onClick={() => mode(!selecting)}
+              className="max-sm:px-2 max-sm:text-xs max-[380px]:[&>svg]:hidden">
               {selecting ? "Done" : "Select"}
             </Button>
-            {!selecting && <Button disabled={busy} aria-haspopup="dialog" onClick={() => setPicker(results)}>Save all to a board</Button>}
+            {!selecting && <Button disabled={busy} aria-haspopup="dialog" className="max-sm:px-2 max-sm:text-xs" onClick={() => setPicker(results)}>Save all to a board</Button>}
           </>}
+          <CollectionInfo brief={brief} sources={sources} />
           <IconButton label="Delete collection" icon={Trash2} size="md" className="actionable:hover:text-destructive" disabled={busy} aria-haspopup="dialog" onClick={() => setDeleting(true)} />
         </div>
       </header>
-      <details className="mt-2 text-sm text-muted-foreground">
-        <summary className={cn(focusRing, "w-fit cursor-pointer rounded-row py-3 hover:text-white")}>Source details · {sources.length}</summary>
-        <ul className="mb-4 max-h-72 divide-y divide-border overflow-auto rounded-row bg-surface px-4 [overflow-wrap:anywhere]">
-          {sources.map((s) => <li key={s.source} className="grid gap-1 py-3 sm:grid-cols-[13rem_6rem_1fr]">
-            <span className="text-white">{s.source}</span>
-            <span className={s.status === "failed" ? "text-destructive" : "text-foreground"}>{s.status === "ok" ? `Read · ${s.count}` : s.status === "empty" ? "No finds" : s.status === "failed" ? "Failed" : "Skipped"}</span>
-            <span>{s.detail}</span>
-          </li>)}
-        </ul>
-      </details>
       {!results.length ? <p className="py-10 text-muted-foreground">No finds for this brief. Try another search.</p> : <>
         <div className="-mx-1 my-3 sm:my-4">
           <FilterRow label="Sort finds and filter by source">

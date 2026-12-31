@@ -1,13 +1,15 @@
 "use client";
 import { appPath, InspirationCollectionSchema, InspirationSummarySchema } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { z } from "zod";
 import Link from "@/lib/auth/scoped-link";
+import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { cn } from "@/lib/cn";
 import { ApiError, call } from "@/library/api-client";
-import { Button, EmptyState, Row, SectionHeader } from "@/ui";
+import { Collage } from "@/library/Collage";
+import { Button, EmptyState, focusRing } from "@/ui";
 
 const summary = z.object({ collections: InspirationSummarySchema.array() });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -27,44 +29,43 @@ export function Inspiration() {
   });
   const working = collect.isPending || collect.isSuccess;
   return (
-    <div className="inspiration mx-auto max-w-[920px] space-y-12 pt-10 text-white">
-      <section aria-labelledby="inspiration">
-        <h1 id="inspiration" className="text-4xl font-medium">Inspiration</h1>
-        <form className="mt-5 flex items-center gap-float rounded-control bg-raised p-float pl-panel has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-[input:focus-visible]:ring-offset-2 has-[input:focus-visible]:ring-offset-page"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!working && brief.trim()) collect.mutate(brief.trim(), { onSuccess: ({ id }) => router.push(appPath(`/inspiration/${id}`)) });
-          }}>
-          <input type="text" aria-label="Brief" placeholder="A wine management app" className="h-11 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
-            required maxLength={300} value={brief} readOnly={working} onChange={(e) => setBrief(e.target.value)} />
-          <Button type="submit" disabled={working || !brief.trim()} busy={working} className="min-h-control-lg sm:min-w-36">
-            {working ? "Collecting…" : "Collect"}
-          </Button>
-        </form>
-        <p role="status" className="mt-2 text-sm text-muted-foreground">{working && "Reading galleries. This usually takes about 10 seconds."}</p>
-        {collect.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{collect.error instanceof ApiError ? collect.error.message : "Could not collect inspiration. Try again."}</p>}
-      </section>
-      <section aria-label="Past collections" className="space-y-3">
-        <SectionHeader>Past collections</SectionHeader>
-        {history.isPending ? <p role="status">Loading collections…</p>
-          : history.isError ? <p role="alert">Could not load collections. <Button variant="quiet" onClick={() => void history.refetch()}>Try again</Button></p>
-          : !history.data.collections.length ? <EmptyState>No collections yet</EmptyState>
-          : <ul className="divide-y divide-border border-y border-border">
-            {history.data.collections.map((c) => (
-              <li key={c.id}>
-                <Row asChild className="group py-panel text-white">
-                  <Link href={`/inspiration/${c.id}`}>
-                    <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-                      <span className="text-base font-medium [overflow-wrap:anywhere] group-hover:underline">{c.brief}</span>
-                      <span className="shrink-0 text-sm text-muted-foreground tabular-nums"><time dateTime={c.createdAt}>{date.format(new Date(c.createdAt))}</time> · {c.count} {c.count === 1 ? "find" : "finds"} · {c.saved} saved</span>
-                    </div>
-                    <ArrowUpRight aria-hidden className="size-4 shrink-0 text-muted-foreground group-hover:text-white" />
-                  </Link>
-                </Row>
-              </li>
-            ))}
-          </ul>}
-      </section>
+    <div className="inspiration mx-auto max-w-6xl pt-7 text-white">
+      <header className="mb-7 flex flex-wrap items-center gap-x-stack gap-y-5">
+        <h1 className="mr-auto text-3xl font-medium sm:text-4xl lg:mr-0">Inspiration</h1>
+        <div className="flex w-full flex-col gap-2 md:max-w-lg lg:ml-auto lg:items-end">
+          <form className="glass-pill flex items-center gap-2 pr-1.5 pl-5 max-sm:w-full"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!working && brief.trim()) collect.mutate(brief.trim(), { onSuccess: ({ id }) => router.push(appPath(`/inspiration/${id}`)) });
+            }}>
+            <input type="text" aria-label="Brief" placeholder="A wine management app" className="min-h-11 min-w-0 flex-1 bg-transparent text-base placeholder:text-muted-foreground focus:outline-none"
+              required maxLength={300} value={brief} readOnly={working} onChange={(e) => setBrief(e.target.value)} />
+            <Button type="submit" disabled={working || !brief.trim()} busy={working}>{working ? "Collecting…" : "Collect"}</Button>
+          </form>
+          {working && <p role="status" className="pl-5 text-sm text-muted-foreground">Reading galleries. This usually takes about 10 seconds.</p>}
+          {collect.error && <p role="alert" className="pl-5 text-sm text-destructive [overflow-wrap:anywhere]">{collect.error instanceof ApiError ? collect.error.message : "Could not collect inspiration. Try again."}</p>}
+        </div>
+      </header>
+      {history.isPending ? <p role="status">Loading collections…</p>
+        : history.isError ? <p role="alert">Could not load collections. <Button variant="quiet" onClick={() => void history.refetch()}>Try again</Button></p>
+        : !history.data.collections.length ? <EmptyState>No collections yet</EmptyState>
+        : <ul aria-label="Past collections" className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
+          {history.data.collections.map((c) => (
+            <li key={c.id} className="min-w-0">
+              <Link href={`/inspiration/${c.id}`} aria-label={c.brief} aria-describedby={`meta-${c.id}`} className={cn("group block rounded-grid", focusRing)}>
+                {/* A thumbnail miss downloads the original. Allow three visible pictures and only three spares. */}
+                <Collage pictures={Array.from({ length: Math.min(6, c.count) }, (_, index) => index)} max={3}
+                  renderPicture={(index, onError) => (
+                    <ScopedImg src={appPath(`/api/inspiration/${c.id}/${index}/thumb`)} alt="" loading="lazy" decoding="async" onError={onError} className="size-full object-cover object-top" />
+                  )} />
+                <span className="mt-2 block truncate text-sm2 text-white" title={c.brief}>{c.brief}</span>
+                <span id={`meta-${c.id}`} className="block truncate text-xs text-muted-foreground tabular-nums">
+                  <time dateTime={c.createdAt}>{date.format(new Date(c.createdAt))}</time>{c.saved > 0 && ` · ${c.saved} saved`}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>}
     </div>
   );
 }

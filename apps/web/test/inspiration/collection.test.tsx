@@ -4,6 +4,8 @@ import type { HTMLMotionProps } from "motion/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Collection } from "@/inspiration/Collection";
 import { Inspiration } from "@/inspiration/Inspiration";
+import { ScopedImg } from "@/lib/auth/scoped-tags";
+import { Collage } from "@/library/Collage";
 import { selection } from "@/library/stores";
 import { makeBoard, qc, wrap } from "../library/_ui";
 
@@ -67,16 +69,25 @@ async function open(collection = fixture(), failOnce = -1) {
   }));
   const client = qc();
   const { unmount } = render(wrap(<Collection id={id} />, client));
-  await screen.findByRole("heading", { name: brief });
+  await screen.findByRole("heading", { name: collection.brief });
   return { client, unmount, saves, boards, created, peak: () => peak };
 }
 
 it("saves one find and links to the returned library item", async () => {
   const { saves } = await open();
-  screen.getByRole("button", { name: "Save Find 2 to library" }).focus();
+  const button = screen.getByRole("button", { name: "Save Find 2 to library" });
+  const slot = button.parentElement;
+  button.focus();
   click("Save Find 2 to library");
+  expect(document.activeElement).toBe(slot);
   expect((await screen.findByRole("link", { name: /Saved · Open Find 2/ })).getAttribute("href")).toBe("/i/item-2");
-  expect(document.activeElement).toBe(screen.getByRole("link", { name: /Saved · Open Find 2/ }));
+  const saved = screen.getByRole("link", { name: /Saved · Open Find 2/ });
+  expect(document.activeElement).toBe(saved);
+  expect(saved.parentElement?.classList).toContain("opacity-0");
+  expect(saved.parentElement?.classList).not.toContain("pointer-coarse:opacity-100");
+  expect(saved.parentElement).toBe(slot);
+  expect(slot?.classList).toContain("group-has-focus-visible:opacity-100");
+  expect(slot?.className).not.toContain("group-focus-within:");
   expect(saves).toEqual([2]);
 });
 
@@ -130,7 +141,8 @@ it("keeps the source link, title and source after a thumbnail error", async () =
   expect((link.firstElementChild as HTMLElement).style.aspectRatio).toBe(ratio);
   expect(link.querySelector("img")).toBeNull();
   expect(link.firstElementChild?.textContent).toContain("Preview unavailable");
-  expect(link.textContent).toContain("Find 0Sites");
+  expect(link.firstElementChild?.textContent).toContain("Find 0");
+  expect(link.getAttribute("aria-label")).toContain("Find 0 on Sites");
   expect(link.getAttribute("href")).toBe("https://example.org/0");
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   expect(link.getAttribute("target")).toBe("_blank");
@@ -234,14 +246,15 @@ it("reserves phone and desktop card space before loading thumbnails", async () =
     await open(data);
     const list = screen.getByRole("list", { name: "Finds" });
     const card = list.querySelector("li")!;
-    expect(card.style.gridRow).toBe("span 74");
+    expect(parseFloat(card.style.width)).toBe(181);
+    expect(parseFloat(card.style.height)).toBeCloseTo(181 / 0.8);
     expect(card.querySelector("img")?.getAttribute("loading")).toBe("lazy");
     width.mockReturnValue(1220);
     vi.stubGlobal("innerWidth", 1288);
     fireEvent.resize(window);
     expect(parseFloat(list.style.height)).toBeGreaterThan(0);
     const height = card.style.height;
-    expect(parseFloat(height)).toBeCloseTo(parseFloat(card.style.width) / 0.8 + 56);
+    expect(parseFloat(height)).toBeCloseTo(parseFloat(card.style.width) / 0.8);
     click("Select");
     expect(card.style.height).toBe(height);
     fireEvent.error(card.querySelector("img")!);
@@ -425,9 +438,14 @@ it("keeps a failed card retryable while another card succeeds", async () => {
   const button = screen.getByRole("button", { name: "Save Find 0 to library" });
   button.focus();
   fireEvent.click(button);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.parentElement?.classList).not.toContain("opacity-0");
+  expect(button.querySelector(".motion-safe\\:animate-spin")).toBeTruthy();
   click("Save Find 1 to library");
   await screen.findByRole("link", { name: /Saved · Open Find 1/ });
   expect(document.activeElement).toBe(button);
+  expect(button.parentElement?.classList).not.toContain("opacity-0");
+  expect(button.querySelector(".lucide-circle-alert")).toBeTruthy();
   expect(screen.getByText("1 failed · Unavailable")).toBeTruthy();
   click("Retry failed");
   await screen.findByText("1 saved");
@@ -660,7 +678,7 @@ it("announces the applied order only after the hold ends, including with reduced
   expect(motionPref.layout).not.toHaveBeenCalledWith("position");
 });
 
-it("keeps the agent note, similarity reason and full title on a ranked card", async () => {
+it("shows only the similarity reason and agent note in the hint and keeps the full link name", async () => {
   const data = fixture();
   Object.assign(data.results[4]!, { foundBy: "agent", note: "Look at the spacing" });
   await open(data);
@@ -669,8 +687,48 @@ it("keeps the agent note, similarity reason and full title on a ranked card", as
   await waitFor(() => expect(numbers()[0]).toBe(4));
   const link = within(cards()[0]!).getByRole("link");
   fireEvent.pointerMove(link);
-  expect((await screen.findByRole("tooltip")).textContent).toContain("Close to Poster 4 · Look at the spacing");
-  expect(link.getAttribute("aria-label")).toContain("Find 4");
+  expect((await screen.findByRole("tooltip")).textContent).toBe("Close to Poster 4 · Look at the spacing");
+  expect(link.getAttribute("aria-label")).toBe("Open Find 4 on Sites, added by an agent in a new tab");
+});
+
+it("does not repeat a visible caption or open a stale hint when ranking changes", async () => {
+  await open();
+  const link = screen.getByRole("link", { name: /Open Find 0 on Sites/ });
+  vi.useFakeTimers();
+  fireEvent.pointerMove(link, { pointerType: "mouse" });
+  await tick(100);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.pointerLeave(link);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([0])));
+  click(closest);
+  await tick(10);
+  expect(link.getAttribute("aria-description")).toBe("Close to Poster 0");
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.pointerMove(link, { pointerType: "mouse" });
+  await tick(100);
+  expect(screen.getByRole("tooltip").textContent).toBe("Close to Poster 0");
+});
+
+it.each(["caption hover", "keyboard focus"])("makes a clipped title readable on %s without repeating the source", async (mode) => {
+  const data = fixture(1);
+  const title = "A long title that does not fit on a single line of this narrow card";
+  const [result] = data.results;
+  if (!result) throw new Error("Missing find");
+  result.title = title;
+  await open(data);
+  const link = screen.getByRole("link", { name: `Open ${title} on Sites in a new tab` });
+  const text = within(link).getByText(title);
+  const caption = text.parentElement;
+  if (!caption) throw new Error("Missing caption");
+  Object.defineProperty(text, "offsetWidth", { value: 430 });
+  Object.defineProperty(caption, "clientWidth", { value: 220 });
+  if (mode === "caption hover") {
+    fireEvent.pointerEnter(caption, { pointerType: "mouse" });
+    fireEvent.pointerMove(caption, { pointerType: "mouse" });
+  } else {
+    act(() => link.focus());
+  }
+  expect((await screen.findByRole("tooltip")).textContent).toBe(title);
 });
 
 it.each(["Add to canvas", "Save to library", "Save to board"])("keeps ranked picks through a failed refresh for %s", async (action) => {
@@ -796,7 +854,7 @@ it("cancels a pending refresh when switched off and ignores its late answer", as
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-it.each([[390, 366], [768, 724], [1440, 1372]] as const)("lays out a reordered grid at %ipx", async (width, container) => {
+it.each([[390, 366, 2, 4], [768, 724, 2, 6], [1074, 1006, 3, 6], [1440, 1372, 4, 6]] as const)("lays out a reordered grid at %ipx", async (width, container, columns, gap) => {
   vi.stubGlobal("innerWidth", width);
   const measure = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(container);
   try {
@@ -806,15 +864,16 @@ it.each([[390, 366], [768, 724], [1440, 1372]] as const)("lays out a reordered g
     vi.mocked(fetch).mockResolvedValueOnce(Response.json(ranked([5, 1])));
     click(closest);
     await waitFor(() => expect(numbers()[0]).toBe(5));
-    const [first] = cards();
-    if (width === 390) expect(first?.style.gridRow).toBe("span 74");
-    else {
-      expect(first?.style.left).toBe("0px");
-      expect(first?.style.top).toBe("0px");
-      for (const card of cards()) {
-        expect(parseFloat(card.style.left) + parseFloat(card.style.width)).toBeLessThanOrEqual(container + 0.01);
-      }
+    const ordered = cards();
+    const size = (container - gap * (columns - 1)) / columns;
+    expect(ordered.filter((card) => parseFloat(card.style.top) === 0)).toHaveLength(columns);
+    for (const [index, card] of ordered.entries()) {
+      expect(parseFloat(card.style.width)).toBeCloseTo(size);
+      expect(parseFloat(card.style.height)).toBeCloseTo(size / (index === 0 ? 0.8 : 4 / 3));
+      expect(parseFloat(card.style.left) + size).toBeLessThanOrEqual(container + 0.01);
+      if (index < columns) expect(parseFloat(card.style.left)).toBeCloseTo(index * (size + gap));
     }
+    expect(parseFloat(ordered[columns]!.style.top)).toBeCloseTo(size * 0.75 + gap);
   } finally { measure.mockRestore(); }
 });
 
@@ -834,4 +893,146 @@ it("keeps a confirmed save when a slower collection refresh has the old links", 
   });
   expect(client.getQueryData<InspirationCollection>(["inspiration", id])?.results[4]?.savedItemId).toBe("item-4");
   expect(cards()[0]?.contains(saved)).toBe(true);
+});
+
+it("keeps the header stable and gives each single-line brief only a date and positive saves", async () => {
+  const long = "A detailed visual brief ".repeat(10).trim();
+  const summary = { id, createdAt: "2026-10-10", updatedAt: "2026-10-10", count: 120, brief: long, saved: 0 };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ collections: [
+    summary, { ...summary, id: "ic_123456789abcdef0", brief, saved: 3, count: 3 },
+  ] })));
+  render(wrap(<Inspiration />));
+  const heading = screen.getByRole("heading", { name: "Inspiration" });
+  const input = screen.getByLabelText("Brief");
+  expect(screen.getByText("Loading collections…")).toBeTruthy();
+  const list = within(await screen.findByRole("list", { name: "Past collections" }));
+  expect(screen.getByRole("heading")).toBe(heading);
+  expect(input.closest("form")?.classList).toContain("glass-pill");
+  expect(screen.queryByRole("status")).toBeNull();
+  for (const [name, suffix] of [[long, ""], [brief, " · 3 saved"]] as const) {
+    const tile = list.getByRole("link", { name });
+    expect(within(tile).getByTitle(name).classList).toContain("truncate");
+    const time = tile.querySelector("time")!;
+    expect(time.dateTime).toBe(summary.createdAt);
+    expect(time.parentElement?.textContent).toBe(time.textContent + suffix);
+    expect(tile.textContent).toBe(name + time.textContent + suffix);
+  }
+});
+
+it("mounts three lazy thumbnails, replacing one per error until the three spares run out", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ collections: [{ ...fixture(), count: 120, saved: 0 }] })));
+  render(wrap(<Inspiration />));
+  const tile = await screen.findByRole("link", { name: brief });
+  const pictures = () => Array.from(tile.querySelectorAll("img"));
+  const expectIndexes = (...indexes: number[]) => {
+    expect(pictures().map((img) => img.getAttribute("src"))).toEqual(indexes.map((i) => `${root}/${i}/thumb`));
+    for (const img of pictures()) {
+      expect(img.getAttribute("alt")).toBe("");
+      expect(img.getAttribute("loading")).toBe("lazy");
+    }
+  };
+  expectIndexes(0, 1, 2);
+  const first = pictures()[0];
+  for (const spare of [3, 4, 5]) {
+    fireEvent.error(pictures()[1]!);
+    expectIndexes(0, spare - 1, spare);
+    expect(pictures()[0]).toBe(first);
+  }
+  fireEvent.error(pictures()[1]!);
+  expectIndexes(0, 5);
+  fireEvent.error(pictures()[1]!);
+  expectIndexes(0);
+  fireEvent.error(first!);
+  expectIndexes();
+  expect(tile.firstElementChild?.classList).toContain("aspect-[4/3]");
+});
+
+it("reflows six pictures into a large left picture and stack, halves, one, then a placeholder", () => {
+  const { container } = render(<Collage pictures={[0, 1, 2, 3, 4, 5, 6]} max={6}
+    renderPicture={(key, fail) => <ScopedImg alt={String(key)} onError={fail} />} />);
+  const grid = container.firstElementChild!;
+  for (const [remaining, visible, columns, rows] of [
+    [7, 6, 3, 3], [6, 6, 3, 3], [5, 3, 3, 2], [4, 3, 3, 2], [3, 3, 3, 2], [2, 2, 2, 1], [1, 1, 1, 1], [0, 0, 1, 1],
+  ] as const) {
+    expect(grid.children).toHaveLength(visible);
+    expect(grid.classList).toContain(`grid-cols-${columns}`);
+    expect(grid.classList).toContain(`grid-rows-${rows}`);
+    if (!remaining) break;
+    const lead = grid.firstElementChild!;
+    expect(lead.classList.contains("col-span-2")).toBe(visible >= 3);
+    expect(lead.classList.contains("row-span-2")).toBe(visible >= 3);
+    fireEvent.error(lead.querySelector("img")!);
+  }
+});
+
+it("opens the full brief and scrollable source reports by keyboard and restores focus", async () => {
+  const data = fixture();
+  data.brief = "A long visual brief with many details ".repeat(7).trim();
+  data.sources.push({ source: "Sites", count: 3, status: "ok", detail: "Read successfully" },
+    { source: "Slow", count: 0, status: "failed", detail: "Timed out" },
+    { source: "Other", count: 0, status: "empty", detail: "Nothing matched" });
+  await open(data);
+  expect(screen.getByRole("heading", { name: data.brief }).classList).toContain("truncate");
+  expect(screen.getByRole("link", { name: "Inspiration" }).getAttribute("href")).toBe("/inspiration");
+  expect(screen.queryByText("Timed out")).toBeNull();
+  const button = screen.getByRole("button", { name: "Collection info" });
+  button.focus();
+  fireEvent.click(button);
+  const dialog = await screen.findByRole("dialog", { name: "Collection info" });
+  expect(within(dialog).getByText(data.brief)).toBeTruthy();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.classList).toContain("overflow-y-auto");
+  const reports = within(dialog).getAllByRole("listitem");
+  for (const [i, status] of ["Skipped", "3", "Failed", "No finds"].entries()) {
+    const report = within(reports[i]!);
+    expect(report.getByText(data.sources[i]!.source)).toBeTruthy();
+    expect(report.getByText(status)).toBeTruthy();
+    expect(report.getByText(data.sources[i]!.detail)).toBeTruthy();
+  }
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(button);
+});
+
+it("keeps the arrow in the bottom caption and reveals the overlay and Save on hover or visible focus only", async () => {
+  await open(fixture(1));
+  const card = within(cards()[0]!);
+  const link = card.getByRole("link");
+  const save = card.getByRole("button", { name: "Save Find 0 to library" });
+  expect(link.children).toHaveLength(1);
+  const picture = link.querySelector("img")!.parentElement!;
+  expect(link.firstElementChild).toBe(picture);
+  const caption = within(picture).getByText("Find 0").parentElement;
+  if (!caption) throw new Error("Missing caption");
+  expect(caption.textContent).toBe("Find 0 · Sites");
+  expect(caption.classList).toContain("truncate");
+  expect(caption.classList).toContain("min-w-0");
+  expect(caption.parentElement?.classList).toContain("items-center");
+  const arrow = caption.nextElementSibling;
+  expect(arrow).toBe(picture.querySelector(".lucide-arrow-up-right"));
+  expect(arrow?.classList).toContain("shrink-0");
+  expect(arrow?.closest(".bottom-0.bg-linear-to-t")).toBeTruthy();
+  expect(arrow?.getAttribute("aria-hidden")).toBe("true");
+  const overlay = caption.closest(".absolute.inset-0")!;
+  expect(overlay.classList).toContain("pointer-coarse:hidden");
+  const slot = save.parentElement!;
+  expect(slot.parentElement).toBe(link.parentElement);
+  expect(slot.classList).toContain("absolute");
+  for (const layer of [overlay, slot]) {
+    expect(layer.className).not.toContain("group-focus-within:");
+    for (const token of ["opacity-0", "pointer-events-none", "transition-opacity", "duration-over", "ease-out", "group-hover:opacity-100", "group-has-focus-visible:opacity-100"]) {
+      expect(layer.classList).toContain(token);
+    }
+  }
+  expect(slot.classList).toContain("group-hover:pointer-events-auto");
+  expect(slot.classList).toContain("group-has-focus-visible:pointer-events-auto");
+  expect(slot.classList).toContain("pointer-coarse:opacity-100");
+  expect(slot.classList).toContain("pointer-coarse:pointer-events-auto");
+  expect(save.classList).toContain("pointer-coarse:size-11");
+  expect(save.tabIndex).toBe(0);
+  save.focus();
+  expect(document.activeElement).toBe(save);
+  click("Select");
+  expect(picture.contains(overlay)).toBe(false);
+  expect(card.getByRole("button", { name: "Select Find 0" }).querySelector("span")).toBeTruthy();
 });
