@@ -1,20 +1,9 @@
 import { ResearchSourceIdSchema, type ResearchSourceId } from "@stash/schema";
+import { inputDetail } from "./errors";
 import { clipError } from "./place-outcomes";
 
 type Json = Record<string, unknown>;
 const NAME = /^[a-z][a-z0-9_.-]{0,59}$/;
-
-/** A bad-input `detail`: the route's text, or its first issues as `path: message`, short and without braces. */
-function inputDetail(detail: unknown): string {
-  const issues = Array.isArray(detail) ? detail : [];
-  const text = typeof detail === "string" ? detail
-    : issues.slice(0, 3).map((i) => {
-      const at = Array.isArray(i?.path) ? i.path.filter((k: unknown) => typeof k === "string" || typeof k === "number").join(".") : "";
-      const msg = typeof i?.message === "string" ? i.message : "";
-      return at && msg ? `${at}: ${msg}` : msg;
-    }).filter(Boolean).join("; ");
-  return clipError(text.replace(/[{}]/g, " ")).slice(0, 200);
-}
 
 /**
  * The research route's refusal as the agent reads it: the route's own message (with a bad input's detail), then

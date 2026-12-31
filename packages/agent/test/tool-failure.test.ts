@@ -1,7 +1,7 @@
 import { createCanvasDoc } from "@stash/doc";
-import { describeFailure, markFailure, type ToolFailure } from "@stash/schema";
+import { CreateItemInputSchema, describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
-import { CanvasWriteRefused, failureOf, ToolError } from "../src/errors";
+import { CanvasWriteRefused, failureOf, ToolError, webRefusal } from "../src/errors";
 import { TOOL_HANDLERS } from "../src/tools";
 import { callMcpRaw as callMcpTool, jsonRes, makeTestCtx } from "./helpers";
 
@@ -39,6 +39,27 @@ describe("why a tool failed", () => {
     }
     const missing = await addLayerFailure([200, {}], "nope");
     expect([missing.live.code, missing.chat.code]).toEqual(["frame_not_found", "frame_not_found"]);
+  });
+
+  it("tells the agent which input the web API refused, and logs it as invalid_input whatever the detail says", async () => {
+    // the shapes agents send: a palette with colors in place of swatches, an image whose media is an address
+    for (const [input, names] of [
+      [{ kind: "palette", title: "Dusk", payload: { colors: ["#112233"] } }, "payload.swatches"],
+      [{ kind: "image", title: "Poster", payload: { media: "https://example.com/a.png", width: 10, height: 10 } }, "payload.media"],
+    ] as const) {
+      const { ctx } = makeTestCtx({ routes: { "POST /items": (c) => [400, { error: "bad input", detail: CreateItemInputSchema.safeParse(c.body).error!.issues }] } });
+      const out = await callMcpTool(ctx, "create_item", input);
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain(`bad input (${names}: `);
+    }
+    const { ctx } = makeTestCtx({ routes: { "POST /items": () => [400, { error: "bad input", detail: "the cover is locked" }] } });
+    const locked = await callMcpTool(ctx, "create_item", { kind: "link", title: "Ref", payload: {} });
+    expect(locked.text).toContain("bad input (the cover is locked)");
+    expect(describeFailure("create_item", failureOf(await TOOL_HANDLERS.create_item(ctx, { kind: "link", title: "Ref", payload: {} }).catch((e: unknown) => e))).code).toBe("invalid_input");
+    // any other refusal reads as before
+    expect(webRefusal({ error: "unknown board", detail: "x" }, 400)).toEqual({ message: "unknown board", code: undefined });
+    expect(webRefusal({ error: "bad input" }, 400).message).toBe("bad input");
+    expect(webRefusal(null, 502).message).toBe("HTTP 502");
   });
 
   it("says which input was wrong when the MCP SDK rejects a call, without echoing keys or values", async () => {

@@ -29,3 +29,25 @@ export function failureOf(error: unknown): ToolFailure {
     return { ...tag, errorClass, ...(error instanceof ToolError ? { message: error.message } : {}) };
   } catch { return {}; }
 }
+
+/** A bad-input `detail`: the route's text, or its first issues as `path: message`, short and without braces. */
+export function inputDetail(detail: unknown): string {
+  const issues = Array.isArray(detail) ? detail : [];
+  const text = typeof detail === "string" ? detail
+    : issues.slice(0, 3).map((i) => {
+      const at = Array.isArray(i?.path) ? i.path.filter((k: unknown) => typeof k === "string" || typeof k === "number").join(".") : "";
+      const msg = typeof i?.message === "string" ? i.message : "";
+      return at && msg ? `${at}: ${msg}` : msg;
+    }).filter(Boolean).join("; ");
+  return text.replace(/[{}\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200) || "unknown error";
+}
+/**
+ * What a refused web API call says: the route's own message, and for a "bad input" which input it was, so the next
+ * call can put it right. That answer keeps the code invalid_input, whatever words its detail happens to hold.
+ */
+export function webRefusal(body: unknown, status: number): { message: string; code?: string } {
+  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const message = typeof b.error === "string" ? b.error.slice(0, 2000) : `HTTP ${status}`, code = typeof b.code === "string" ? b.code : undefined;
+  if (status !== 400 || b.detail === undefined || !/^bad input\b/.test(message)) return { message, code };
+  return { message: `${message} (${inputDetail(b.detail)})`, code: code ?? "invalid_input" };
+}
