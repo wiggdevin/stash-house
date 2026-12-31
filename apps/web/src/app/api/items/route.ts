@@ -11,13 +11,13 @@ import { resolveImageQuery } from "@/library/server/image-query";
 import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/items";
-const SIMILAR_KEYS = new Set(["similarTo", "limit"]);
+const SIMILAR_KEYS = new Set(["similarTo", "limit", "work"]);
 
 export const GET = apiRoute(path, "GET", (req) => {
   const params = new URL(req.url).searchParams;
   if (params.has("similarTo")) {
     const other = [...params.keys()].find((k) => !SIMILAR_KEYS.has(k));
-    if (other !== undefined) return badInput(`similarTo combines only with limit; remove ${other || "(empty key)"}`);
+    if (other !== undefined) return badInput(`similarTo combines only with limit and work; remove ${other || "(empty key)"}`);
   }
   if (params.getAll("type").length > 1) return badInput("type must be a single value");
   const raw = firstParams(params);
@@ -34,7 +34,7 @@ export const GET = apiRoute(path, "GET", (req) => {
   if (!parsed.success) return badInput(parsed.error.issues);
   const store = storeOf(req);
   if (parsed.data.similarTo !== undefined) {
-    const similar = similarItems(parsed.data.similarTo, parsed.data.limit ?? SIMILAR_LIMIT_DEFAULT, store);
+    const similar = similarItems(parsed.data.similarTo, parsed.data.limit ?? SIMILAR_LIMIT_DEFAULT, store, { hideOwnWork: parsed.data.work === "hide" });
     return similar ? Response.json({ items: similar.items, pageInfo: { nextCursor: null, total: similar.total }, reasons: similar.reasons } satisfies ItemsPage & { reasons: Record<string, string[]> }) : notFound("unknown item");
   }
   const { board, tab, q, nearColor, imageQueryId } = parsed.data;

@@ -363,26 +363,33 @@ export const madeBoard = (store: Store): Board => ({
   cover: null, origin: "library", parentId: null, isPrivate: true, itemCount: listMade({ board: MADE_BOARD_ID, limit: 1 }, store).total, createdAt: null, updatedAt: null,
 });
 
-const ownWorkIds = (store: Store): Set<string> => new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
+export const ownWorkIds = (store: Store): Set<string> => new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
 
-/** Ids of the workspace's boards that hold nothing but our own work. A board with any reference on it stays. */
-export function ownWorkBoardIds(store: Store): Set<string> {
-  const own = ownWorkIds(store), smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
+/** Ids of the workspace's boards that hold nothing but our own work. A board with any reference on it, or on one of its sub-boards, stays. */
+export function ownWorkBoardIds(store: Store, own = ownWorkIds(store)): Set<string> {
+  const smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
   const held = new Map<string, string[]>();
   for (const { board_id, item_id } of store.saveBoardPairs()) if (!smart.has(board_id)) (held.get(board_id) ?? held.set(board_id, []).get(board_id)!).push(item_id);
   if (deps) for (const [boardId, rows] of allSmartContents(store, deps)) held.set(boardId, rows.map((s) => s.id));
-  return new Set([...held].filter(([, ids]) => ids.length > 0 && ids.every((id) => own.has(id))).map(([id]) => id));
+  const hidden = new Set([...held].filter(([, ids]) => ids.length > 0 && ids.every((id) => own.has(id))).map(([id]) => id));
+  // A sub-board is reached through its parent.
+  for (const board of userBoards(store)) if (board.parentId && held.get(board.id)?.some((id) => !own.has(id))) hidden.delete(board.parentId);
+  return hidden;
 }
 
-/** `hideOwnWork` keeps our own work off the cover of a user board that also holds references. */
-export function boardCard(board: Board, store: Store, { hideOwnWork = false } = {}): BoardCard {
-  const smart = board.origin === "user" && (!board.cover || hideOwnWork) ? smartContents(store, board.id, smartDeps(store)) : null;
-  const own = hideOwnWork && board.origin === "user" ? ownWorkIds(store) : null;
-  const chosen = board.cover && !own?.has(board.cover) ? board.cover : null;
-  const coverId = chosen ?? (smart ? smart.find((s) => !own?.has(s.id))?.id : board.origin === "user"
-    ? store.listSaves(board.id).find((s) => !own?.has(s.itemId))?.itemId
-    : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id : getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id) ?? null;
-  const cover = coverId ? findSummary(coverId, store)?.cover : null;
+/** `own` (our own work, when it is hidden) stays off the cover of a user board that also holds references. */
+export function boardCard(board: Board, store: Store, { own }: { own?: Set<string> } = {}): BoardCard {
+  const hide = board.origin === "user" ? own : undefined;
+  const pictured = (id: string) => findSummary(id, store)?.cover;
+  let cover = board.cover && !hide?.has(board.cover) ? pictured(board.cover) : null;
+  if (!cover && (!board.cover || hide)) {
+    const smart = board.origin === "user" ? smartContents(store, board.id, smartDeps(store)) : null;
+    const ids = smart ? smart.map((s) => s.id) : board.origin === "user" ? store.listSaves(board.id).map((s) => s.itemId)
+      : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items.map((s) => s.id) : getLibrary().list({ board: board.id, limit: 1 }).items.map((s) => s.id);
+    // With our work hidden, pass over references that have no picture instead of showing a blank tile.
+    const id = hide ? ids.find((i) => !hide.has(i) && pictured(i)) : ids[0];
+    cover = id ? pictured(id) : null;
+  }
   return { ...board, coverUrl: cover ? mediaUrl(cover.media, store.scope) : null };
 }
 
@@ -422,12 +429,12 @@ function insightSignal(seed: ItemSummary, view: InsightView): ExtraSignal | unde
   };
 }
 
-export function similarItems(seedId: string, limit: number, store: Store): SimilarPage | null {
+export function similarItems(seedId: string, limit: number, store: Store, { hideOwnWork = false } = {}): SimilarPage | null {
   const found = findSummary(seedId, store);
   if (!found) return null;
   const view = insightView(store), seed = view.enrich(found);
   const lib = getLibrary(), part = libraryPart(lib, view);
-  const own = store.listItems().map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
+  const own = store.listItems().filter((item) => !(hideOwnWork && item.provenance.source === USER_SOURCE)).map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
   const ownDf = countTags(own), rows = [...own, ...part.rows];
   const seedTypes = lib.summary(seed.id) ? lib.referenceTypes(seed.id) : seed.referenceType ? [seed.referenceType] : [];
   // Ordinary boards only: a smart board's contents follow its rule, and a save left on one is stray.
