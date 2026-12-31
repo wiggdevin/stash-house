@@ -26,6 +26,10 @@ describe("codex & claude drivers", () => {
     // Nothing to read back: the words themselves were cut, or the result was never shortened.
     const cut = '{"content":[{"type":"text","text":"words that never en';
     expect([heard(cut), heard(said)]).toEqual([["toolResult", "i", true, cut], ["toolResult", "i", true, said]]);
+    // Long words that lost their closing quote are given up on at once, not after trying every way to split them.
+    const longCut = `{"content":[{"type":"text","text":"${"a\\\\n words ".repeat(20_000)}`, from = performance.now();
+    expect(heard(longCut)).toEqual(["toolResult", "i", true, longCut]);
+    expect(performance.now() - from).toBeLessThan(1000);
   });
   it("codex maps calls/results/errors/bad-thread, stops on outside items, and enforces inventory/catalog/toml", () => {
     const r = recorder(), h = handleCodex(TOOLS), call = { id: "item_1", type: "mcp_tool_call", server: "stash", tool: "get_canvas", arguments: { canvasId: "main" } };

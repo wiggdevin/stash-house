@@ -15,7 +15,7 @@ const SYNTH = vi.hoisted(() => {
 vi.mock("@/library/server/catalog", async (orig) => {
   const real = await orig<typeof import("@/library/server/catalog")>();
   const font = (id: string, origin: string) => ({ id, title: id, kind: "font-family", origin, tags: [], boards: [] }) as unknown as ItemSummary;
-  const summary = (id: string) => id === "syn-font-library" ? font(id, "library") : id === "syn-font-uploaded" ? font(id, "user") : SYNTH.titles[id] ? ({ id, title: SYNTH.titles[id], kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : /^u_[0-9a-f]{32}$/.test(id) ? ({ id, title: `Synthetic ${id}`, kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : null;
+  const summary = (id: string) => id === "syn-image-library" ? ({ ...font(id, "library"), kind: "image" } as unknown as ItemSummary) : id === "syn-font-library" ? font(id, "library") : id === "syn-font-uploaded" ? font(id, "user") : SYNTH.titles[id] ? ({ id, title: SYNTH.titles[id], kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : /^u_[0-9a-f]{32}$/.test(id) ? ({ id, title: `Synthetic ${id}`, kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : null;
   return { ...real, findSummary: summary, itemExists: (id: string) => !!summary(id) };
 });
 const hooks: { inspiration?: () => void } = {};
@@ -77,6 +77,7 @@ it("lets a site draw from what a board or a look showed the agent, as from a sea
   // A font of the built-in library needs no search first. An uploaded one does, and neither may go to an image provider.
   await expect(checkLocalUse(live, [{ itemId: "syn-font-library" }])).resolves.toBeUndefined();
   await expect(checkLocalUse(live, [{ itemId: "syn-font-uploaded" }])).rejects.toThrow(/not allowed: syn-font-uploaded$/);
+  await expect(checkLocalUse(live, [{ itemId: "syn-image-library" }])).rejects.toThrow(/not allowed: syn-image-library$/);
   await expect(checkRunSources(live, [{ itemId: "syn-font-library" }])).rejects.toThrow(/not allowed: syn-font-library$/);
 });
 

@@ -147,7 +147,8 @@ const WHOLE_RESULT = '{"content":[{"type":"text","text":';
 function resultText(content: unknown): string {
   const text = contentText(content);
   if (!text.startsWith(WHOLE_RESULT)) return text;
-  const first = /"(?:[^"\\]+|\\.)*"/y;
+  // No repeat inside a repeat over the same characters: a string cut before its closing quote would take for ever.
+  const first = /"[^"\\]*(?:\\.[^"\\]*)*"/y;
   first.lastIndex = WHOLE_RESULT.length;
   try { return JSON.parse(first.exec(text)![0]) as string; } catch { return text; }
 }
