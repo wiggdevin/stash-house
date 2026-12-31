@@ -19,7 +19,7 @@ import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
 import {
-  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
+  clipError, failure, fetchPlaceableItem, framesTakeLayers, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
   type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
@@ -895,6 +895,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.parentId !== undefined && input.parentId !== null) {
       if (!hasNode(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
       assertEditableIds(ctx, doc, [input.parentId], "Move only into parents you placed or the user selected.", grants);
+      const card = doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown } | undefined;
+      if (card?.get("type") === "item" && getFrame(doc, input.parentId))
+        throw new ToolError(`node ${input.nodeId} is a card on the canvas; a card cannot go inside a frame. Nothing was changed. ${framesTakeLayers(ctx)}`, { failure: { code: "structure" } });
     }
     const o = origin(ctx);
     safeDocOp(

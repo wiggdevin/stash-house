@@ -36,6 +36,12 @@ export function resolvedSelection(ctx: ToolContext, refresh = false): { ids: str
   return ctx.budget.selection;
 }
 
+/** Adds what has become readable since, at the end: get_selection pages through this list by offset, so nothing in it moves. */
+export function addFinished(ctx: ToolContext): void {
+  const { ids } = resolvedSelection(ctx), now = resolvedSelection(ctx, true);
+  now.ids = [...new Set([...ids, ...now.ids])];
+}
+
 export const notViewed = (ctx: ToolContext): string[] =>
   ctx.config.tools && !ctx.config.tools.has("view_items") ? [] : resolvedSelection(ctx).ids.filter((id) => !ctx.budget.seen?.has(id));
 

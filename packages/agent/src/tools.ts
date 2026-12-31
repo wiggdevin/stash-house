@@ -12,7 +12,7 @@ import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
-import { clipError } from "./place-outcomes";
+import { clipError, isSection, parentProblem } from "./place-outcomes";
 import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
@@ -23,7 +23,7 @@ import type { CanvasPeerManager } from "./peer-manager";
 import { bandOf, clearOfFrames, placeInBand } from "./placement";
 import { cancelRemoval, clientsOf, confirmDirectRemoval, hasUnsettled, keepUnsettled, removalLimit, serverHolds, settleRemovals, unsyncedError } from "./removal-budget";
 import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
-import { ifLookLeft, notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
+import { ifLookLeft, notViewed, notViewedFields, recordSeen, resolvedSelection, viewable, addFinished } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
 import { withWriteMarks } from "./write-marks";
@@ -292,7 +292,6 @@ const summaryOut = (s: Json) => ({
 });
 const assertEditable = (ctx: ToolContext, doc: Doc, ids: readonly string[], inPlace = false) =>
   assertEditableIds(ctx, doc, ids, "Edit only nodes you placed or the user selected.", inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {});
-const nodeExists = (doc: Doc, id: string) => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
   if (parentId === undefined || parentId === null) return;
   if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
@@ -778,7 +777,12 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const doc = needCanvas(ctx);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (outside) assertSectionParent(ctx, doc, input.parentId);
-    else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+    else if (input.parentId !== undefined && input.parentId !== null) {
+      // the document and the sync server refuse these too, but in words that never reach the agent
+      // (a locked group takes a placed item, as it always has here)
+      const problem = isSection(doc, input.parentId) ? null : parentProblem(ctx, doc, input.parentId, { itemId: item.id, part: input.part ?? null });
+      if (problem) throw new ToolError(problem.error, { failure: { code: problem.code === "parent_not_found" ? "not_found" : "structure" } });
+    }
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const size = placedSize({ cache, display: input.display });
     const at: { x?: number; y?: number; note?: string } = band ? placeInBand(doc, band, size)
@@ -955,10 +959,17 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const used = ctx.budget.views ?? 0;
     if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may call view_items at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
     ctx.viewSignal?.throwIfAborted();
+    // with nothing left to view the selection is read again: what was still being made may be finished by now
+    if (!input.items && !viewable(ctx).length) addFinished(ctx);
     const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);
-    if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed, or nothing is selected; pass items to look at one");
+    if (!list.length && !resolvedSelection(ctx).ids.length) {
+      const { selectedNodeIds, itemIds, picks } = ctx.config.context;
+      if (selectedNodeIds?.length || itemIds?.length || picks?.length) throw new ToolError("the selection holds no finished item (a frame, a note or a picture still being made is not one); pass items to look at one");
+      throw new ToolError("nothing is selected; pass items to look at one", { failure: { code: "no_selection" } });
+    }
+    if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed; pass items to look at one again");
     ctx.budget.views = used + 1;
     const viewing = (ctx.budget.viewing ??= new Set());
     for (const id of batch ?? []) viewing.add(id);
@@ -996,7 +1007,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   async view_frame(ctx, input) {
     const doc = needCanvas(ctx), inView = input.frameIds ? null : framesInView(doc, ctx.config.context), frameIds = input.frameIds ?? inView!.ids;
     const before = makerSite.viewBalance(ctx);
-    if (!frameIds.length) throw new ToolError(`no frame is selected or in the user's view, so you have seen nothing; ${ifLookLeft(before.viewsLeft + before.siteViewsLeft, "pass frameIds (get_canvas lists the frames) or ")}say you cannot see one`);
+    if (!frameIds.length) throw new ToolError(`no frame is selected or in the user's view, so you have seen nothing; ${ifLookLeft(before.viewsLeft + before.siteViewsLeft, "pass frameIds (get_canvas lists the frames) or ")}say you cannot see one`, { failure: { code: ctx.config.context.selectedNodeIds?.length ? "not_one_frame" : "no_selection" } });
     const used = ctx.budget.views ?? 0, site = used >= MAX_VIEW_CALLS;
     if (site) {
       if (input.timesMs || !before.siteViewsLeft || !frameIds.every((id) => makerSite.builtHere(ctx, id)))
