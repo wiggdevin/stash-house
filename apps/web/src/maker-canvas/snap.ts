@@ -59,7 +59,9 @@ export function snapResize(start: SnapBox, handle: Handle, dx: number, dy: numbe
     if (cy !== null) { const H = handle.includes("s") ? e.y! + cy - start.top : start.top + start.height - (e.y! + cy); tries.push({ axis: "y", c: cy, W: H * ratio, H }); }
     for (const t of tries.sort((a, b) => Math.abs(a.c) - Math.abs(b.c))) {
       const b = size(handle.includes("e") ? t.W - start.width : handle.includes("w") ? start.width - t.W : dx, handle.includes("s") ? t.H - start.height : handle.includes("n") ? start.height - t.H : dy);
-      if (lands(b, t.axis, t.c)) { box = b; break; }
+      // holding the proportions carries a small pull on the short edge to the long one: a snap may nudge, not fling
+      const nudge = Math.max(Math.abs(b.width - raw.width), Math.abs(b.height - raw.height)) <= 2 * threshold;
+      if (nudge && lands(b, t.axis, t.c)) { box = b; break; }
     }
   }
   if (!fits(box)) return { box, guides: [] };

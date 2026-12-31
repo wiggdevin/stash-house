@@ -1266,14 +1266,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const groupById = new Map(groups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
     const found = wanted.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
     if (!found.length && !shown.length) return null;
-    const picked = [...new Set([...found.map((n) => n.id), ...shown.flatMap((g) => g.memberIds)])];
+    const there = new Set([...found, ...shown].map((n) => n.id)), focused = wanted.filter((id) => there.has(id));
+    const picked = [...new Set(focused.flatMap((id) => groupById.get(id)?.memberIds ?? [id]))];
     if (select) setSelected(picked);
     // selecting anything in a frame opens the inspector: keep clear of it
     const frame = select ? frameOf(picked) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
     if (shown.length) pad.top = Math.max(pad.top, 100);
     setVp(fitViewport(contentRect([...found, ...shown.map((g) => g.bounds)]), size, pad));
-    const there = new Set([...found, ...shown].map((n) => n.id));
-    return { focused: wanted.filter((id) => there.has(id)), selected: select ? picked : sel };
+    return { focused, selected: select ? picked : sel };
   };
   const focusNodes = (ids: readonly string[]) => { focusOn(ids); };
   const focusNodesStable = useCallback((ids: readonly string[]) => cbRef.current.focusNodes(ids), []);

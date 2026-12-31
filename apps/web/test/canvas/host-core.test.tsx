@@ -54,6 +54,11 @@ describe("CanvasHost core, selection, focus, kits, and window.stash API", () => 
     expect(edge.left).toBeGreaterThanOrEqual(0);
     expect(edge.right).toBeLessThanOrEqual(908);
     expect(edge.top).toBeGreaterThanOrEqual(99);
+    // the selection follows the order asked too, so the first one asked for is the one the inspector shows
+    let other = ""; const respond = vi.fn();
+    act(() => { other = createFrame(doc, { makeType: "board", presetId: "custom", width: 400, height: 400, x: 24_000, y: 0 }, LOCAL); });
+    act(() => { window.dispatchEvent(new CustomEvent("stash:client-command", { detail: { command: { type: "focus_nodes", ids: [g, other, other] }, commandId: "c", respond } })); });
+    expect(respond.mock.calls[0]![0].result).toEqual({ focused: [g, other], selected: [f, other] });
   });
 
   it("renders/culls nodes, switches LOD, clips overflow, handles Delete/focus/hotkey-boundary/SelectAll, and drags", async () => {

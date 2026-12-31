@@ -328,9 +328,9 @@ export function setBounds(doc: Y.Doc, id: string, b: Partial<{ left: number; top
   tx(doc, origin, () => {
     const fields: Record<string, unknown> = Object.fromEntries(Object.entries(b).filter(([, v]) => Number.isFinite(v)));
     const maxEdge = e?.type === "frame" ? FRAME_EDGE_MAX : WORLD_LIMIT;
-    // a frame's layers may be thinner than a card: a rule is 2 high, and moving it must not thicken it; nothing already smaller is made bigger
-    const minEdge = isNativeNodeType(e?.type) ? 1 : BEHAVIOUR.minNodeEdge;
-    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(Math.min(minEdge, (e?.[k] as number) || minEdge), fields[k] as number));
+    // frames and their layers may be thinner than a card: a rule is 2 high, and moving it must not thicken it
+    const minEdge = e?.type === "frame" || isNativeNodeType(e?.type) ? 1 : BEHAVIOUR.minNodeEdge;
+    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(minEdge, fields[k] as number));
     for (const k of ["left", "top"] as const) if (fields[k] !== undefined) fields[k] = clampWorld(fields[k] as number);
     if (e?.type === "frame" && ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height))) fields.presetId = "custom";
     patch(doc, name, id, fields);

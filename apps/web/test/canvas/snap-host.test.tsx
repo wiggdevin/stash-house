@@ -85,6 +85,12 @@ describe("snapping in CanvasHost (N5)", () => {
     type("maker-node-w", "80");
     expect(boxOf(doc, box)).toMatchObject({ width: 160, height: 100 });
     expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe("210");
+    // too small to store at this scale: it stops at the smallest size without sliding
+    act(() => ops.setNodeTransform(doc, box, { scaleX: -4, scaleY: 4, angle: 30 }, LOCAL));
+    const x = (screen.getByTestId("maker-node-x") as HTMLInputElement).value;
+    type("maker-node-w", "1");
+    expect(boxOf(doc, box)).toMatchObject({ width: 1, height: 100 });
+    expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
   });
   it("moving or widening a thin line does not thicken it", () => {
     const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
@@ -100,6 +106,9 @@ describe("snapping in CanvasHost (N5)", () => {
     // near a snap line, a level pull still leaves the height alone
     const level = snapResize({ left: 0, top: 195, width: 200, height: 2 }, "se", 37, 0, [{ left: 0, top: 0, width: 600, height: 400 }], 1);
     expect(level.box).toMatchObject({ width: 237, height: 2 });
+    // nor does a snap line fling it to a new size when the proportions are held
+    const held = snapResize({ left: 0, top: 195, width: 200, height: 2 }, "se", 37, 0, [{ left: 0, top: 0, width: 600, height: 400 }], 1, true).box;
+    expect(held.width).toBeCloseTo(237); expect(held.height).toBeCloseTo(2.37);
     for (const boxes of [[{ x: 0, y: 0, w: 200, h: 2 }], [{ x: 0, y: 0, w: 14, h: 14 }, { x: 30, y: 0, w: 14, h: 14 }]]) {
       const out = boxes.length === 1 ? [resizeBox(boxes[0]!, "e", 50, 0)] : resizeGroup(boxes, "e", 50, 0);
       expect(out.map((b) => b.h)).toEqual(boxes.map((b) => b.h));

@@ -156,6 +156,9 @@ describe("resizeFrame, setBounds, setText, frameAt, reorderInFrame, layout & pal
     const strip = createFrame(doc, { makeType: "ad", presetId: "custom", width: 200, height: 2, x: 0, y: 0 }, U);
     setBounds(doc, strip, { width: 237, height: 2 }, U);
     expect(size(strip)).toEqual([237, 2]);
+    // dragged out and back, it ends where it began
+    setBounds(doc, strip, { width: 300, height: 3 }, U); setBounds(doc, strip, { width: 200, height: 2 }, U);
+    expect(size(strip)).toEqual([200, 2]);
     setBounds(doc, card, { width: 2, height: 2 }, U);
     expect(size(card)).toEqual([16, 16]);
   });
