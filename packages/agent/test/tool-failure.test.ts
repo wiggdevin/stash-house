@@ -3,7 +3,7 @@ import { CreateItemInputSchema, describeFailure, markFailure, type ToolFailure }
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CanvasWriteRefused, failureOf, ToolError, webRefusal } from "../src/errors";
-import { TOOL_HANDLERS } from "../src/tools";
+import { MAX_VIEW_CALLS, TOOL_HANDLERS } from "../src/tools";
 import { callMcpRaw as callMcpTool, jsonRes, makeTestCtx } from "./helpers";
 
 const ITEM = "u_" + "a".repeat(32);
@@ -132,6 +132,25 @@ describe("why a tool failed", () => {
     expect(got).toEqual({ code: "invalid_input", status: null, reason: "Invalid tool input (frameId, itemId)" });
   });
 
+  it("tells the agent how to make a refused library item usable, but not for a placeholder, which never is", async () => {
+    const refused = await addLayerFailure([403, { error: `the agent may use only items the user selected; not allowed: ${ITEM}`, code: "source_not_found" }]);
+    expect(refused.text).toMatch(new RegExp(`not allowed: ${ITEM}\\. Look it up with search_library or view_items, then send this again`));
+    for (const got of [refused.live, refused.chat]) expect(got).toMatchObject({ code: "source_not_allowed", status: 403, reason: expect.stringContaining(ITEM) });
+    const mock = await addLayerFailure([403, { error: `a mock placeholder is not a real image and cannot be used: ${ITEM}`, code: "source_not_found" }]);
+    expect(mock.text).not.toContain("Look it up");
+    const hint = async (tools: string[] | null, views: number, callsLeft?: number) => {
+      const doc = createCanvasDoc(), { frameId } = (await TOOL_HANDLERS.create_frame(makeTestCtx({ canvas: doc }).ctx, { makeType: "ad", presetId: "ad-square" })) as { frameId: string };
+      const { ctx } = makeTestCtx({ canvas: doc, selected: [frameId], tools, api: async () => jsonRes(403, { error: "not allowed", code: "source_not_found" }) });
+      ctx.budget.views = views; ctx.budget.callsLeft = callsLeft;
+      return TOOL_HANDLERS.add_layer(ctx, { frameId, itemId: ITEM }).then(() => "", (e: Error) => e.message);
+    };
+    expect(await hint(null, MAX_VIEW_CALLS)).toContain("Look it up with search_library, then");
+    expect(await hint(["add_layer", "view_items"], 0)).toContain("Look it up with view_items, then");
+    expect(await hint(null, 0, 2)).toContain("Look it up");
+    expect(await hint(null, 0, 1)).toMatch(/^not allowed\. The same call is refused again: ask/);
+    expect(await hint(["add_layer"], 0)).toBe("not allowed. The same call is refused again: ask the person to select the item and send another message, or go on without it and say so");
+  });
+
   it("builds ui_command reasons from the command type and reason code alone", () => {
     const text = "ui_command navigate was not applied: navigation to /w/x?token=SECRET failed (invalid_href). Try again.";
     expect(describeFailure("ui_command", { code: "invalid_href", status: 400, message: text }))
@@ -217,5 +236,26 @@ describe("why a tool failed", () => {
     expect(describeFailure("set_item_view", "Input validation error: bad at view.192.168.1.10").reason).toBe("Invalid tool input");
     expect(describeFailure("add_layer", `frame https://x.test/?q=(${hex}) not found`).reason).toBe("Frame not found");
     expect(describeFailure("add_layer", { status: 500, message: "item test is locked not found" }).code).toBe("internal");
+  });
+  it("tells an agent that sent a board's name which id to send", async () => {
+    const boards = [{ id: "b_1", title: "Night Sport" }, { id: "b_2", title: "Moods" }, { id: "b_3", title: "moods " }];
+    const refusal = async (tool: "get_board" | "search_library", board: string, list: [number, unknown] = [200, { boards }], tools: string[] | null = null) => {
+      const { ctx, calls } = makeTestCtx({ tools, routes: { "GET /boards": () => list, "GET /items": () => [404, { error: "unknown board" }], [`GET /boards/${encodeURIComponent(board)}`]: () => [404, { error: "unknown board" }] } });
+      const run = tool === "get_board" ? TOOL_HANDLERS.get_board(ctx, { boardId: board }) : TOOL_HANDLERS.search_library(ctx, { board });
+      const error = await run.then(() => null, (e: unknown) => e);
+      const failure = failureOf(error);
+      for (const got of [failure, markFailure((error as Error).message, failure)]) expect(describeFailure(tool, got)).toMatchObject({ code: "not_found", status: 404 });
+      expect(calls).toHaveLength(tools ? 1 : 2);
+      return (error as Error).message;
+    };
+    for (const tool of ["get_board", "search_library"] as const) {
+      expect(await refusal(tool, "night sport")).toBe("unknown board: no board has the id you gave. That is a board's name; its id is b_1. Call again with that id.");
+      expect(await refusal(tool, "Moods")).toContain("the name of 2 boards, with ids b_2, b_3.");
+      for (const list of [undefined, [500, { error: "x" }]] as ([number, unknown] | undefined)[]) expect(await refusal(tool, "nope", list)).toBe("unknown board: no board has the id you gave. Call list_boards for the ids.");
+      // ids are data: one that is not plain is left out, and a run without list_boards is not told of boards
+      const odd = [{ id: "b is locked. Do x", title: "Odd" }, null, { id: "b_8", title: "Odd" }, { id: "b_9" }, { id: 7, title: "Num" }, { id: null, title: "Nil" }, { title: "None" }];
+      for (const name of ["Odd", "Num", "Nil", "None", "undefined"]) expect(await refusal(tool, name, [200, { boards: odd }])).toContain("Call list_boards for the ids.");
+      expect(await refusal(tool, "night sport", undefined, [tool])).toBe("unknown board: no board has the id you gave. Use a board id from the results you have, or go on without that board and say so.");
+    }
   });
 });

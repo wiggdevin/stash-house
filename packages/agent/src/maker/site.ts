@@ -1,5 +1,5 @@
 import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
-import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
+import { MAKER_RUN_CAPS, SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError, webRefusal } from "../errors";
 import { forgetAddedFrame } from "../edit-record";
@@ -50,7 +50,7 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
     throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, refusal.code);
   }
   const parsed = schema.safeParse(json);
-  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
+  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read", { failure: { code: "malformed_response" } });
   return { data: parsed.data, status: res.status };
 }
 const api = async <T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown) => (await apiWithStatus(ctx, path, schema, body)).data;
@@ -401,10 +401,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
     if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
-    let cause: unknown; // the check that failed, for the log; the reply stays the same
-    const failed = (e: unknown) => { cause = e; };
-    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId, failed) : null);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"), { cause });
+    let cause: unknown; // the read that failed, for its code and status
+    const failed = (e: unknown) => { cause = e; }, readsPeers = !!ctx.config.seat || isOutsideAgent(ctx);
+    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (readsPeers ? await readableSite(ctx, input.frameId, failed) : null);
+    if (!site) throw siteRefusal(ctx, input.frameId, "Nothing was read", !readsPeers, cause);
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
@@ -417,8 +417,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
   },
   async change_site(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
-    const site = await selectedSite(ctx, input.frameId);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    let cause: unknown;
+    const site = await selectedSite(ctx, input.frameId, (e) => { cause = e; });
+    if (!site) throw siteRefusal(ctx, input.frameId, "Nothing was changed", true, cause);
     const { ops, problems } = expandRowOps(input.ops, new Set(site.pages.map((p) => p.path)));
     const body = { expectRev: input.expectRev, ops }, bytes = Buffer.byteLength(JSON.stringify(body));
     if (problems.length) {
@@ -426,7 +427,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       throw new ToolError(`change_site refused, nothing was changed: ${problems.join("; ")}.`);
     }
     if (bytes > SITE_CHANGE_BODY_MAX) throw new ToolError(`the change is ${bytes} bytes; one change_site call takes at most ${SITE_CHANGE_BODY_MAX} bytes (1 MiB). Nothing was changed.`);
-    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw siteRefusal(ctx, input.frameId, "Nothing was changed", true);
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
       ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
@@ -447,8 +448,26 @@ function expandRowOps(ops: readonly SiteAgentWriteOp[], pages: ReadonlySet<strin
   });
   return { ops: out, problems };
 }
-const notOwner = (frameId: string, nothing: string) =>
-  `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
+/**
+ * Why a site tool may not use this frame: the one cause that holds, in the order siteMakeOf checks. A failed read keeps
+ * its own code and status. Only an ownership refusal speaks of ownership, and only where the call needs it.
+ */
+function siteRefusal(ctx: ToolContext, frameId: string, nothing: string, checkEdit: boolean, cause?: unknown): ToolError {
+  const has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
+  const refuse = (why: string, code?: string) => new ToolError(`${why}. ${nothing}.`, { failure: { code } });
+  if (cause !== undefined) return new ToolError(`the site of ${ctx.canvas && getFrame(ctx.canvas, frameId) ? `frame ${frameId}` : "that frame"} could not be read. ${nothing}.`, { cause });
+  if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return refuse("this run has no canvas whose sites it can use", "refused");
+  const f = getFrame(ctx.canvas, frameId);
+  if (!f || f.id !== frameId) return refuse(`that frame is not on this canvas${has("get_canvas") ? "; get_canvas lists the frames" : ""}`, "frame_not_found"); // the id is the caller's text, so it is not repeated
+  const frame = `frame ${frameId}`;
+  if (isSitePageView(f)) return refuse(`${frame} is a page view; use the site's own frame`, "wrong_node_type");
+  if (f.makeType !== "site") return refuse(`${frame} is not a site frame`, "wrong_node_type");
+  const noEdit = siteEditRefusal(ctx, ctx.canvas, frameId), why = checkEdit ? noEdit : null;
+  if (!f.makeId) return refuse(`${frame} has no site yet${noEdit ? `, and you cannot build one there: ${noEdit}` : has("build_site") && (ctx.budget.maker?.siteBuilds ?? 0) < MAKER_RUN_CAPS.siteBuilds ? "; build_site makes one" : ""}`, "not_built");
+  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`the site link of ${frame} is broken; use another frame, or tell the person`, "refused");
+  if (why) return refuse(`${frame} is not the unlocked own frame of a built site you made or the user selected: ${why}`);
+  return refuse(`${frame} and its site do not match, or the link between them changed during this call`, "stale_read");
+}
 export function cappedRead(read: SiteReadThemed, exact = false): string {
   type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
   const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page", i }));
