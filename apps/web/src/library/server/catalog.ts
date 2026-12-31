@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
+import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, USER_SOURCE, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
@@ -203,7 +203,7 @@ function listMade(query: ListItemsQuery, store: Store): Page {
 }
 
 const baseRows = (query: ListItemsQuery, store: Store, view = insightView(store)): ItemSummary[] =>
-  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
+  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, work: query.work, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
 
 function distance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -287,8 +287,9 @@ function listCanonical(query: ListItemsQuery, store: Store): Page {
     if (prefs?.sort === "random") return slicePage(seededShuffle(lib.list({ ...query, cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items, prefs.seed), query);
     return prefs && prefs.sort !== "custom" ? lib.list({ ...query, sort: prefs.sort }) : lib.list(query);
   }
-  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query));
+  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query) && !(query.work === "hide" && s.source === USER_SOURCE));
   if (ownNewest.length === 0) return lib.list(query);
+  // The reference library holds none of our own work, so only the stored items are filtered.
   const offset = parseOffset(query.cursor), limit = query.limit ?? PAGE_SIZE_DEFAULT;
   const own = query.sort === "oldest" ? [...ownNewest].reverse() : ownNewest;
   const ownSlice = (from: number, n: number) => (n > 0 ? own.slice(from, from + n) : []);
@@ -361,6 +362,18 @@ export const madeBoard = (store: Store): Board => ({
   id: MADE_BOARD_ID, slug: MADE_BOARD_ID, title: "Made", description: "Everything you made in Stash House, with its source references.",
   cover: null, origin: "library", parentId: null, isPrivate: true, itemCount: listMade({ board: MADE_BOARD_ID, limit: 1 }, store).total, createdAt: null, updatedAt: null,
 });
+
+/** Ids of the workspace's boards that are mostly our own work: more than half of their saves were made or uploaded here. */
+export function ownWorkBoardIds(store: Store): Set<string> {
+  const own = new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
+  const counts = new Map<string, { own: number; total: number }>();
+  for (const { board_id, item_id } of store.saveBoardPairs()) {
+    const c = counts.get(board_id) ?? counts.set(board_id, { own: 0, total: 0 }).get(board_id)!;
+    c.total++;
+    if (own.has(item_id)) c.own++;
+  }
+  return new Set([...counts].filter(([, c]) => c.own * 2 > c.total).map(([id]) => id));
+}
 
 export function boardCard(board: Board, store: Store): BoardCard {
   const smart = board.origin === "user" && !board.cover ? smartContents(store, board.id, smartDeps(store)) : null;
