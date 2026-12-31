@@ -965,6 +965,33 @@ it("reflows six pictures into a large left picture and stack, halves, one, then 
   }
 });
 
+it.each([320, 390])("keeps the header actions paired at %ipx, including selection and empty results", async (width) => {
+  vi.stubGlobal("innerWidth", width);
+  const checkRow = (left: string[]) => {
+    const info = screen.getByRole("button", { name: "Collection info" });
+    const row = info.parentElement;
+    if (!row) throw new Error("Missing header actions");
+    expect(row.classList).toContain("gap-1");
+    expect(row.classList).toContain("sm:gap-2");
+    expect(row.className).not.toContain("justify-between");
+    const controls = within(row).getAllByRole("button");
+    expect(controls.map((button) => button.getAttribute("aria-label") ?? button.textContent))
+      .toEqual([...left, "Collection info", "Delete collection"]);
+    expect(controls.filter((button) => button.classList.contains("max-sm:ml-auto"))).toEqual([info]);
+    for (const button of controls.slice(0, left.length)) {
+      expect(button.classList).toContain(width < 380 ? "max-[23.75rem]:px-1.5" : "max-sm:px-2");
+    }
+    if (left.length && width < 380) expect(controls[0]?.classList).toContain("max-[23.75rem]:[&>svg]:hidden");
+  };
+  const { unmount } = await open();
+  checkRow(["Select", "Save all to a board"]);
+  click("Select");
+  checkRow(["Done"]);
+  unmount();
+  await open(fixture(0));
+  checkRow([]);
+});
+
 it("opens the full brief and scrollable source reports by keyboard and restores focus", async () => {
   const data = fixture();
   data.brief = "A long visual brief with many details ".repeat(7).trim();

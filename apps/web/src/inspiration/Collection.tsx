@@ -52,7 +52,7 @@ function CollectionInfo({ brief, sources }: Pick<InspirationCollection, "brief" 
   const trigger = useRef<HTMLButtonElement>(null), content = useRef<HTMLDivElement>(null);
   useFocusTrap(content, open, trigger);
   return <>
-    <IconButton ref={trigger} label="Collection info" icon={Info} size="md" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} />
+    <IconButton ref={trigger} label="Collection info" icon={Info} size="md" className="max-sm:ml-auto" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} />
     <Popover open={open} trigger={trigger} onClose={() => setOpen(false)} label="Collection info" className="w-md max-w-full p-1">
       <div ref={content} tabIndex={-1} data-hotkey-boundary className={cn(focusRing, "max-h-[min(55dvh,28rem)] overflow-y-auto overscroll-contain rounded-row p-3 [overflow-wrap:anywhere]")}>
         <div className="flex items-start gap-2">
@@ -145,13 +145,13 @@ function Review({ collection, scrollAtToggle, setScrollAtToggle }: {
           <BackLink />
           <h1 className="truncate text-3xl font-medium sm:text-4xl">{brief}</h1>
         </div>
-        <div className="flex shrink-0 items-center gap-1 max-sm:justify-between sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {!!results.length && <>
             <Button variant="secondary" pressed={selecting} icon={SquareMousePointer} disabled={busy} aria-keyshortcuts="M" onClick={() => mode(!selecting)}
-              className="max-sm:px-2 max-sm:text-xs max-[380px]:[&>svg]:hidden">
+              className="max-sm:px-2 max-sm:text-xs max-[23.75rem]:px-1.5 max-[23.75rem]:[&>svg]:hidden">
               {selecting ? "Done" : "Select"}
             </Button>
-            {!selecting && <Button disabled={busy} aria-haspopup="dialog" className="max-sm:px-2 max-sm:text-xs" onClick={() => setPicker(results)}>Save all to a board</Button>}
+            {!selecting && <Button disabled={busy} aria-haspopup="dialog" className="max-sm:px-2 max-sm:text-xs max-[23.75rem]:px-1.5" onClick={() => setPicker(results)}>Save all to a board</Button>}
           </>}
           <CollectionInfo brief={brief} sources={sources} />
           <IconButton label="Delete collection" icon={Trash2} size="md" className="actionable:hover:text-destructive" disabled={busy} aria-haspopup="dialog" onClick={() => setDeleting(true)} />
