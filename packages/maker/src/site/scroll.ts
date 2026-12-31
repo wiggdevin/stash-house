@@ -11,9 +11,9 @@ const SCRIPTS = ["scrollcraft.js", "boot.js"] as const;
 const hex = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 export const runtimeIntegrity = (f: ScrollRuntimeFile) => `sha256-${Buffer.from(SCROLL_RUNTIME_SERVED_HASHES[f], "hex").toString("base64")}`;
 
-// Reverts Stash patches 1-5 on scrollcraft.js to reconstruct byte-identical upstream 0.3.1 for stored revs.
+// Reverts Stash patches 1-6 on scrollcraft.js to reconstruct byte-identical upstream 0.3.1 for stored revs.
 const UPSTREAM_HUNKS: readonly [number, number, string][] = [
-  [49, 50, '     data-sc-parallax="-0.2"  translateY by rate * act-progress * viewport.\n'], [151, 157, ""], [316, 319, ""], [382, 383, ""],
+  [49, 50, '     data-sc-parallax="-0.2"  translateY by rate * act-progress * viewport.\n'], [116, 117, "   prefers-reduced-motion. Touch never fires them.\n"], [151, 157, ""], [316, 319, ""], [382, 383, ""],
   [416, 419, "        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0] || 0, to: nums[1] || 0.5 });\n"],
   [433, 434, "          el: c, a: num(nums[0]), b: num(nums[1]),\n"], [559, 561, "        var ms = parseFloat(c.getAttribute('data-sc-count-ms')) || 1400;\n"],
   [917, 923, ""], [947, 948, ""], [951, 960, "          if (q.to === null) {\n"],
@@ -21,6 +21,7 @@ const UPSTREAM_HUNKS: readonly [number, number, string][] = [
   [1008, 1016, "          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n"],
   [1028, 1029, "          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n"],
   [1042, 1043, "          driftB = drifts[d - 1] || D;\n"], [1049, 1051, ""],
+  [1167, 1169, "      if (reduce || !fineMQ.matches) return;\n"], [1206, 1208, ""], [1229, 1273, ""],
 ];
 
 function unpatchScrollcraft(served: Buffer): Buffer {

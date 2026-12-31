@@ -114,7 +114,7 @@
      data-sc-spotlight        publishes --sc-mx/--sc-my (0..1) for a light that
                               follows the pointer across the surface.
    All three are gated to (hover: hover) and (pointer: fine) and disabled under
-   prefers-reduced-motion. Touch never fires them.
+   prefers-reduced-motion. On a phone tilt and magnet lean with the device instead.
 
    ---------------------------------------------------------------------------
    REDUCED MOTION
@@ -1165,7 +1165,8 @@
     // ---- pointer devices --------------------------------------------------
     var tilts = [], magnets = [], spots = [];
     function initPointer() {
-      if (reduce || !fineMQ.matches) return;
+      var lean = !fineMQ.matches && coarse; // Stash patch 6: a phone has no pointer, so it leans with the device
+      if (reduce || !(fineMQ.matches || lean)) return;
       Array.prototype.forEach.call(root.querySelectorAll('[data-sc-tilt]'), function (el) {
         tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });
       });
@@ -1203,6 +1204,8 @@
         }
       }, { passive: true });
 
+      if (lean) initLean(); // Stash patch 6
+
       (function pointerTick() {
         if (scDead) return;
         // Interpolate toward the target rather than tracking the pointer
@@ -1222,6 +1225,50 @@
         }
         scPointerFrame = requestAnimationFrame(pointerTick);
       })();
+    }
+
+    // Stash patch 6: how far the phone has turned from the way it is being held, as a pointer moving over the element.
+    // "Up" is worked out from beta and gamma, because gamma alone jumps when a phone is held upright.
+    function initLean() {
+      var D = global.DeviceOrientationEvent, home = null, last = 0, turn = 0, asked = false, RAD = Math.PI / 180;
+      if (!D) return;
+      function aim(list, set) {
+        for (var i = 0; i < list.length; i++) {
+          var r = list[i].el.getBoundingClientRect();
+          set(list[i], r, r.bottom > -200 && r.top < vh + 200);
+        }
+      }
+      function onLean(e) {
+        if (scDead || e.beta == null || e.gamma == null) return;
+        var b = e.beta * RAD, g = e.gamma * RAD, now = Date.now();
+        var a = (global.screen && screen.orientation && screen.orientation.angle) || global.orientation || 0;
+        var ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+        var c = Math.cos(a * RAD), s = Math.sin(a * RAD);
+        var x = Math.asin(clamp(uy * s - ux * c, -1, 1)) / RAD, y = Math.atan2(ux * s + uy * c, uz) / RAD;
+        // Start again from here after a pause, a turned screen or a jump, so nothing swings.
+        if (!home || a !== turn || now - last > 1000 || Math.abs(x - home.x) > 60 || Math.abs(y - home.y) > 60) home = { x: x, y: y };
+        // The resting position follows slowly, so a new way of holding the phone becomes level again.
+        var k = 1 - Math.exp(-Math.max(0, now - last) / 4000);
+        home.x += (x - home.x) * k; home.y += (y - home.y) * k;
+        last = now; turn = a;
+        var nx = clamp((x - home.x) / 20, -1, 1), ny = clamp((y - home.y) / 20, -1, 1);
+        aim(tilts, function (T, r, seen) { T.tx = seen ? -ny * T.max : 0; T.ty = seen ? nx * T.max : 0; });
+        aim(magnets, function (M, r, seen) {
+          M.tx = seen ? clamp(nx * r.width / 2 * M.k, -24, 24) : 0;
+          M.ty = seen ? clamp(ny * r.height / 2 * M.k, -24, 24) : 0;
+        });
+      }
+      function listen() { if (!scDead) on('deviceorientation', onLean, { passive: true }); }
+      if (typeof D.requestPermission !== 'function') { listen(); return; }
+      // An iPhone asks its owner first, and only from a tap: one on the moving part of the page, never on a control.
+      on('click', function (e) {
+        var el = e.target;
+        if (asked || !el || !el.closest || !root.contains(el) || el.closest('a,button,input,select,textarea,label,summary,video[controls],[role="button"]')) return;
+        var part = el.closest('[data-sc-act], section');
+        if (!part || !part.querySelector('[data-sc-tilt], [data-sc-magnet]')) return;
+        asked = true;
+        D.requestPermission().then(function (answer) { if (answer === 'granted') listen(); }, function () {});
+      }, { passive: true });
     }
 
     // ---- wiring -----------------------------------------------------------

@@ -49,14 +49,18 @@ const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-
 export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
 /**
- * The elements of these stored pages that have movement that follows the pointer. A newer version writes it and this one
- * does not, so a redraw keeps it on these elements only. A new or rebuilt element has a new id and never gains it.
+ * Which elements may have movement that follows the pointer when these stored pages are drawn again: a stored element
+ * only what it already has, and a new or rebuilt one (its id is not on the pages) whatever its description says.
  */
-export function storedPointer(pages: readonly { html: string }[]): StoredPointer {
-  const names = Object.keys(SCROLL_POINTER_ATTRS), out = new Set<string>();
-  for (const { html } of pages) if (names.some((n) => html.includes(n)))
-    for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) for (const n of names) if (attrVal(el, n) !== undefined) out.add(pointerKey(attrVal(el, "data-stash-id") ?? "", n));
-  return out;
+export function storedPointer(pages: readonly { html: string }[], granted: ReadonlySet<string> = new Set()): StoredPointer {
+  const ids = new Set<string>(), out = new Set(granted);
+  for (const { html } of pages) for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) {
+    const id = attrVal(el, "data-stash-id");
+    if (!id) continue;
+    ids.add(id);
+    for (const n of SCROLL_POINTER_ATTRS) if (attrVal(el, n) !== undefined) out.add(pointerKey(id, n));
+  }
+  return { may: (id, name) => !ids.has(id) || out.has(pointerKey(id, name)) };
 }
 export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));

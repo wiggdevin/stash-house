@@ -53,15 +53,15 @@ async function open(dir: string, viewport = { width: 1440, height: 900 }, reduce
   return { tab, cues, shown, to, at, height, settle, close: () => tab.close() };
 }
 
-describe.skipIf(!chromium)("scroll runtime patches 1-5 & effects (headless Chromium)", { timeout: 60_000 }, () => {
+describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chromium)", { timeout: 60_000 }, () => {
   let dirs: { patched: string; upstream: string };
   beforeAll(async () => { dirs = await buildDual([{ key: "hero", html: HERO }, { key: "flow", html: FLOW }, { key: "later", html: LATER }, { key: "flow-2", html: FLOW.replace("Flow section", "Second flow") }]); });
 
-  it("served runtime differs from stored upstream 0.3.1 only by Stash patches 1-5", () => {
+  it("served runtime differs from stored upstream 0.3.1 only by Stash patches 1-6", () => {
     const served = readScrollRuntime().get("scrollcraft.js")!.toString("utf8");
     const upstream = readStoredScrollRuntime().get("scrollcraft.js")!.toString("utf8");
     expect(served).not.toBe(upstream);
-    for (const marker of ["LOAD_CUE_MAX", "Stash patch 2", "Stash patch 3", "Stash patch 4", "Stash patch 5"]) {
+    for (const marker of ["LOAD_CUE_MAX", "Stash patch 2", "Stash patch 3", "Stash patch 4", "Stash patch 5", "Stash patch 6"]) {
       expect([served.includes(marker), upstream.includes(marker)]).toEqual([true, false]);
     }
   });
@@ -228,5 +228,48 @@ describe.skipIf(!chromium)("scroll runtime patches 1-5 & effects (headless Chrom
       const canvas = (y: number) => tab.evaluate(`(async () => { scrollTo({top:${y},behavior:"instant"}); for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); return getComputedStyle(document.documentElement).getPropertyValue("--sc-canvas").trim(); })()`);
       expect([await canvas(0), await canvas(140), await canvas(0)]).toEqual(["ivory", "rgb(255,255,255)", "ivory"]);
     } finally { await tab.close(); }
+  });
+
+  it("patch 6: tilt and magnet lean with a phone, after its owner agrees on an iPhone, and never with reduced motion", async () => {
+    const files = readScrollRuntime();
+    const phone = async (o: { ask?: "granted" | "denied"; reduce?: boolean; mouse?: boolean } = {}) => {
+      const context = await browser!.newContext({ viewport: { width: 390, height: 844 }, ...(o.mouse ? {} : { hasTouch: true, isMobile: true }), reducedMotion: o.reduce ? "reduce" : "no-preference" });
+      const tab = await context.newPage();
+      // The browser offers the sensor to secure pages only.
+      await tab.route("https://phone.test/", (r) => r.fulfill({ contentType: "text/html", body: `<meta name="viewport" content="width=device-width"><section data-sc-act="flow" style="height:600px"><div id="t" data-sc-tilt="6" style="height:100px"></div><div id="m" data-sc-magnet="0.05" style="height:200px;width:390px"></div><a id="a" href="#x">Buy</a><p id="p">Scene</p></section><section id="other">Still</section>` }));
+      await tab.goto("https://phone.test/");
+      await tab.evaluate(`window.asked = 0; ${o.ask ? `DeviceOrientationEvent.requestPermission = () => { window.asked++; return Promise.resolve("${o.ask}"); };` : "delete DeviceOrientationEvent.requestPermission;"}`);
+      for (const name of ["scrollcraft.js", "boot.js"] as const) await tab.addScriptTag({ content: files.get(name)!.toString() });
+      // Hold the phone at one angle for a moment, then turn it, and read where the two parts came to rest.
+      const turn = (from: [number, number], to: [number, number]) => tab.evaluate(`(async () => {
+        const send = (b, g) => dispatchEvent(new DeviceOrientationEvent("deviceorientation", { alpha: 0, beta: b, gamma: g }));
+        send(${from}); for (let i = 0; i < 50; i++) { send(${to}); await new Promise(requestAnimationFrame); }
+        const n = (id) => (document.getElementById(id).style.transform.match(/-?[\\d.]+(?=deg|px)/g) || []).map(Number).filter((v) => v !== 1100);
+        return { t: n("t"), m: n("m") }; })()`) as Promise<{ t: number[]; m: number[] }>;
+      const click = (id: string) => tab.evaluate(`(async () => { document.getElementById("${id}").click(); await new Promise((ok) => setTimeout(ok, 20)); return window.asked; })()`);
+      return { turn, click, close: () => context.close() };
+    };
+    const still = (r: { t: number[]; m: number[] }) => expect([...r.t, ...r.m].every((v) => Math.abs(v) < 0.05)).toBe(true);
+
+    const plain = await phone();
+    try {
+      const right = await plain.turn([45, 0], [45, 15]);
+      expect(right.t[1]).toBeGreaterThan(1); expect(right.t[1]).toBeLessThanOrEqual(6);
+      expect(right.m[0]).toBeGreaterThan(2); expect(right.m[0]).toBeLessThanOrEqual(9.75);
+      // Held upright, gamma jumps by 180 with no real movement: nothing may swing.
+      const upright = await phone();
+      try { still(await upright.turn([89.99, -90], [89.99, 90])); } finally { await upright.close(); }
+    } finally { await plain.close(); }
+
+    const iphone = await phone({ ask: "granted" });
+    try {
+      still(await iphone.turn([45, 0], [45, 15]));
+      expect([await iphone.click("other"), await iphone.click("a"), await iphone.click("p"), await iphone.click("p")]).toEqual([0, 0, 1, 1]);
+      expect((await iphone.turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
+    } finally { await iphone.close(); }
+    for (const o of [{ ask: "denied" as const }, { reduce: true }, { mouse: true }]) {
+      const p = await phone(o);
+      try { if (o.ask) await p.click("p"); still(await p.turn([45, 0], [45, 15])); } finally { await p.close(); }
+    }
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
-import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
+import { parseStashRef, pointerKey, type ElementSource, type MediaRef } from "./sanitize";
 import { SCENE_START_CSS, SCROLL_FONT_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
@@ -611,11 +611,12 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES, scroll = input.spec?.mode === "scroll", pages = new Set(input.current.map((p) => p.path));
   const base = verifySiteBase(input);
   if (input.ops.some((op) => op.op !== "text" && op.op !== "attr" && op.op !== "section") && base.spec.pages.some((p) => p.sections.some((s) => !s.key))) throw needsRebuild("its stored description has unkeyed sections");
-  const envBase = { pages, scroll, canvas: base.canvas, pointer: base.pointer, ...(base.popover === false ? { popover: false } : {}) };
   if (input.currentCss !== undefined && base.bindings.fonts && input.ops.some((op) => ["class", "palette", "fonts", "media"].includes(op.op)) && !(await cssMatchesBase(base, input.currentCss, scroll, input.tailwindDir)))
     throw needsRebuild("its stylesheet differs from the verified bound theme");
   if (!input.ops.length || input.ops.length > 50) fail("send 1 to 50 operations", "bad_value");
   const { spec, correspondence, assignedAnchors, palette, fonts } = prepareCandidate(base, input, pages);
+  const granted = new Set(input.ops.flatMap((op) => (op.op === "scroll" && op.value !== null ? [pointerKey(op.stashId, op.name)] : [])));
+  const envBase = { pages, scroll, canvas: base.canvas, pointer: storedPointer(input.current, granted), ...(base.popover === false ? { popover: false } : {}) };
   checkStoredSpec(spec);
   if (spec.pages.some((p) => p.sections.length + Number(!!spec.header) + Number(!!spec.footer) > SITE_SECTIONS_MAX)) fail(`a page may hold at most ${SITE_SECTIONS_MAX} sections including header and footer`, "invalid_spec");
 

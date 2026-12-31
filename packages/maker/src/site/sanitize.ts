@@ -1,5 +1,5 @@
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
-import { SCROLL_ALLOWED_ATTRS, scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF, type ScrollAttrName, type ScrollAttrRule } from "@stash/schema";
+import { SCROLL_ALLOWED_ATTRS, SCROLL_POINTER_ATTRS, scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF, type ScrollAttrName, type ScrollAttrRule } from "@stash/schema";
 import { escAttr, escText, isEl, safeClassTokens, safeHref, type HtmlElement, type HtmlNode } from "./html";
 import { IOS_ICON_CLASS } from "./icons";
 
@@ -29,15 +29,15 @@ export function scrollAttrRefusal(name: string, value: string): string {
     return `${head}: ${name} takes ${ruleText(SCROLL_ALLOWED_ATTRS[k])}${unit}${EXAMPLES[k] ? `, e.g. "${EXAMPLES[k]}"` : ""}`;
   }
   const known = UNSUPPORTED.find((u) => u.test.test(name));
-  return known ? `${head}: ${known.hint}` : `removed ${n} (not allowed): allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
+  return known ? `${head}: ${known.hint}` : `removed ${n.slice(0, 17)} (not allowed); allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
 }
 
 export interface MediaRef { itemId: string; part: string | null; }
 export type MediaSlot = "image" | "any";
 export interface ElementSource { start: number; startTagEnd: number; endTagStart: number | null; end: number; attrs: Record<string, { start: number; end: number }>; }
 export interface SanitizeResult { html: string; classes: Set<string>; media: MediaRef[]; warnings: string[]; ids: string[]; }
-/** Which stored elements already have which pointer attribute, as `pointerKey`. */
-export type StoredPointer = Pick<ReadonlySet<string>, "has">;
+/** Whether an element drawn again may have this pointer attribute. */
+export interface StoredPointer { may: (stashId: string, name: string) => boolean; }
 export const pointerKey = (stashId: string, name: string): string => `${stashId} ${name}`;
 interface SanitizeOptions {
   nextId: () => string; pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null;
@@ -69,7 +69,8 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
     if (!ATTRS.has(name)) {
       if (name.startsWith("data-sc-")) {
         if (!opts.scroll) warn(opts.noScrollReason ? `removed ${name}: ${opts.noScrollReason}` : scrollAttrStatic(name));
-        else if (!scrollAttrOk(name, a.value, opts.pointer?.has(pointerKey(stashId, name)))) warn(scrollAttrRefusal(name, a.value));
+        else if (!scrollAttrOk(name, a.value)) warn(scrollAttrRefusal(name, a.value));
+        else if (opts.pointer && (SCROLL_POINTER_ATTRS as readonly string[]).includes(name) && !opts.pointer.may(stashId, name)) warn(`left ${name} off an element that was saved without it; a scroll edit sets it`);
         else scrollAttrs.push(a.value.trim() === "" ? ` ${name}` : ` ${name}="${escAttr(a.value.trim())}"`);
       } else if (/^on/.test(name) || name === "style") warn(`removed ${name} attributes`);
       continue;
