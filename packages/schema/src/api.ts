@@ -123,6 +123,8 @@ export const InboxPageSchema = z.object({
 export type InboxPage = z.infer<typeof InboxPageSchema>;
 export const InboxQuerySchema = z.object({
   cursor: str(64).optional(), limit: z.coerce.number().int().positive().max(PAGE_SIZE_MAX).optional(), dismissed: z.literal("1").optional(),
+  /** `count=1` answers only the totals: no entries, so no suggestions are worked out. */
+  count: z.literal("1").optional(),
 });
 export const InboxDismissInputSchema = z.strictObject({ itemIds: z.array(itemId).min(1).max(500) });
 

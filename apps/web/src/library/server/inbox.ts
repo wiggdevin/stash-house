@@ -103,10 +103,14 @@ export function parseInboxCursor(cursor: string): InboxKey | null {
 }
 
 /** Null when `cursor` is not one this endpoint gave out. */
-export function inboxPage(store: Store, query: { cursor?: string; limit?: number; dismissed?: "1" }): InboxPage | null {
+export function inboxPage(store: Store, query: { cursor?: string; limit?: number; dismissed?: "1"; count?: "1" }): InboxPage | null {
   const after = query.cursor === undefined ? null : parseInboxCursor(query.cursor);
   if (query.cursor !== undefined && !after) return null;
-  const view = insightView(store), all = listUnfiledItems(store, { dismissed: query.dismissed === "1" }), limit = query.limit ?? PAGE_SIZE_DEFAULT;
+  const all = listUnfiledItems(store, { dismissed: query.dismissed === "1" });
+  const dismissed = query.dismissed === "1" ? all.length : listUnfiledItems(store, { dismissed: true }).length;
+  // The nav asks for this on every page: the totals alone, without loading insights or profiling boards.
+  if (query.count) return { entries: [], pageInfo: { nextCursor: null, total: all.length }, dismissed };
+  const view = insightView(store), limit = query.limit ?? PAGE_SIZE_DEFAULT;
   const rest = after ? all.filter((k) => inboxAfter(k, after)) : all, page = rest.slice(0, limit);
   const profiles = page.length ? boardProfiles(store, view) : [], baseline = profiles.length ? baselineOf(store, view) : [];
   const entries = page.flatMap(({ id }) => {
@@ -116,6 +120,5 @@ export function inboxPage(store: Store, query: { cursor?: string; limit?: number
     const unsaved = isDraft(store, id);
     return [{ item, suggestions: query.dismissed === "1" ? [] : suggestBoards(item, profiles, baseline, view), ...(unsaved ? { unsaved } : {}) }];
   });
-  const dismissed = query.dismissed === "1" ? all.length : listUnfiledItems(store, { dismissed: true }).length;
   return { entries, pageInfo: { nextCursor: rest.length > limit ? inboxCursor(page[page.length - 1]!) : null, total: all.length }, dismissed };
 }

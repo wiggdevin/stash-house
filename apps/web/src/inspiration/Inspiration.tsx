@@ -14,11 +14,12 @@ import { Button, EmptyState, focusRing } from "@/ui";
 const summary = z.object({ collections: InspirationSummarySchema.array() });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
-export function Inspiration() {
+/** `first` is the history as the server rendered it: it paints before any script has asked for it. */
+export function Inspiration({ first }: { first?: z.infer<typeof summary>["collections"] }) {
   const router = useRouter(), client = useQueryClient();
   const [brief, setBrief] = useState("");
   const history = useQuery({
-    queryKey: ["inspiration"], retry: false, staleTime: 0,
+    queryKey: ["inspiration"], retry: false, staleTime: 0, initialData: first && { collections: first },
     queryFn: ({ signal }) => call(appPath("/api/inspiration"), summary, { signal }),
   });
   const collect = useMutation({
@@ -60,7 +61,8 @@ export function Inspiration() {
                   )} />
                 <span className="mt-2 block truncate text-sm2 text-white" title={c.brief}>{c.brief}</span>
                 <span id={`meta-${c.id}`} className="block truncate text-xs text-muted-foreground tabular-nums">
-                  <time dateTime={c.createdAt}>{date.format(new Date(c.createdAt))}</time>{c.saved > 0 && ` · ${c.saved} saved`}
+                  {/* The server and the browser may format a date for different places. */}
+                  <time dateTime={c.createdAt} suppressHydrationWarning>{date.format(new Date(c.createdAt))}</time>{c.saved > 0 && ` · ${c.saved} saved`}
                 </span>
               </Link>
             </li>
