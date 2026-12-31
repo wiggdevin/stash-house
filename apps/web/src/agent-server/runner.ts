@@ -458,8 +458,8 @@ export function researchPayloadOf(text: string): ResearchToolPayload | null {
   return results.length || warnings.length ? { results, warnings } : null;
 }
 
-/** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds). */
-const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "create_item", "save_web_asset"]);
+/** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds): what the agent was shown, by search, board or a look, and what it made or saved. */
+const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "get_board", "view_items", "create_item", "save_web_asset"]);
 /** The most items one search shows the agent. The chat's own card stops at TOOL_RESULT_ITEMS_MAX, but the agent may use any it was shown. */
 const SEARCH_ITEMS_MAX = 50;
 

@@ -1,6 +1,6 @@
 import sharp, { type OverlayOptions } from "sharp";
 import { ExportLimitError, type PageLike } from "@stash/maker/export";
-import { SITE_SHEET_STOPS_MAX } from "@stash/schema";
+import { SITE_CLOSE_STOPS_MAX, SITE_SHEET_STOPS_MAX } from "@stash/schema";
 import { MOTION_OFF_UNFINISHED, motionOffProblems } from "./motion-off";
 import type { SiteFacts } from "./position";
 import { finishEntrances, SETTLE_MS, settlePage, SHEET_SETTLE_MS } from "./settle";
@@ -35,6 +35,10 @@ function unseen(travel: number, stops: number, height: number): string | undefin
   return `This page is too long to picture in full. These parts, in px from the top, are in no picture and were not checked: ${gaps.join(", ")}. Say so instead of calling the whole page checked.`;
 }
 
+/** The stops a slow page left no time for, and how to look at them. */
+const unreached = (done: number, wanted: readonly number[], stops: number): string =>
+  `The page was slow, so the time ran out: only ${done === 1 ? `stop ${wanted[0]} is` : `stops ${wanted.slice(0, done).join(", ")} are`} pictured, of ${stops}. Not seen: ${wanted.slice(done).join(", ")}. Look at those with site.stops, at most ${SITE_CLOSE_STOPS_MAX} in a call, or say they were not checked.`;
+
 /** How many times sharper than the window a sheet needs its pictures, so the few in a closer look are not blown up. */
 export const sheetScale = (width: number, close?: readonly number[]) => (close && width < 800 ? 2 : 1);
 
@@ -66,11 +70,24 @@ export async function sheetJpeg(sheet: { data: Buffer; info: { width: number; he
   return bytes;
 }
 
+/** How long past `until` the checks after the last picture may take: the pictures are safe by then, and stay so. */
+const LAST_CHECKS_MS = 2000;
+
+/** What the work gives, or nothing when it is not done before `until`. Work that was not is left to end by itself. */
+async function inTime<T>(work: Promise<T>, until: number): Promise<T | undefined> {
+  if (until === Infinity) return work;
+  let timer: NodeJS.Timeout | undefined;
+  work.catch(() => undefined);
+  try { return await Promise.race([work, new Promise<undefined>((done) => { timer = setTimeout(done, Math.max(0, until - performance.now()), undefined); })]); }
+  finally { clearTimeout(timer); }
+}
+
 /**
  * Scrolls the page top to bottom the way a visitor does and puts one picture per stop on a single sheet. With `close`,
- * only those stops (counted from 1) are on it, in page order and near full size.
+ * only those stops (counted from 1) are on it, in page order and near full size. Past `until` (performance.now) it stops
+ * and lays the pictures it has, naming the stops it did not reach: a slow page costs some of the look, not all of it.
  */
-export async function pageSheet(page: PageLike, view: { width: number; height: number }, close?: readonly number[]): Promise<PageSheet> {
+export async function pageSheet(page: PageLike, view: { width: number; height: number }, close?: readonly number[], until = Infinity): Promise<PageSheet> {
   if (!page.evaluate) throw new ExportLimitError("site inspection unavailable");
   const measure = async () => (await page.evaluate!(() => ({ height: document.documentElement.scrollHeight, viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth }), undefined)) as { height: number; viewport: number; scrollWidth: number };
   // An entrance that grows something changes how tall the page is, so it has to be over before the stops are worked out.
@@ -82,30 +99,39 @@ export async function pageSheet(page: PageLike, view: { width: number; height: n
   const shots: Buffer[] = [];
   let wait = SHEET_SETTLE_MS;
   // Every stop on the way is visited, because scrolling is what sets a page off. Nothing below the last one wanted is.
-  for (let i = 0; i < wanted.at(-1)!; i++) {
-    await page.evaluate(async (top: number) => {
+  const visit = async (i: number): Promise<true> => {
+    await page.evaluate!(async (top: number) => {
       const from = scrollY;
       for (let k = 1; k <= 4; k++) { scrollTo({ top: from + ((top - from) * k) / 4, behavior: "instant" }); await new Promise(requestAnimationFrame); }
       const clips = Array.from(document.querySelectorAll<HTMLVideoElement>("video[data-sc-scrub]"));
       const until = performance.now() + 900, rest = performance.now() + 350;
       while (performance.now() < rest || (performance.now() < until && clips.some((v) => v.seeking))) await new Promise(requestAnimationFrame);
     }, stops === 1 ? 0 : (travel * i) / (stops - 1));
-    if (!wanted.includes(i + 1)) continue;
+    if (!wanted.includes(i + 1)) return true;
     wait -= await settlePage(page, Math.max(0, Math.min(SETTLE_MS, wait)));
     shots.push(await page.screenshot({ type: "jpeg", quality: 80, fullPage: false, timeout: 12_000 }));
-  }
+    return true;
+  };
+  // A picture that runs into its own limit ends the look the same way, once there is something to show.
+  const tooSlow = (e: unknown): undefined => { if (shots.length && e instanceof Error && e.name === "TimeoutError") return undefined; throw e; };
+  let slow = false;
+  for (let i = 0; i < wanted.at(-1)! && !slow; i++) slow = !(await inTime(visit(i).catch(tooSlow), until));
+  // A stop that was given up on may still finish; what it brings comes too late for this sheet.
+  const taken = shots.slice(), shown = wanted.slice(0, taken.length), cut = taken.length < wanted.length;
+  if (!taken.length) throw new ExportLimitError("the page was too slow to picture in time");
   // Something that enters from the side makes the page too wide until it has arrived.
-  const { viewport, scrollWidth } = await measure();
-  const grid = sheetGrid(shots.length, view, sheetScale(view.width, close));
-  const bytes = await sheetJpeg(await laySheet(await Promise.all(shots.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
+  const last = until + LAST_CHECKS_MS, { viewport, scrollWidth } = (cut ? undefined : await inTime(measure(), last)) ?? size;
+  const grid = sheetGrid(taken.length, view, sheetScale(view.width, close));
+  const bytes = await sheetJpeg(await laySheet(await Promise.all(taken.map(async (shot) => ({ input: await sharp(shot).resize(grid.width, grid.height, { fit: "fill" }).toBuffer() }))), grid));
   // The sheet is made by now, and a check that goes wrong must not cost the picture.
-  const note = unseen(travel, stops, view.height), motionOff = close ? [] : await motionOffProblems(page).catch(() => [MOTION_OFF_UNFINISHED]);
-  const empty = (await Promise.all(shots.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: wanted[i]!, percent: Math.round(share * 100) }] : []));
+  const note = [cut ? unreached(taken.length, wanted, stops) : undefined, unseen(travel, stops, view.height)].filter(Boolean).join(" ");
+  const motionOff = close ? [] : cut ? [MOTION_OFF_UNFINISHED] : (await inTime(motionOffProblems(page).catch(() => [MOTION_OFF_UNFINISHED]), last)) ?? [MOTION_OFF_UNFINISHED];
+  const empty = (await Promise.all(taken.map(emptyBand))).flatMap((share, i) => (share >= EMPTY_SHARE ? [{ stop: shown[i]!, percent: Math.round(share * 100) }] : []));
   return {
     bytes,
     facts: {
       viewport, scrollWidth, ...(scrollWidth > viewport ? { overflow: `index overflows ${viewport} by ${scrollWidth - viewport} px` } : {}),
-      progress: null, travel, ...(note ? { note } : {}), counts: [], stops, ...(close ? { shownStops: wanted } : {}), screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
+      progress: null, travel, ...(note ? { note } : {}), counts: [], stops, ...(close || cut ? { shownStops: shown } : {}), screensTall: Math.round((size.height / view.height) * 10) / 10, empty,
       ...(motionOff.length ? { motionOff } : {}),
     },
   };

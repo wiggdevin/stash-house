@@ -27,6 +27,7 @@ const dir = tempStore("refs");
 const chat = await import("@/app/api/agent/chat/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
+const { checkLocalUse, checkRunSources } = await import("@/agent-server/jobs");
 const { REFS_RULE, systemRules } = await import("@/agent-server/runner");
 const { conversationRefMap, DERIVED_REFS_MAX, refsPrompt, REFS_PROMPT_MAX } = await import("@/agent-server/refs");
 
@@ -59,6 +60,20 @@ async function withResult() {
 }
 const map = (id: string) => conversationRefMap(scope(), store().listMessages(id)).map((r) => [r.n, r.itemId, r.status, r.source]);
 const seeded = async () => ((await ndjson(await send("cards", { message: "find ids:syn-ref-1,syn-ref-2" })).rest())[0] as Extract<ChatEvent, { type: "start" }>).conversationId;
+
+it("lets a site draw from what a board or a look showed the agent, as from a search, and from nothing it only read about", async () => {
+  const cid = store().createConversation("library", "synthetic").id, by = (name: "get_board" | "view_items" | "get_reference", id: string) => ({ ...shown(id), name }) as ChatEvent;
+  await turn(cid, by("get_board", "syn-ref-1"), by("view_items", "syn-ref-2"), by("get_reference", "syn-ref-3"));
+  const events = ndjson(await send("ok", { conversationId: cid, message: "build with those" })), start = (await events.next()) as Extract<ChatEvent, { type: "start" }>;
+  const live = agentGlobals().runs.get(start.runId)!;
+  await events.rest();
+  expect([...live.siteSourceItemIds!]).toEqual(["syn-ref-1", "syn-ref-2"]);
+  const both = [{ itemId: "syn-ref-1" }, { itemId: "syn-ref-2" }];
+  await expect(checkLocalUse(live, both)).resolves.toBeUndefined();
+  await expect(checkLocalUse(live, [...both, { itemId: "syn-ref-3" }])).rejects.toThrow(/not allowed: syn-ref-3$/);
+  // Seen is not picked: none of it may go to an image provider.
+  for (const one of both) await expect(checkRunSources(live, [one])).rejects.toThrow(/not allowed/);
+});
 
 describe("pickedRefs & refsPrompt", () => {
   it("sends number map after first turn, joins picked item to context, and handles panel/budget rules", async () => {

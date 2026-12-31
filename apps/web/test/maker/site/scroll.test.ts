@@ -169,7 +169,7 @@ describe("canvas scroll frames, plan scroll roles, and agent mode", () => {
   });
 
   it("names the classes the runtime's stylesheet overrides on a picture or a film, on a page with scroll scenes only", async () => {
-    const html = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><img src="stash:v_1" alt="" class="hidden md:block w-[60vw] max-w-none"><video src="stash:v_1" class="motion-reduce:hidden max-w-full"></video><img src="stash:v_1" alt="" class="hidden! motion-reduce:block!"><p class="hidden md:block max-w-md">Words</p></div></section>`;
+    const html = `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><img src="stash:v_1" alt="" class="hidden md:block w-[60vw] max-w-none"><video src="stash:v_1" class="motion-reduce:hidden max-w-full"></video><img src="stash:v_1" alt="" class="hidden! motion-reduce:block! max-w-none! md:max-w-[80vw]!"><p class="hidden md:block max-w-md">Words</p></div></section>`;
     const warned = async (mode: "static" | "scroll") => {
       const id = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: `f_lost_${mode}`, makeType: "site", title: "Lost" }).id;
       const spec = { ...scrollSpec(mode), pages: [{ path: "index", title: "Home", sections: [{ name: "Scene", html }] }] };
