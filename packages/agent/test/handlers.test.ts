@@ -354,15 +354,22 @@ describe("MCP server", () => {
         lines.push(rest.map((c: any) => c.text).join("").trim());
       }
     });
-    expect(lines.map((l) => /^About (\d+) tool calls? left/.exec(l)?.[1] ?? l)).toEqual(["", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1", expect.stringMatching(/^No tool calls left\. Write your reply now/)]);
+    expect(lines.map((l) => /^At most (\d+) more tool calls? in this run/.exec(l)?.[1] ?? l)).toEqual(["", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1", expect.stringMatching(/^No tool calls left\. Write your reply now/)]);
     // refused arguments and friction reports are calls too: the number is never higher than what is really left
     await withMcpClient(ctxFor({ ...LIB, maxCalls: 11 }).ctx, async (client) => {
       expect(((await client.callTool({ name: "search_library", arguments: { limit: "many" } })) as any).content[0].text).toMatch(/Input validation error/);
       const report = { kind: "bug", feature: "search", what: "it refused a word as a limit", idea: "say a number is needed" };
       expect(((await client.callTool({ name: "report_friction", arguments: report })) as any).isError).toBeFalsy();
       const both = await Promise.all([1, 2].map(() => client.callTool({ name: "list_boards", arguments: {} })));
-      expect(both.map((r: any) => Number(/About (\d+) tool calls left/.exec(r.content[1].text)![1])).sort()[0]).toBe(7);
+      expect(Math.min(...both.map((r: any) => Number(/At most (\d+) more tool calls/.exec(r.content[1].text)![1])))).toBe(7);
     });
+    // a handler that weighs a retry sees the same count
+    const spent = ctxFor({ ...LIB, maxCalls: 3 }).ctx;
+    await withMcpClient(spent, async (client) => {
+      await client.callTool({ name: "search_library", arguments: { limit: "many" } });
+      await client.callTool({ name: "list_boards", arguments: {} });
+    });
+    expect(spent.budget.callsLeft).toBe(1);
     // a pairing allows one call per request, so it is never told to stop
     const paired = ctxFor({ ...LIB, maxCalls: 1 }).ctx, server = buildServer(paired, undefined, { authorize() {}, limitError: () => null, warnings: () => [] } as never);
     const outside = new Client({ name: "test", version: "0" }), [a, b] = InMemoryTransport.createLinkedPair();

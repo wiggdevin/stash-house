@@ -177,14 +177,13 @@ export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly stri
 }
 /**
  * Why a call over a limit is refused. In a chat run the limit lasts for the whole run, and the refusal says so: agents
- * sent the same call again, four times in one run. A pairing's units come back, so it is told where to see when.
+ * sent the same call again, four times in one run. An outside agent is not told that: a pairing's units come back.
  */
 export function runLimitProblem(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n: number, unit?: string): ToolError {
   const cap = MAKER_RUN_CAPS[key], left = cap - (ctx.budget.maker?.[key] ?? 0);
   const why = left > 0 ? `this run has ${left} of its ${cap} ${key} left; ${unit ? `send at most ${left} ${unit}` : `this call needs ${n}`}`
-    : `this run has used its ${key} limit (${cap}${key === "exports" ? ", shared by export_frame and save_make" : ""}). ${isOutsideAgent(ctx)
-      ? "In a pairing units return over time: get_connection shows when"
-      : "The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone"}`;
+    : `this run has used its ${key} limit (${cap}${key === "exports" ? ", shared by export_frame and save_make" : ""})${isOutsideAgent(ctx) ? ""
+      : ". The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone"}`;
   return new ToolError(why, { failure: { code: "run_limit" } });
 }
 export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {

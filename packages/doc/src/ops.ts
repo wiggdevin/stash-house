@@ -238,7 +238,7 @@ const partLabel = (part: string) => part.replace(/\[(\d+)\]$/, (_, i: string) =>
 export function explodeProblem(n: { type?: unknown; itemKind?: unknown; part?: unknown; parts?: unknown }): string | null {
   if (n.type !== "item") return "only an item's card has parts";
   if (n.part != null) return "it is already one part of its item";
-  if (!CANVAS_SPEC[n.itemKind as ItemKind]?.explodable) return `${String(n.itemKind)} cards do not split into parts, only ${ITEM_KINDS.filter((k) => CANVAS_SPEC[k].explodable).join(", ")} cards do`;
+  if (!CANVAS_SPEC[n.itemKind as ItemKind]?.explodable) return `${ITEM_KINDS.includes(n.itemKind as ItemKind) ? `${n.itemKind as ItemKind} cards` : "cards of this kind"} do not split into parts, only ${ITEM_KINDS.filter((k) => CANVAS_SPEC[k].explodable).join(", ")} cards do`;
   return cleanParts(n.parts).length ? null : "it has no parts loaded on the canvas";
 }
 export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartRatios): string[] {
