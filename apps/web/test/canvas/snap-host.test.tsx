@@ -12,8 +12,9 @@ import * as Y from "yjs";
 import { fixtureGrant } from "../../../sync/test/fixture";
 import { moreTool } from "./more-tool";
 import { CanvasHost, SNAP_STORAGE_KEY } from "@/canvas/CanvasHost";
+import { boundsOf, resizeBox, resizeGroup } from "@/canvas/resize";
 import { snapResize } from "@/maker-canvas/snap";
-import { rectOf, renderHost, stubFetch } from "./helpers";
+import { pickNode, rectOf, renderHost, stubFetch } from "./helpers";
 import { drainCleanups, startTempSync, until, type CleanupList } from "./sync-helpers";
 
 const SIZE = { width: 1200, height: 800 };
@@ -67,7 +68,53 @@ async function tabs(canvasId: string) {
 beforeEach(() => { window.localStorage.clear(); stubFetch(); });
 afterEach(async () => { cleanup(); await drainCleanups(cleanups); vi.unstubAllGlobals(); window.localStorage.clear(); delete window.stash; });
 
+const openPosition = () => { if (!screen.queryByTestId("maker-node-x")) fireEvent.click(screen.getByTestId("maker-frame-settings-toggle")); };
+
 describe("snapping in CanvasHost (N5)", () => {
+  it("moving a scaled layer in the inspector keeps its size, and a new width is the width you see", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+    const box = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 200, height: 100 }, LOCAL);
+    ops.setNodeTransform(doc, box, { scaleX: 0.5, scaleY: 0.5 }, LOCAL);
+    mkHost(doc);
+    pickNode(`maker-node-${box}`);
+    openPosition();
+    const type = (id: string, value: string) => { const el = screen.getByTestId(id); fireEvent.change(el, { target: { value } }); fireEvent.blur(el); };
+    type("maker-node-x", "200"); type("maker-node-x", "210");
+    expect(boxOf(doc, box)).toMatchObject({ width: 200, height: 100 });
+    expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe("210");
+    type("maker-node-w", "80");
+    expect(boxOf(doc, box)).toMatchObject({ width: 160, height: 100 });
+    expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe("210");
+    // too small to store at this scale: it stops at the smallest size without sliding
+    act(() => ops.setNodeTransform(doc, box, { scaleX: -4, scaleY: 4, angle: 30 }, LOCAL));
+    const x = (screen.getByTestId("maker-node-x") as HTMLInputElement).value;
+    type("maker-node-w", "1");
+    expect(boxOf(doc, box)).toMatchObject({ width: 1, height: 100 });
+    expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
+  });
+  it("moving or widening a thin line does not thicken it", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+    const line = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 200, height: 2 }, LOCAL);
+    mkHost(doc);
+    pickNode(`maker-node-${line}`);
+    openPosition();
+    const x = screen.getByTestId("maker-node-x");
+    fireEvent.change(x, { target: { value: "150" } }); fireEvent.blur(x);
+    expect(boxOf(doc, line)).toMatchObject({ left: -150, width: 200, height: 2 });
+    press(`maker-resize-${line}`, 650, 302); move(687, 302); up(687, 302);
+    expect(boxOf(doc, line)).toMatchObject({ left: -150, width: 237, height: 2 });
+    // near a snap line, a level pull still leaves the height alone
+    const level = snapResize({ left: 0, top: 195, width: 200, height: 2 }, "se", 37, 0, [{ left: 0, top: 0, width: 600, height: 400 }], 1);
+    expect(level.box).toMatchObject({ width: 237, height: 2 });
+    // nor does a snap line fling it to a new size when the proportions are held
+    const held = snapResize({ left: 0, top: 195, width: 200, height: 2 }, "se", 37, 0, [{ left: 0, top: 0, width: 600, height: 400 }], 1, true).box;
+    expect(held.width).toBeCloseTo(237); expect(held.height).toBeCloseTo(2.37);
+    for (const boxes of [[{ x: 0, y: 0, w: 200, h: 2 }], [{ x: 0, y: 0, w: 14, h: 14 }, { x: 30, y: 0, w: 14, h: 14 }]]) {
+      const out = boxes.length === 1 ? [resizeBox(boxes[0]!, "e", 50, 0)] : resizeGroup(boxes, "e", 50, 0);
+      expect(out.map((b) => b.h)).toEqual(boxes.map((b) => b.h));
+      expect(boundsOf(out)!.w).toBe(boundsOf(boxes)!.w + 50);
+    }
+  });
   it("snaps cards, frames, multi-selection and resizes; handles Alt, toggle/S persistence, IME, Escape, blur & undo", async () => {
     const doc = createCanvasDoc();
     card(doc, 0, 0);

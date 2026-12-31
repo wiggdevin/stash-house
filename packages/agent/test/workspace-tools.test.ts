@@ -1,8 +1,8 @@
 import {
-  createCanvasDoc, createFrame, explode, get, getFrame, getLivePanel, listGroups, listItemNodes,
-  listLivePanels, LOCAL, pinWidgetPanel, placeItem, setLocked,
+  addText, createCanvasDoc, createFrame, explode, get, getFrame, getLivePanel, groupNodes, listGroups, listItemNodes,
+  listLivePanels, LOCAL, pinWidgetPanel, placeGenerationPlaceholder, placeItem, setGenerationStatus, setLocked,
 } from "@stash/doc";
-import { DEFAULT_CANVAS_TOOLS, WORKSPACE_AGENT_TOOLS, WORKSPACE_CANVAS_WRITE_TOOLS, type CanvasChromeConfig, type ComponentArtifact } from "@stash/schema";
+import { DEFAULT_CANVAS_TOOLS, FRAME_CHILDREN_MAX, WORKSPACE_AGENT_TOOLS, WORKSPACE_CANVAS_WRITE_TOOLS, type CanvasChromeConfig, type ComponentArtifact } from "@stash/schema";
 import { describe, expect, it, vi } from "vitest";
 import { readConfig } from "../src/config";
 import { call as makerCall } from "../src/maker/http";
@@ -392,6 +392,36 @@ describe("All 42 Workspace Agent Tools", () => {
     expect(await H.delete_canvas(ctx, { canvasId: "c_target" })).toEqual({ deleted: "c_target" });
     expect(targetPeer.closed).toBe(true);
     expect(mgr.has("c_target")).toBe(false);
+  });
+
+  it("duplicate_nodes says which nodes it left out, and refuses when it copied none", async () => {
+    const doc = createCanvasDoc(), { ctx } = makeTestCtx({ canvas: doc, ownerAutonomy: true });
+    const ready = placeItem(doc, { itemId: "img1", itemKind: "image", x: 0, y: 0 }, "agent:chat");
+    const busy = placeGenerationPlaceholder(doc, { itemId: "u_new", jobId: "job1", name: "New picture", x: 400, y: 0, width: 200, height: 200 }, "agent:chat");
+    const why = expect.stringContaining("not on the canvas yet");
+    expect(await H.duplicate_nodes(ctx, { nodeIds: [ready, busy] })).toMatchObject({ nodeIds: [expect.any(String)], skipped: [{ nodeId: busy, reason: why }] });
+    let writes = 0;
+    doc.on("update", () => writes++);
+    await expect(H.duplicate_nodes(ctx, { nodeIds: [busy] })).rejects.toThrow(/not on the canvas yet.*Nothing was duplicated/);
+    expect(writes).toBe(0);
+    // every node left out is named, however many there are, and each reason once
+    const more = Array.from({ length: 6 }, (_, i) => placeGenerationPlaceholder(doc, { itemId: `u_${i}`, jobId: `more${i}`, name: "New picture", x: 400, y: 300 * i, width: 200, height: 200 }, "agent:chat"));
+    setGenerationStatus(doc, "more5", "failure", "internal", "agent:chat");
+    const told = await H.duplicate_nodes(ctx, { nodeIds: more }).then(() => "", (e: Error) => e.message);
+    for (const id of more) expect(told).toContain(id);
+    expect([told.split("not on the canvas yet").length, told.split("could not be generated").length]).toEqual([2, 2]);
+    // a group is copied without a member that is still generating: that is said too
+    const group = groupNodes(doc, [ready, busy], "Pictures", "agent:chat");
+    expect(await H.duplicate_nodes(ctx, { nodeIds: [group] })).toMatchObject({ nodeIds: [expect.any(String)], skipped: [{ nodeId: busy, reason: why }] });
+    expect(await H.duplicate_nodes(ctx, { nodeIds: [ready] })).not.toHaveProperty("skipped");
+  });
+
+  it("duplicate_nodes says when a frame has no room for another layer", async () => {
+    const doc = createCanvasDoc(), { ctx } = makeTestCtx({ canvas: doc, ownerAutonomy: true });
+    const frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, "agent:chat");
+    const layers = Array.from({ length: FRAME_CHILDREN_MAX - 1 }, () => addText(doc, { frameId: frame, text: "t", width: 10, height: 10 }, "agent:chat"));
+    expect(await H.duplicate_nodes(ctx, { nodeIds: [layers[0]!, layers[1]!] })).toMatchObject({ nodeIds: [expect.any(String)], skipped: [{ nodeId: layers[1], reason: expect.stringContaining(`${FRAME_CHILDREN_MAX} layers`) }] });
+    await expect(H.duplicate_nodes(ctx, { nodeIds: [layers[0]!] })).rejects.toThrow(/Nothing was duplicated/);
   });
 
   it("handles all 12 canvas-doc parity tools cleanly", async () => {
