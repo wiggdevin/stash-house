@@ -297,8 +297,12 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
   it("holds write turn for lingering guarded MCP server and tracks pids/onChild across corrective attempts", { timeout: 90_000 }, async () => {
     const { guarded } = await import("@/agent-server/drivers/types");
     const GUARD = guarded({ command: "", args: [], env: {} }).args[1]!;
+    // The real server does nothing before the guard passes it input, and the guard records its pid first. This stand-in
+    // reads no input, so it waits for that record: on a busy machine it could otherwise report ready before the guard
+    // had written the pid the loop waits for.
+    const RECORDED = `const recorded=()=>{try{return require("node:fs").readFileSync(process.env.STASH_AGENT_PIDFILE,"utf8").split("\\n").includes(String(process.pid))}catch{return false}};while(!recorded())Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);`;
     const [held, exited, script] = [pidFile(), pidFile(), join(bar, `linger${next()}.cjs`)];
-    writeFileSync(script, `const fs=require("node:fs");const [h,e,ms]=process.argv.slice(2);process.on("SIGTERM",()=>{});fetch(process.env.STASH_API+"/agent/loop/lock",{method:"POST",headers:{"content-type":"application/json","x-stash-agent-run":process.env.STASH_AGENT_RUN},body:JSON.stringify({action:"acquire"})}).then(async r=>{const j=await r.json();fs.writeFileSync(h,JSON.stringify({status:r.status,lease:typeof j.lease==="string",pid:process.pid}));setTimeout(()=>{fs.writeFileSync(e,String(Date.now()));process.exit(0);},Number(ms));});`);
+    writeFileSync(script, `${RECORDED}const fs=require("node:fs");const [h,e,ms]=process.argv.slice(2);process.on("SIGTERM",()=>{});fetch(process.env.STASH_API+"/agent/loop/lock",{method:"POST",headers:{"content-type":"application/json","x-stash-agent-run":process.env.STASH_AGENT_RUN},body:JSON.stringify({action:"acquire"})}).then(async r=>{const j=await r.json();fs.writeFileSync(h,JSON.stringify({status:r.status,lease:typeof j.lease==="string",pid:process.pid}));setTimeout(()=>{fs.writeFileSync(e,String(Date.now()));process.exit(0);},Number(ms));});`);
     const res = await postLoop(loopBody({ s1r1: { guarded: { code: GUARD, args: [script, held, exited, "1200"], ready: held }, answer: "Note: guarded" }, s2r1: { hold: held, calls: [["build_site", { title: "Seat two", pages: PAGES }]], answer: "Note: second writer" } }, { rounds: 1 }));
     const grants: { id: string; at: number }[] = [], lock = agentGlobals().loops.get(SCOPE)!.lock, acq = lock.acquire.bind(lock);
     lock.acquire = async (id: string) => { const l = await acq(id); if (l) grants.push({ id, at: Date.now() }); return l; };
@@ -309,7 +313,7 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     expect(alive(first.pid)).toBe(false);
 
     const [p1, p2, kid1, kid2, held2, exited2, script2] = [pidFile(), pidFile(), pidFile(), pidFile(), pidFile(), pidFile(), join(bar, `linger${next()}.cjs`)];
-    writeFileSync(script2, `const fs=require("node:fs");const [h,e,ms]=process.argv.slice(2);process.on("SIGTERM",()=>{});fs.writeFileSync(h,String(process.pid));setTimeout(()=>{fs.writeFileSync(e,String(Date.now()));process.exit(0);},Number(ms));`);
+    writeFileSync(script2, `${RECORDED}const fs=require("node:fs");const [h,e,ms]=process.argv.slice(2);process.on("SIGTERM",()=>{});fs.writeFileSync(h,String(process.pid));setTimeout(()=>{fs.writeFileSync(e,String(Date.now()));process.exit(0);},Number(ms));`);
     const kids = () => [kid1, kid2, held2].filter(existsSync).map((f) => Number(readFileSync(f, "utf8")));
     try {
       const r2 = await postLoop(loopBody({
