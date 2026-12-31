@@ -237,6 +237,22 @@ export const SitePreviewMessageSchema = z.strictObject({
 }).refine((m) => !(m.section != null && m.shared != null), { message: "a pick is in a section or in a shared part, never both" });
 export type SitePreviewMessage = z.infer<typeof SitePreviewMessageSchema>;
 
+export const SiteRegionElementSchema = z.strictObject({
+  stashId, tag: tagStr, text: str(120).nullable(),
+  section: SiteSectionKeySchema.nullable().optional(), shared: z.enum(["header", "footer"]).nullable().optional(),
+});
+export type SiteRegionElement = z.infer<typeof SiteRegionElementSchema>;
+
+export const SitePreviewRegionMessageSchema = z.strictObject({
+  type: z.literal("stash-site-region"),
+  rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }),
+  viewport: z.strictObject({ width: z.number().positive(), height: z.number().positive(), scrollY: z.number().min(0) }),
+  sections: z.array(SiteSectionKeySchema).max(20),
+  shared: z.array(z.enum(["header", "footer"])).max(2).optional(),
+  elements: z.array(SiteRegionElementSchema).max(16),
+});
+export type SitePreviewRegionMessage = z.infer<typeof SitePreviewRegionMessageSchema>;
+
 export const SitePreviewKeyMessageSchema = z.strictObject({ type: z.literal("stash-site-key"), key: z.enum(["Escape", "undo", "zoom-exit"]) });
 export type SitePreviewKeyMessage = z.infer<typeof SitePreviewKeyMessageSchema>;
 

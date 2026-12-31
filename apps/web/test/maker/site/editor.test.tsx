@@ -107,6 +107,7 @@ describe("SiteEditor", () => {
     const after = st(2, [ver(2, "edit"), ver(1, "build")]);
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: after, version: after.versions[0] } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(1, [ver(1, "build")]) }));
     wrap(<SiteEditor makeId={MAKE} variant="page" />);
+    fireEvent.click(await screen.findByTestId("site-side-tab-details"));
     fireEvent.click(await screen.findByTestId("site-outline-sh1"));
     const text = screen.getByTestId("site-inspector-text") as HTMLTextAreaElement;
     expect(text.value).toBe("Hello there");
@@ -432,5 +433,130 @@ describe("outlineOf and long text past 5,000 characters", () => {
     render(<Inspector selection={rows.find((r) => r.stashId === "s1")!} page="index" busy={false} onApply={() => {}} onClear={() => {}} />);
     expect(screen.queryByTestId("site-inspector-text")).toBeNull();
     expect(screen.getByTestId("site-inspector").textContent).toContain("longer than 5,000 characters");
+  });
+
+  it("supports click-and-drag region selection across sections in the preview and shows a plain-language chip in SiteChat", async () => {
+    const doc = document.implementation.createHTMLDocument("drag");
+    doc.body.outerHTML = `<body><main><section data-stash-section="hero"><img data-stash-id="s1" src="a.jpg" alt="Tiger"></section><section data-stash-section="how-it-works"><h2 data-stash-id="s2">How it works</h2></section></main></body>`;
+    const rectOf = (y: number, h: number) => () => ({ x: 0, y, top: y, left: 0, width: 390, height: h, right: 390, bottom: y + h, toJSON: () => ({}) } as DOMRect);
+    doc.querySelector('[data-stash-section="hero"]')!.getBoundingClientRect = rectOf(0, 300);
+    doc.querySelector('[data-stash-id="s1"]')!.getBoundingClientRect = rectOf(40, 240);
+    doc.querySelector('[data-stash-section="how-it-works"]')!.getBoundingClientRect = rectOf(300, 300);
+    doc.querySelector('[data-stash-id="s2"]')!.getBoundingClientRect = rectOf(330, 50);
+    const posted: Record<string, unknown>[] = [];
+    new Function("window", "document", SELECTION_SCRIPT)({
+      parent: { postMessage: (m: Record<string, unknown>) => posted.push(m) },
+      innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 120,
+      addEventListener: () => {},
+    }, doc);
+    const pe = (type: string, x: number, y: number) => Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }), { pointerId: 1 });
+    doc.dispatchEvent(pe("pointerdown", 20, 250));
+    doc.dispatchEvent(pe("pointermove", 360, 370));
+    doc.dispatchEvent(pe("pointerup", 360, 370));
+    const regionMsg = posted.at(-1)!;
+    expect(regionMsg).toMatchObject({
+      type: "stash-site-region",
+      rect: { x: 20, y: 370, width: 340, height: 120 },
+      viewport: { width: 390, height: 844, scrollY: 120 },
+      sections: ["hero", "how-it-works"],
+    });
+    expect((regionMsg.elements as { stashId: string }[]).map((e) => e.stashId)).toEqual(expect.arrayContaining(["s1", "s2"]));
+
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]);
+    mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : c.url.includes("/api/agent/") ? { body: { conversations: [], models: [] } } : { body: now }));
+    wrap(<SiteEditor makeId={MAKE} variant="page" />);
+    expect(await screen.findByTestId("site-workspace-header")).toBeTruthy();
+    expect(await screen.findByTestId("site-chat")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("site-device-tab-phone"));
+    const frame = (await screen.findByTitle(/Phone preview/)) as HTMLIFrameElement;
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: regionMsg, source: frame.contentWindow })));
+    const chip = await screen.findByTestId("site-chat-selection");
+    expect(chip.textContent).toContain("Phone · Hero → How it works");
+    expect(chip.textContent).not.toContain("<div>");
+    expect(getSiteSelectionEntry()?.selection).toMatchObject({
+      makeId: MAKE, rev: 2, page: "index", device: "phone", tag: "region",
+      region: { sections: ["hero", "how-it-works"], viewportWidth: 390, viewportHeight: 844, scrollY: 120 },
+    });
+    fireEvent.click(screen.getByTestId("site-chat-selection-clear"));
+    expect(screen.queryByTestId("site-chat-selection")).toBeNull();
+  });
+
+  it("caps region drags to 20 sections, clears pick on page switch, preserves chat draft across tabs, and keeps newer picks on stale chat replies", async () => {
+    const { SitePreviewRegionMessageSchema } = await import("@stash/schema");
+    const doc = document.implementation.createHTMLDocument("many");
+    const sectionsHtml = Array.from({ length: 24 }, (_, i) => `<section data-stash-section="sec-${i}"><p data-stash-id="s${i}">Block ${i}</p></section>`).join("");
+    doc.body.outerHTML = `<body><main>${sectionsHtml}</main></body>`;
+    doc.querySelectorAll("section, p").forEach((el, idx) => {
+      el.getBoundingClientRect = () => ({ x: 0, y: idx * 10, top: idx * 10, left: 0, width: 390, height: 10, right: 390, bottom: idx * 10 + 10, toJSON: () => ({}) } as DOMRect);
+    });
+    const posted: Record<string, unknown>[] = [];
+    new Function("window", "document", SELECTION_SCRIPT)({
+      parent: { postMessage: (m: Record<string, unknown>) => posted.push(m) },
+      innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0,
+      addEventListener: () => {},
+    }, doc);
+    const pe = (type: string, x: number, y: number) => Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }), { pointerId: 1 });
+    doc.dispatchEvent(pe("pointerdown", 10, 0));
+    doc.dispatchEvent(pe("pointermove", 380, 600));
+    doc.dispatchEvent(pe("pointerup", 380, 600));
+    const parsed = SitePreviewRegionMessageSchema.safeParse(posted.at(-1));
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.sections).toHaveLength(20);
+
+    // Page switch clears picked target; Chat/Details tablist supports keyboard navigation and keeps unsent draft
+    let finishChat!: () => void;
+    const chatHeld = new Promise<void>((r) => { finishChat = r; });
+    const twoPageState = st(2, [ver(2, "edit"), ver(1, "build")], {
+      pages: [...HOME_PAGE, { path: "about", title: "About", file: "about.html" }],
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(".html")) return new Response(HTML, { status: 200, headers: { "content-type": "text/html" } });
+      if (url.includes("/api/agent/chat") && init?.method === "POST") {
+        await chatHeld;
+        const stream = new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "done", conversationId: "conv-1", answer: "Updated" }) + "\n"));
+            c.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+      }
+      if (url.includes("/api/agent/")) return jsonRes({ conversations: [], models: [] });
+      return jsonRes(twoPageState);
+    }));
+
+    wrap(<SiteEditor makeId={MAKE} variant="page" />);
+    const chatTab = await screen.findByTestId("site-side-tab-chat");
+    const detailsTab = screen.getByTestId("site-side-tab-details");
+    expect([chatTab.tabIndex, detailsTab.tabIndex]).toEqual([0, -1]);
+    expect(document.getElementById(chatTab.getAttribute("aria-controls")!)?.getAttribute("role")).toBe("tabpanel");
+    expect(document.getElementById(detailsTab.getAttribute("aria-controls")!)?.getAttribute("role")).toBe("tabpanel");
+
+    const composer = await screen.findByTestId("agent-composer") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "Soften the maroon seam" } });
+    chatTab.focus();
+    fireEvent.keyDown(chatTab, { key: "ArrowRight" });
+    expect([document.activeElement, detailsTab.getAttribute("aria-selected"), detailsTab.tabIndex, chatTab.tabIndex]).toEqual([detailsTab, "true", 0, -1]);
+    fireEvent.keyDown(detailsTab, { key: "Home" });
+    expect([document.activeElement, chatTab.getAttribute("aria-selected")]).toEqual([chatTab, "true"]);
+    expect((screen.getByTestId("agent-composer") as HTMLTextAreaElement).value).toBe("Soften the maroon seam");
+
+    // Pick element A on Home, send chat, then pick element B before chat finishes -> B survives and focus is not stolen to preview host
+    fireEvent.click(screen.getByTestId("site-device-tab-desktop"));
+    const frame = (await screen.findByTitle(/Desktop preview/)) as HTMLIFrameElement;
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: pickMsg("sh1", "h1", "Hello there"), source: frame.contentWindow })));
+    expect((await screen.findByTestId("site-chat-selection")).textContent).toContain("Hello there");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: pickMsg("sp1", "p", "Body copy"), source: frame.contentWindow })));
+    expect((await screen.findByTestId("site-chat-selection")).textContent).toContain("Body copy");
+    composer.focus();
+    await act(async () => finishChat());
+    await waitFor(() => expect(screen.getByTestId("site-chat-selection").textContent).toContain("Body copy"));
+    expect(document.activeElement).not.toBe(screen.getByTestId("site-preview-host"));
+
+    // Switching pages clears the active pick
+    fireEvent.click(screen.getByTestId("site-page-about"));
+    await waitFor(() => expect(screen.queryByTestId("site-chat-selection")).toBeNull());
+    expect(getSiteSelectionEntry()).toBeNull();
   });
 });

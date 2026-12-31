@@ -57,11 +57,11 @@ export function gatePreviewMessage(e: { source: unknown; data: unknown }, live: 
 }
 
 export const registerView = (id: string, view: (PreviewTarget & { el: HTMLIFrameElement }) | null): void => { if (view) views.set(id, view); else views.delete(id); };
-export function postHighlights(sel: { makeId: string; page: string; rev: number; stashId: string } | null, only?: HTMLIFrameElement): void {
+export function postHighlights(sel: { makeId: string; page: string; rev: number; stashId?: string } | null, only?: HTMLIFrameElement): void {
   for (const v of views.values()) {
     if (only && v.el !== only) continue;
     const match = sel && v.makeId === sel.makeId && v.page === sel.page && v.rev === sel.rev;
-    v.el.contentWindow?.postMessage({ type: "stash-site-highlight", stashId: match ? sel.stashId : null }, "*");
+    v.el.contentWindow?.postMessage({ type: "stash-site-highlight", stashId: match ? (sel.stashId ?? null) : null }, "*");
   }
 }
 export function __resetInteract(): void { active = null; activeEl = null; views.clear(); notify(); }
