@@ -51,8 +51,9 @@ describe.skipIf(!bins)("what measuring a clip says about it", { timeout: 60_000 
     const busy = (light: boolean) => (p: Paint, t: number) => { if (light) p(0, 0, 480, 272, 235); for (let i = 0; i < 150; i++) p(8 + (i % 15) * 31 + 6 * Math.sin(t / 300 + i), 8 + Math.floor(i / 15) * 26, 8 + (i % 4) * 3, 14, light ? 40 + (i % 5) * 20 : 130 + (i % 5) * 25); };
     const a = rawClip(dir.path("a.mp4"), { secs: 1 }, busy(false)), b = rawClip(dir.path("b.mp4"), { secs: 1 }, busy(true)); ffmpeg("-i", a, "-i", b, "-filter_complex", "[0][1]concat=n=2[v]", "-map", "[v]", "-c:v", "libx264", "-crf", "14", dir.path("ab.mp4")); ffmpeg("-stream_loop", "3", "-i", dir.path("ab.mp4"), "-c", "copy", dir.path("many.mp4"));
     // Counted right after a collection, one frame into each new shot, so a few shots are enough to see one that is kept.
+    // Collected twice: the first can return before the frames it found dead are given back, and up to 40 MB of them then still counts.
     setFlagsFromString("--expose-gc"); const collect = runInNewContext("gc") as () => void, marks: number[] = [], pixels: number[] = [], grows = (v: number[]) => (Math.min(...v.slice(-3)) - Math.min(...v.slice(0, 3))) / 1e6; let last = 0;
-    const m = await measureVideo(dir.path("many.mp4"), { onProgress: (k, of) => { last = k / of; if (k > 1 && k % 24 === 1) { collect(); const u = process.memoryUsage(); marks.push(u.heapUsed); pixels.push(u.arrayBuffers); } } }); expect(m.shots).toHaveLength(8); expect(marks).toHaveLength(7); expect(last).toBe(1);
+    const m = await measureVideo(dir.path("many.mp4"), { onProgress: (k, of) => { last = k / of; if (k > 1 && k % 24 === 1) { collect(); collect(); const u = process.memoryUsage(); marks.push(u.heapUsed); pixels.push(u.arrayBuffers); } } }); expect(m.shots).toHaveLength(8); expect(marks).toHaveLength(7); expect(last).toBe(1);
     // Keeping every shot's marks adds 26 MB, and keeping its frames far more. Giving them back leaves about 2, the results.
     expect(grows(marks)).toBeLessThan(12); expect(grows(pixels)).toBeLessThan(12);
   });

@@ -53,8 +53,8 @@ afterEach(() => {
 export const useFilm = (bytes: Uint8Array | string) => writeFileSync(join(root, "spin.mp4"), bytes);
 
 type Tab = Awaited<ReturnType<Awaited<ReturnType<typeof launchSiteBrowser>>["newPage"]>>;
-/** `atShot` runs in the page just before each picture is taken, for what a picture cannot show. */
-export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = {}) {
+/** `atShot` runs in the page just before each picture is taken, for what a picture cannot show. `css` is served at the end of the page's own stylesheet. */
+export function setup({ atShot, css: extraCss = "" }: { atShot?: (tab: Tab) => Promise<unknown>; css?: string } = {}) {
   const canvasId = "c_thirst",
     storeScope = fixtureScope(canvasId);
   const canvas = createCanvasDoc();
@@ -87,7 +87,7 @@ export function setup({ atShot }: { atShot?: (tab: Tab) => Promise<unknown> } = 
       await route.fulfill({
         status: res.status,
         headers: Object.fromEntries(res.headers),
-        body: Buffer.from(await res.arrayBuffer()),
+        body: Buffer.concat([Buffer.from(await res.arrayBuffer()), Buffer.from(path.at(-1) === "styles.css" ? extraCss : "")]),
       });
     });
   };
