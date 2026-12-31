@@ -23,7 +23,7 @@ import type { CanvasPeerManager } from "./peer-manager";
 import { bandOf, clearOfFrames, placeInBand } from "./placement";
 import { cancelRemoval, clientsOf, confirmDirectRemoval, hasUnsettled, keepUnsettled, removalLimit, serverHolds, settleRemovals, unsyncedError } from "./removal-budget";
 import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
-import { ifLookLeft, notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
+import { ifLookLeft, notViewed, notViewedFields, recordSeen, resolvedSelection, viewable, addFinished } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
 import { withWriteMarks } from "./write-marks";
@@ -960,7 +960,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may call view_items at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
     ctx.viewSignal?.throwIfAborted();
     // with nothing left to view the selection is read again: what was still being made may be finished by now
-    if (!input.items && !viewable(ctx).length) resolvedSelection(ctx, true);
+    if (!input.items && !viewable(ctx).length) addFinished(ctx);
     const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);
