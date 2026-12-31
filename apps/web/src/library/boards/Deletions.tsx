@@ -152,7 +152,7 @@ export function BoardManager({ boards, label, canDelete, activity = true, headin
     {!boards.length && <p className="text-sm2 text-muted-foreground">No boards yet.</p>}
     <ul aria-label={label} className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
       {boards.map((b, i) => <li key={b.id} className="group relative">
-        <div inert={selecting}><BoardTile board={b} /></div>
+        <div inert={selecting}><BoardTile board={b} eager={i < 6} /></div>
         {!allowed ? null : ids ? <Row aria-label={`Select ${b.title}`} aria-pressed={ids.includes(b.id)} autoFocus={ids.length ? ids[0] === b.id : !i}
           className="absolute inset-x-0 top-0 aspect-[4/3] items-start justify-end rounded-grid p-2 aria-pressed:bg-transparent aria-pressed:ring-2 aria-pressed:ring-white aria-pressed:ring-offset-2 aria-pressed:ring-offset-page" onClick={() => toggle(b.id)}>
           {ids.includes(b.id) ? <Check aria-hidden className="size-8 rounded-control bg-white p-2 text-black" /> : <Circle aria-hidden className="size-8 rounded-control bg-gray-900 p-1 text-gray-400" />}

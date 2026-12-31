@@ -94,6 +94,11 @@ describe("F7: inbox suggestions", () => {
     const two = await inboxPage(`limit=1&cursor=${one.pageInfo.nextCursor}`);
     expect(two.entries[0]!.item.id).toBe(before.entries[1]!.item.id);
   });
+
+  it("count=1 gives the nav the same totals as the list, with no entries to suggest for", async () => {
+    const full = await inboxPage(), count = await inboxPage("count=1");
+    expect(count).toEqual({ entries: [], pageInfo: { nextCursor: null, total: full.pageInfo.total }, dismissed: full.dismissed });
+  });
 });
 
 describe("F8: smart boards", () => {

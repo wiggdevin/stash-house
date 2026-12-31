@@ -2,7 +2,7 @@
 import { appPath, InspirationCollectionSchema, InspirationSummarySchema } from "@stash/schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import Link from "@/lib/auth/scoped-link";
 import { ScopedImg } from "@/lib/auth/scoped-tags";
@@ -14,11 +14,14 @@ import { Button, EmptyState, focusRing } from "@/ui";
 const summary = z.object({ collections: InspirationSummarySchema.array() });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
-export function Inspiration() {
+/** `first` is the history as the server rendered it: it paints before any script has asked for it. */
+export function Inspiration({ first }: { first?: z.infer<typeof summary>["collections"] }) {
   const router = useRouter(), client = useQueryClient();
   const [brief, setBrief] = useState("");
+  // A date is written for the reader's place and zone, which the server does not know: it follows hydration.
+  const inBrowser = useSyncExternalStore(() => () => {}, () => true, () => false);
   const history = useQuery({
-    queryKey: ["inspiration"], retry: false, staleTime: 0,
+    queryKey: ["inspiration"], retry: false, staleTime: 0, initialData: first && { collections: first },
     queryFn: ({ signal }) => call(appPath("/api/inspiration"), summary, { signal }),
   });
   const collect = useMutation({
@@ -60,7 +63,7 @@ export function Inspiration() {
                   )} />
                 <span className="mt-2 block truncate text-sm2 text-white" title={c.brief}>{c.brief}</span>
                 <span id={`meta-${c.id}`} className="block truncate text-xs text-muted-foreground tabular-nums">
-                  <time dateTime={c.createdAt}>{date.format(new Date(c.createdAt))}</time>{c.saved > 0 && ` · ${c.saved} saved`}
+                  <time dateTime={c.createdAt}>{inBrowser ? date.format(new Date(c.createdAt)) : ""}</time>{c.saved > 0 && ` · ${c.saved} saved`}
                 </span>
               </Link>
             </li>

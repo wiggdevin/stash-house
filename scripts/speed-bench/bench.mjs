@@ -21,7 +21,7 @@ import net from "node:net";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { BENCH_DIST, benchDist, BenchError, checkGeneratedFile, checkTree, curlGet, portOpen, prepareSnapshot, r2, removeTemp, startServer, stopServer } from "./lib.mjs";
+import { BENCH_DIST, benchDist, BenchError, checkGeneratedFile, checkTree, curlGet, medianVitals, portOpen, prepareSnapshot, r2, removeTemp, startServer, stopServer } from "./lib.mjs";
 import { main } from "./modes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,6 +34,8 @@ const WEB_PORT = Number(process.env.STASH_BENCH_WEB_PORT ?? 6120);
 const SYNC_PORT = Number(process.env.STASH_BENCH_SYNC_PORT ?? 6121);
 const BASE = `http://127.0.0.1:${WEB_PORT}`;
 const SYNC_URL = `ws://127.0.0.1:${SYNC_PORT}`;
+/** Fresh-context browser loads per page under --vitals; each number is their median. */
+const VITAL_LOADS = Math.max(1, Math.trunc(Number(process.env.STASH_BENCH_VITALS ?? 5)) || 5);
 
 /** Throws so withServers() always reaches its cleanup; main() prints it and returns 2. */
 function die(msg) { throw new BenchError(msg); }
@@ -92,18 +94,22 @@ function readIds(dbDir) {
   const lib = JSON.parse(readFileSync(join(home, "library.json"), "utf8"));
   const db = new DatabaseSync(join(dbDir, "stash.db"), { readOnly: true });
   const one = (sql) => db.prepare(sql).get();
-  let userBoard, userItem, canvas, siteMake;
+  let userBoard, userItem, canvas, siteMake, inspiration, motion;
+  // A feature whose table this database does not hold yet has no page to time.
+  const optional = (sql) => { try { return one(sql)?.id; } catch (e) { if (/no such table/.test(String(e?.message))) return undefined; throw e; } };
   try {
     userBoard = one("select board_id id from saves group by board_id order by count(*) desc limit 1")?.id;
     userItem = one("select id from items order by rowid desc limit 1")?.id;
     canvas = one("select c.id from canvases c left join makes m on m.canvas_id=c.id where c.deleted_at is null group by c.id order by count(m.id) desc limit 1")?.id;
     siteMake = one("select id from makes where make_type='site' order by rev desc limit 1")?.id;
+    inspiration = optional("select id from inspiration_collections order by updated_at desc limit 1");
+    motion = optional("select id from motion_projects order by updated_at desc limit 1");
   } finally { db.close(); }
   const libBoard = [...lib.boards].sort((a, b) => lib.items.filter((i) => i.boards?.includes(b.id)).length - lib.items.filter((i) => i.boards?.includes(a.id)).length)[0]?.id;
   const tags = new Map();
   for (const it of lib.items) for (const t of it.tags ?? []) tags.set(t, (tags.get(t) ?? 0) + 1);
   const tag = [...tags].sort((a, b) => b[1] - a[1])[0]?.[0];
-  return { libBoard, userBoard, libItem: lib.items[0]?.id, userItem, canvas, siteMake, tag };
+  return { libBoard, userBoard, libItem: lib.items[0]?.id, userItem, canvas, siteMake, inspiration, motion, tag };
 }
 
 /* ---------------- servers ---------------- */
@@ -231,6 +237,12 @@ async function openBrowser() {
   return {
     close: () => browser.close(),
     async load(t, kind) {
+      if (kind !== "vitals") return this.once(t, kind);
+      const loads = [];
+      for (let i = 0; i < VITAL_LOADS; i++) loads.push(await this.once(t, kind));
+      return medianVitals(loads, BASE);
+    },
+    async once(t, kind) {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
         const page = await ctx.newPage();
@@ -262,7 +274,7 @@ async function openBrowser() {
           const n = performance.getEntriesByType("navigation")[0];
           const fcp = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null;
           const scripts = performance.getEntriesByType("resource").filter((r) => r.initiatorType === "script" || /\.js(\?|$)/.test(r.name));
-          return { ttfb: n?.responseStart ?? null, fcp, lcp: globalThis.__lcp || null, jsFiles: scripts.length, jsEncodedBytes: scripts.reduce((s, r) => s + (r.encodedBodySize || 0), 0), jsDecodedBytes: scripts.reduce((s, r) => s + (r.decodedBodySize || 0), 0), htmlEncodedBytes: n?.encodedBodySize ?? null };
+          return { ttfb: n?.responseStart ?? null, fcp, lcp: globalThis.__lcp || null, load: n?.loadEventEnd || null, jsFiles: scripts.length, jsEncodedBytes: scripts.reduce((s, r) => s + (r.encodedBodySize || 0), 0), jsDecodedBytes: scripts.reduce((s, r) => s + (r.decodedBodySize || 0), 0), htmlEncodedBytes: n?.encodedBodySize ?? null };
         }).catch((e) => ({ error: `measure failed: ${e.message.split("\n")[0]}` }));
         return { ...settle(nav, page, docs, t), ...Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "number" ? r2(v) : v])) };
       } finally { await ctx.close(); }

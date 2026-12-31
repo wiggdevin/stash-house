@@ -6,6 +6,7 @@ export const dynamic = "force-dynamic";
 const path = "/api/inbox";
 /**
  * Items on no user board, newest first, each with up to three suggested boards. `dismissed=1` lists the hidden ones.
+ * `count=1` answers the totals only, for the nav.
  * `cursor` is the opaque `pageInfo.nextCursor` (the last entry shown), so dismissing as you go never skips an entry.
  */
 export const GET = apiRoute(path, "GET", (req) => {

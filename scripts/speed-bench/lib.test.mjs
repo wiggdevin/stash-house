@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { allowedCodes, codeOk, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkGeneratedFile, checkLabel, checkTree, createResultDir, curlEnv, curlGet, ensureResultsRoot, existingResultDir, judgeDiff, loadProblems, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
+import { allowedCodes, codeOk, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkGeneratedFile, checkLabel, checkTree, createResultDir, curlEnv, curlGet, ensureResultsRoot, existingResultDir, judgeDiff, loadProblems, hitCounts, medianVitals, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
 
 /** diff as the CLI sees it: both reports judged, plus the comparison. */
 const diffReports = (a, b) => {
@@ -579,4 +579,27 @@ describe("fifth review", () => {
     assert.throws(() => ensureResultsRoot(linked), /real folder/);
     assert.throws(() => ensureResultsRoot(join(scratch, "no", "such", "results")), /ENOENT/);
   });
+});
+
+describe("medianVitals", () => {
+  const load = (lcp, extra = {}) => ({ name: "/", status: 200, docs: [{ status: 200 }], lcp, ...extra });
+  it("takes the median of each number", () => {
+    assert.equal(medianVitals([load(90), load(40), load(60)]).lcp, 60);
+  });
+  it("keeps a number missing when any load lacks it", () => {
+    assert.equal(medianVitals([load(90), load(null), load(60)]).lcp, null);
+  });
+  it("returns a failed load instead of averaging it away", () => {
+    assert.equal(medianVitals([load(90), load(1, { error: "boom" }), load(60)]).error, "boom");
+  });
+});
+
+it("medianVitals keeps a failed status wherever it falls, and averages an even count", () => {
+  const load = (status, lcp) => ({ status, lcp });
+  for (let at = 0; at < 3; at++) {
+    const loads = [load(200, 1), load(200, 2), load(200, 3)];
+    loads[at] = load(500, 9);
+    assert.equal(medianVitals(loads).status, 500, `failure at load ${at}`);
+  }
+  assert.equal(medianVitals([load(200, 100), load(200, 200), load(200, 400), load(200, 500)]).lcp, 300);
 });

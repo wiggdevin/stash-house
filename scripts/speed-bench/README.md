@@ -10,8 +10,8 @@ Times server responses of the production web build against real data.
   reports p50 and p95. The target is p50 below 15 ms on every route, with p95 reported as measured.
 - **Also timed:** one first-load library image (`/media/library/…`) and, when a first screen loads one, a font file.
 - **Also reported, not gated on speed:** the first hit after server start (`cold`), the full response time
-  (`totalP50`), body size, and, with `--vitals`, FCP, LCP and first-screen script bytes (compressed
-  and decoded) from one headless Chromium load of `/` and a canvas page. The vitals numbers set no target, but a
+  (`totalP50`), body size, and, with `--vitals`, FCP, LCP, load event end and first-screen script bytes (compressed
+  and decoded) for every page: the median of `STASH_BENCH_VITALS` (default 5) fresh headless Chromium loads. The vitals numbers set no target, but a
   vitals load that fails (see "Pass or fail") fails the run.
 
 ## Data

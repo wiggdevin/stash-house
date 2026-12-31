@@ -23,6 +23,8 @@ export function pageTargets(pages, ids, warn = () => {}) {
     if (p === "/b/[boardId]") { add("/b/[library board]", ids.libBoard && `/b/${encodeURIComponent(ids.libBoard)}`); add("/b/[user board]", ids.userBoard && `/b/${encodeURIComponent(ids.userBoard)}`); }
     else if (p === "/i/[itemId]") { add("/i/[library item]", ids.libItem && `/i/${encodeURIComponent(ids.libItem)}`); add("/i/[user item]", ids.userItem && `/i/${encodeURIComponent(ids.userItem)}`); }
     else if (p === "/canvas/[canvasId]") add(p, ids.canvas && `/canvas/${encodeURIComponent(ids.canvas)}`);
+    else if (p === "/inspiration/[id]") add(p, ids.inspiration && `/inspiration/${encodeURIComponent(ids.inspiration)}`);
+    else if (p === "/motion/[id]") add(p, ids.motion && `/motion/${encodeURIComponent(ids.motion)}`);
     else if (p === "/makes/site/[makeId]") add(p, ids.siteMake && `/makes/site/${encodeURIComponent(ids.siteMake)}`);
     else if (p === "/search") { add("/search", "/search"); add("/search?q=[top tag]", ids.tag && `/search?q=${encodeURIComponent(ids.tag)}`); }
     else if (p.includes("[")) warn(`no ID rule for ${p}; skipped`);
@@ -149,7 +151,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
     }
     let vitalsPages = null, vitals = null;
     if (wantVitals) {
-      const vt = pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"));
+      const vt = only ? pageT.filter((t) => targets.includes(t)) : pageT;
       vitalsPages = vt.map((t) => t.name);
       const ok = (path, code) => codeOk(code, allowedCodes(path, deps.env));
       // A load that failed keeps only its status and error: no timings from an error page or a redirect.
@@ -169,7 +171,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
   const md = table(report.results.map((r) => ({ ...r, route: r.name })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
   writeFileSync(join(dir, "table.md"), md);
   deps.out("\n" + md);
-  if (report.vitals) deps.out(table(report.vitals, ["name", "status", "ttfb", "fcp", "lcp", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes", "error"]));
+  if (report.vitals) deps.out(table(report.vitals, ["name", "status", "ttfb", "fcp", "lcp", "load", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes", "error"]));
   return finish(deps, "run", judge(report));
 }
 
