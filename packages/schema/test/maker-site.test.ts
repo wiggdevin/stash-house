@@ -154,6 +154,7 @@ describe("a section name past its limit", () => {
     expect(change({ op: "insert", page: "index", name: long, html, position: { at: "end" } })).toMatchObject({ name: cut, html });
     const built = SITE_MAKER_TOOL_INPUTS.build_site.parse({ title: "S", pages: [{ path: "index", title: "Home", sections: [{ name: long, html }] }] });
     expect(built.pages[0]!.sections[0]).toMatchObject({ name: cut, html });
+    expect(SITE_MAKER_TOOL_INPUTS.rebuild_site_section.parse({ makeId: `m_${"a".repeat(32)}`, rev: 1, key: "hero", html, name: long })).toMatchObject({ name: cut, html });
   });
   it("keeps a name that fits, splits no character and still refuses an empty one", () => {
     const named = (name: string) => change({ op: "section", key: "hero", name, html: "<p>x</p>" }).name;
@@ -161,10 +162,13 @@ describe("a section name past its limit", () => {
     expect(named("n".repeat(90))).toBe("n".repeat(80));
     expect(named(`${"n".repeat(79)}😀 tail`)).toBe("n".repeat(79));
     expect(named("-".repeat(90))).toBe("-".repeat(80));
+    // nothing but dashes, then a character that would be split, or a space: still whole, and the same when stored and read again
+    for (const name of [`${"-".repeat(79)}😀 tail`, `${"-".repeat(79)} tail`]) { expect(named(name)).toBe("-".repeat(79)); expect(named(named(name)!)).toBe(named(name)); }
     expect(() => named("  ")).toThrow();
   });
   it("still tells the model the limit, and a plan the user wrote is not cut", () => {
-    expect(JSON.stringify(z.toJSONSchema(SITE_MAKER_TOOL_INPUTS.change_site, { io: "input" }))).toContain('"name":{"type":"string","minLength":1,"maxLength":80}');
+    const names = (tool: "build_site" | "change_site" | "rebuild_site_section") => JSON.stringify(z.toJSONSchema(SITE_MAKER_TOOL_INPUTS[tool], { io: "input" })).split('"name":{"type":"string","minLength":1,"maxLength":80}').length - 1;
+    expect([names("build_site"), names("change_site"), names("rebuild_site_section")]).toEqual([1, 2, 1]);
     bad(SitePlanSchema, { sections: [{ key: "hero", type: "hero", name: long }] });
   });
 });

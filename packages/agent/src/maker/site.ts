@@ -1,4 +1,4 @@
-import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, listItemNodes, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
 import { MAKER_RUN_CAPS, SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError, webRefusal } from "../errors";
@@ -6,7 +6,7 @@ import { forgetAddedFrame } from "../edit-record";
 import { bandOf } from "../placement";
 import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
-import { resolvedSelection } from "../seen";
+import { canvasItemIds, nothingSelected, resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { appProblems, type Screen } from "./app-check";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
@@ -136,30 +136,38 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
   const why = siteEditRefusal(ctx, doc, frame.id);
   if (why) throw new ToolError(`${why}. The site's own frame is ${ctx.config.seat ? "" : `"${frame.name.slice(0, 80)}" `}(${frame.id}); a selected page view does not count. ${hint}`);
 }
-async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | null> {
-  const fail = (why: string) => new ToolError(`could not read selected item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
+/** Null when there is no such item or, for one that was only named (`forMake`), when this run may not build from it. */
+async function referenceItem(ctx: ToolContext, id: string, forMake = false): Promise<Reference | null> {
+  const fail = (why: string) => new ToolError(`could not read ${forMake ? "" : "selected "}item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
   let res: Response;
-  try { res = await ctx.api(`/items/${encodeURIComponent(id)}`); } catch { throw fail("the Stash House web API is not reachable"); }
-  if (res.status === 404) return null;
+  try { res = await ctx.api(`/items/${encodeURIComponent(id)}${forMake ? "?use=make" : ""}`); } catch { throw fail("the Stash House web API is not reachable"); }
+  if (res.status === 404 || (forMake && res.status === 403)) return null;
   if (!res.ok) throw fail(`HTTP ${res.status}`);
   const parsed = ItemAnswerSchema.safeParse(await res.json().catch(() => null));
   if (!parsed.success) throw fail("its answer could not be read");
   return { id, kind: parsed.data.item.kind, colors: parsed.data.item.colors ?? [] };
 }
-/** The items direction may name. With nothing selected the chat calls every item on the canvas a reference, so the ones named count when they are there. */
-function directionIds(ctx: ToolContext, input: AgentToolInput<"build_site">): { ids: string[]; nothingSelected: boolean } {
-  const { ids, unreadable } = resolvedSelection(ctx), refs = input.direction?.refs ?? [];
-  if (ids.length || unreadable) return { ids, nothingSelected: false };
-  const here = new Set(listItemNodes(canvasOf(ctx).doc).filter((n) => !n.genStatus || n.genStatus === "success").map((n) => n.itemId));
-  return { ids: refs.length > SITE_DIRECTION_REFS_MAX ? [] : [...new Set(refs.flatMap(membersOf))].filter((id) => here.has(id)), nothingSelected: true };
-}
-async function selectedReferences(ctx: ToolContext, ids = resolvedSelection(ctx).ids): Promise<{ ids: string[]; refs: Reference[] }> {
+async function readReferences(ctx: ToolContext, ids: readonly string[], forMake = false): Promise<Reference[]> {
   const found: (Reference | null)[] = [];
-  for (let i = 0; i < ids.length; i += 20) found.push(...(await Promise.all(ids.slice(i, i + 20).map((id) => selectedItem(ctx, id)))));
-  return { ids, refs: found.filter((r): r is Reference => r !== null && REFERENCE_KINDS.includes(r.kind)) };
+  for (let i = 0; i < ids.length; i += 20) found.push(...(await Promise.all(ids.slice(i, i + 20).map((id) => referenceItem(ctx, id, forMake)))));
+  return found.filter((r): r is Reference => r !== null);
+}
+const isReference = (r: Reference): boolean => REFERENCE_KINDS.includes(r.kind);
+async function selectedReferences(ctx: ToolContext): Promise<{ ids: string[]; refs: Reference[] }> {
+  const { ids } = resolvedSelection(ctx);
+  return { ids, refs: (await readReferences(ctx, ids)).filter(isReference) };
+}
+type DirectionItems = { ids: string[]; refs: Reference[]; fromCanvas: boolean };
+/** The items direction may name. With nothing selected the chat calls every item on the canvas a reference, so the ones named count when they are there and this run may build from them. */
+async function directionItems(ctx: ToolContext, input: AgentToolInput<"build_site">): Promise<DirectionItems> {
+  if (!nothingSelected(ctx)) return { ...(await selectedReferences(ctx)), fromCanvas: false };
+  const refs = input.direction?.refs ?? [], here = canvasItemIds(canvasOf(ctx).doc);
+  const named = refs.length > SITE_DIRECTION_REFS_MAX ? [] : [...new Set(refs.flatMap(membersOf))].filter((id) => here.has(id));
+  const usable = await readReferences(ctx, named, true);
+  return { ids: usable.map((r) => r.id), refs: usable.filter(isReference), fromCanvas: true };
 }
 const membersOf = (r: { itemId: string; sequence?: string[] }): string[] => !r.sequence ? [r.itemId] : r.sequence.includes(r.itemId) ? r.sequence : [r.itemId, ...r.sequence];
-function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[]; refs: Reference[]; nothingSelected: boolean }): string[] {
+function checkDirection(input: AgentToolInput<"build_site">, sel: DirectionItems): string[] {
   const d = input.direction, nothing = "Nothing was built.";
   if (!d) {
     if (sel.refs.length) throw new ToolError(`direction is required: the selection holds the references ${sel.refs.map((r) => r.id).join(", ")}; pass direction with one refs entry for each (takes, or skip with a reason). ${nothing}`);
@@ -171,14 +179,14 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   for (const id of members) (seen.has(id) ? dupRefs : seen).add(id);
   if (dupRefs.size) problems.push(`direction.refs names ${[...dupRefs].join(", ")} more than once; every refs[].itemId and sequence member must be unique`);
   const selected = new Set(sel.ids), outside = [...new Set(members.filter((id) => !selected.has(id)))];
-  if (outside.length && sel.nothingSelected) problems.push(`direction.refs names ${outside.join(", ")}, not on this canvas; nothing is selected, so only finished items on this canvas count for direction. Leave out the others`);
+  if (outside.length && sel.fromCanvas) problems.push(`direction.refs names ${outside.join(", ")}, not usable here: nothing is selected, so direction may name only finished items on this canvas that this run may use. Leave out the others`);
   else if (outside.length) problems.push(`direction.refs names ${outside.join(", ")}, not in the selection; only items from get_selection count for direction. The selection was fixed when the message was sent. Ask the person to select the item and send again, or build without it and say so`);
   const stills = new Set(sel.refs.filter((r) => r.kind === "image").map((r) => r.id));
   for (const r of d.refs) {
     if (r.sequence) {
       if (r.sequence[0] !== r.itemId) problems.push(`direction.refs (${r.itemId}).sequence must start with its itemId (the first still); it starts with ${r.sequence[0]}`);
       const notStill = [...new Set(r.sequence.filter((id) => selected.has(id) && !stills.has(id)))];
-      if (notStill.length) problems.push(`direction.refs (${r.itemId}).sequence holds ${notStill.join(", ")}, not a still image; a sequence holds only selected images`);
+      if (notStill.length) problems.push(`direction.refs (${r.itemId}).sequence holds ${notStill.join(", ")}, not a still image; a sequence holds only ${sel.fromCanvas ? "" : "selected "}images`);
     }
     if (r.skip !== undefined) { const len = r.skip.trim().length; if (len < 1 || len > SITE_DIRECTION_SKIP_MAX) problems.push(`direction.refs (${r.itemId}).skip is ${len} characters; needs 1 to ${SITE_DIRECTION_SKIP_MAX}`); }
   }
@@ -202,7 +210,7 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   if (patterns < need) problems.push(`direction.sections: use at least ${need} different patterns (${patterns} now)`);
   if (problems.length) throw new ToolError(`${problems.join(". ")}. ${nothing}`);
   const visual = d.refs.filter((r) => membersOf(r).some((id) => sel.refs.some((s) => s.id === id)));
-  return visual.length && visual.every((r) => r.skip !== undefined) ? [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
+  return visual.length && visual.every((r) => r.skip !== undefined) ? [`every ${sel.fromCanvas ? "" : "selected "}reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
 }
 const CANVAS_REFS_MIN = 4, CANVAS_REFS_VIEWED = 6, CANVAS_REFS_CALLS_LEFT = 6;
 /**
@@ -238,7 +246,7 @@ async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs:
 export const handlers: Pick<ToolHandlers, Names> = {
   async build_site(ctx, input) {
     canvasOf(ctx);
-    const { ids, nothingSelected } = directionIds(ctx, input), sel = await selectedReferences(ctx, ids), directionWarnings = checkDirection(input, { ...sel, nothingSelected });
+    const sel = await directionItems(ctx, input), directionWarnings = checkDirection(input, sel);
     checkCanvasReferences(ctx, input);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined, makeId: string, makeCreated = false, expectRev: number | undefined;

@@ -100,7 +100,8 @@ const SEC_NAME_MAX = 80;
 const cutName = (name: string): string => {
   if (name.length <= SEC_NAME_MAX) return name;
   const cut = name.slice(0, SEC_NAME_MAX), space = /\s/.test(name[SEC_NAME_MAX]!) ? SEC_NAME_MAX : cut.search(/\s\S*$/);
-  return (space > SEC_NAME_MAX / 2 ? cut.slice(0, space) : cut.replace(/[\uD800-\uDBFF]$/, "")).replace(/[\s,;:–—-]+$/, "") || cut;
+  const kept = (space > SEC_NAME_MAX / 2 ? cut.slice(0, space) : cut.replace(/[\uD800-\uDBFF]$/, "")).trimEnd();
+  return kept.replace(/[\s,;:–—-]+$/, "") || kept;
 };
 const secName = z.string().trim().overwrite(cutName).min(1).max(SEC_NAME_MAX);
 const pageStr = str(40);
@@ -332,7 +333,7 @@ const SiteDirectionRefSchema = z.strictObject({
 const SiteDirectionSchema = z.strictObject({
   refs: z.array(SiteDirectionRefSchema)
     .max(2000, { error: (i) => `direction.refs has ${Array.isArray(i.input) ? i.input.length : 0} entries; at most ${SITE_DIRECTION_REFS_MAX}` })
-    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique selected references`),
+    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique references, selected or, with nothing selected, on this canvas`),
   palette: z.strictObject({ source: z.enum(["derived", "exact", "given", "default"]), from: itemId.optional() }),
   typePair: z.strictObject({
     display: dirCap("display", 1000, SITE_DIRECTION_TYPE_MAX, `at most ${SITE_DIRECTION_TYPE_MAX} characters`),

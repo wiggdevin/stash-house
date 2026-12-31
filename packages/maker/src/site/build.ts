@@ -403,13 +403,13 @@ function lostClassWarnings(d: { file: string; html: string }): string[] {
   return [`page "${d.file.replace(/\.html$/, "")}": ${[...lost].join(", ")} on a picture or a film does nothing on a page with scroll scenes: each one stays a visible block, no wider than its box. End the class with an exclamation mark, such as ${[...lost][0]}!, or put it on an element around the picture`];
 }
 
-/** The player drives one film per act, the first it finds there, so any other scroll film stays on its first frame. */
+/** The player drives one film per act, the first it finds there, so any other scroll film never moves, and may stay hidden. */
 function stillFilmWarnings(d: { file: string; html: string }): string[] {
   if (!d.html.includes("data-sc-scrub")) return [];
   const all = elementsInOrder(parse(d.html) as unknown as HtmlNode), films = (els: readonly HtmlElement[]) => els.filter((n) => n.tagName === "video" && attrVal(n, "data-sc-scrub") !== undefined);
-  const inActs = all.filter((n) => attrVal(n, "data-sc-act") !== undefined).map((act) => films(elementsInOrder(act)));
+  const inActs = all.filter((n) => attrVal(n, "data-sc-act") !== undefined).map((act) => films(elementsInOrder(act).filter((n) => n !== act)));
   const moving = new Set(inActs.map((list) => list[0])), acted = new Set(inActs.flat());
-  return films(all).filter((n) => !moving.has(n)).map((n) => `page "${d.file.replace(/\.html$/, "")}": film ${attrVal(n, "data-stash-id")} stays on its first frame: ${acted.has(n)
+  return films(all).filter((n) => !moving.has(n)).map((n) => `page "${d.file.replace(/\.html$/, "")}": film ${attrVal(n, "data-stash-id")} does not follow the scroll and may stay hidden: ${acted.has(n)
     ? "only the first data-sc-scrub film in an act follows the scroll. Give this one an act of its own, or use autoplay loop in place of data-sc-scrub"
     : "data-sc-scrub works only inside an act. Put the film in one, or use autoplay loop in place of data-sc-scrub"}`);
 }
