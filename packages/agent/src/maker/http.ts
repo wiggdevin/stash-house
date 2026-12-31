@@ -3,7 +3,7 @@ import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, typ
 import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { ToolError, webRefusal } from "../errors";
-import { isOwnerAutonomous } from "../room";
+import { isOutsideAgent, isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
 import { writeMark, writtenByOthers } from "../write-marks";
 
@@ -175,12 +175,21 @@ export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly stri
   const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
 }
-/** A limit lasts for the whole run, so a refusal says so: agents sent the same call again, four times in one run. */
-export const runLimitUsed = (key: keyof typeof MAKER_RUN_CAPS): string =>
-  `this run has used its ${key} limit (${MAKER_RUN_CAPS[key]}${key === "exports" ? ", shared by export_frame and save_make" : ""}). The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone`;
+/**
+ * Why a call over a limit is refused. In a chat run the limit lasts for the whole run, and the refusal says so: agents
+ * sent the same call again, four times in one run. A pairing's units come back, so it is told where to see when.
+ */
+export function runLimitProblem(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n: number, unit?: string): ToolError {
+  const cap = MAKER_RUN_CAPS[key], left = cap - (ctx.budget.maker?.[key] ?? 0);
+  const why = left > 0 ? `this run has ${left} of its ${cap} ${key} left; ${unit ? `send at most ${left} ${unit}` : `this call needs ${n}`}`
+    : `this run has used its ${key} limit (${cap}${key === "exports" ? ", shared by export_frame and save_make" : ""}). ${isOutsideAgent(ctx)
+      ? "In a pairing units return over time: get_connection shows when"
+      : "The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone"}`;
+  return new ToolError(why, { failure: { code: "run_limit" } });
+}
 export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
   const used = (ctx.budget.maker ??= {}), next = (used[key] ?? 0) + n;
-  if (next > MAKER_RUN_CAPS[key]) throw new ToolError(runLimitUsed(key));
+  if (next > MAKER_RUN_CAPS[key]) throw runLimitProblem(ctx, key, n);
   used[key] = next;
 }
 export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {

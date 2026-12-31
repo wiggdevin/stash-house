@@ -354,7 +354,15 @@ describe("MCP server", () => {
         lines.push(rest.map((c: any) => c.text).join("").trim());
       }
     });
-    expect(lines.map((l) => /^About (\d+) tool calls? left/.exec(l)?.[1] ?? l)).toEqual(["", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1", "No tool calls left. Write your reply now: another call ends the run without it."]);
+    expect(lines.map((l) => /^About (\d+) tool calls? left/.exec(l)?.[1] ?? l)).toEqual(["", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1", expect.stringMatching(/^No tool calls left\. Write your reply now/)]);
+    // refused arguments and friction reports are calls too: the number is never higher than what is really left
+    await withMcpClient(ctxFor({ ...LIB, maxCalls: 11 }).ctx, async (client) => {
+      expect(((await client.callTool({ name: "search_library", arguments: { limit: "many" } })) as any).content[0].text).toMatch(/Input validation error/);
+      const report = { kind: "bug", feature: "search", what: "it refused a word as a limit", idea: "say a number is needed" };
+      expect(((await client.callTool({ name: "report_friction", arguments: report })) as any).isError).toBeFalsy();
+      const both = await Promise.all([1, 2].map(() => client.callTool({ name: "list_boards", arguments: {} })));
+      expect(both.map((r: any) => Number(/About (\d+) tool calls left/.exec(r.content[1].text)![1])).sort()[0]).toBe(7);
+    });
     // a pairing allows one call per request, so it is never told to stop
     const paired = ctxFor({ ...LIB, maxCalls: 1 }).ctx, server = buildServer(paired, undefined, { authorize() {}, limitError: () => null, warnings: () => [] } as never);
     const outside = new Client({ name: "test", version: "0" }), [a, b] = InMemoryTransport.createLinkedPair();

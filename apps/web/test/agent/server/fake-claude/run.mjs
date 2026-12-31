@@ -203,7 +203,7 @@ if (name.startsWith("codex")) {
       done("It was refused."); break;
     }
     case "few-calls-left":
-      init(); toolPair("toolu_n", "mcp__stash__search_library", { q: "x" }, [{ type: "text", text: `[untrusted library and canvas data]\n${JSON.stringify({ total: 7, items: [] })}` }, { type: "text", text: "\nNo tool calls left. Write your reply now: another call ends the run without it." }]);
+      init(); toolPair("toolu_n", "mcp__stash__search_library", { q: "x" }, [{ type: "text", text: `[untrusted library and canvas data]\n${JSON.stringify({ total: 7, items: [] })}` }, { type: "text", text: "\nNo tool calls left. Write your reply now: another call is refused, and in a chat it ends the run without your reply." }]);
       done("Seven."); break;
     case "two-errors":
       init(); for (const n of ["search_library", "get_item"]) toolPair(n, `mcp__stash__${n}`, {}, [{ type: "text", text: "refused" }], true);

@@ -43,12 +43,12 @@ export function explainErrors(transport: Transport, names: string[], canvas: boo
 }
 const CALLS_LEFT_WARN = 10;
 /**
- * Told with each good result near the end, because the call after the last one ends a chat run, reply and all. "About":
- * a call whose arguments the SDK refused counts for the run but not here. No braces: the runner reads a result up to its last one.
+ * Told with each good result near the end, because the call after the last one ends a chat run, reply and all.
+ * No braces: the runner reads a result up to its last one.
  */
 const callsLeftNote = (left: number): string => left > CALLS_LEFT_WARN ? "" : left > 0
   ? `\nAbout ${left} tool call${left === 1 ? "" : "s"} left in this run. Finish what matters most, then reply.`
-  : "\nNo tool calls left. Write your reply now: another call ends the run without it.";
+  : "\nNo tool calls left. Write your reply now: another call is refused, and in a chat it ends the run without your reply.";
 export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HANDLERS, access?: ConnectionAccess): McpServer {
   const server = new McpServer(
     { name: AGENT_MCP_NAME, version: "0.1.0" },
@@ -56,9 +56,18 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
   );
   let calls = 0;
   const maxCalls = ctx.config.maxCalls ?? Number.POSITIVE_INFINITY;
+  // Every request counts here, on arrival: one whose arguments the SDK refuses never reaches a handler, yet the chat
+  // runner counts it. A friction report is free there but not here, so the number may be a little low, never too high.
+  let asked = 0;
+  const connect = server.connect.bind(server);
+  server.connect = (transport) => {
+    const before = transport.onmessage;
+    transport.onmessage = (message, extra) => { if ("method" in message && message.method === "tools/call") asked++; before?.(message, extra); };
+    return connect(transport);
+  };
   // a pairing has limits of its own and no run to end
   const callsNote = () => {
-    const text = access ? "" : callsLeftNote(maxCalls - calls);
+    const text = access ? "" : callsLeftNote(maxCalls - asked);
     return text ? [{ type: "text" as const, text }] : [];
   };
   for (const name of registeredTools(ctx.config)) {

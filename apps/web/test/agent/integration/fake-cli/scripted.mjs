@@ -150,7 +150,7 @@ for (const [name, raw] of script.calls ?? []) {
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: `mcp__stash__${name}`, input }] } });
   const result = await rpc("tools/call", { name, arguments: input });
   const text = (result.content ?? []).map((c) => (c && c.type === "text" ? c.text : "")).join("\n");
-  parsed.push({ isError: !!result.isError, json: result.isError ? null : toJson(text) });
+  parsed.push({ isError: !!result.isError, json: result.isError ? null : toJson((result.content ?? []).find((c) => c?.type === "text")?.text ?? "") /* a later block is a note */ });
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, ...(result.isError ? { is_error: true } : {}), content: result.content }] } });
   if (script.results) appendFileSync(script.results, JSON.stringify({ name, input, isError: !!result.isError, text }) + "\n");
 }

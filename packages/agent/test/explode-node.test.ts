@@ -15,8 +15,8 @@ describe("explode_node", () => {
       // an image and a motion list a palette or a prompt, but neither kind splits
       [card("image", { parts: ["palette"] }), "image cards do not split into parts, only design-kit, brand-guideline, site-template cards do"],
       [card("motion", { parts: ["prompt"] }), "motion cards do not split into parts"],
-      [card("design-kit"), "its item lists no parts"],
-      [card("design-kit", { part: "palette" }), "it is already one part (palette) of its item"],
+      [card("design-kit"), "it has no parts loaded on the canvas"],
+      [card("design-kit", { part: "palette" }), "it is already one part of its item"],
       [createFrame(doc, { makeType: "ad", width: 1080, height: 1350, x: 3000, y: 0, name: "Ad" }, "local-user"), "only an item's card has parts"],
     ];
     const { ctx } = makeTestCtx({ canvas: doc, selected: [kit, ...cases.map(([id]) => id)] });

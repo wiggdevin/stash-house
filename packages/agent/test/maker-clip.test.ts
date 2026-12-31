@@ -47,7 +47,7 @@ describe("clip maker tools", () => {
     expect([listFrames(c409.ctx.canvas!), c409.calls.filter((c) => c.method === "DELETE")]).toEqual([[], []]);
     expect(c409.ctx.budget.maker?.nodes).toBe(0);
     c409.ctx.budget.maker!.nodes = MAKER_RUN_CAPS.nodes - 1;
-    await expect(H.make_clip(c409.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/nodes limit/);
+    await expect(H.make_clip(c409.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/has 1 of its 400 nodes left; this call needs 2/);
 
     const cLong = ctxFor({});
     await expect(H.make_clip(cLong.ctx, { presetId: "clip-wide", segments: Array(7).fill({ itemId: "lib-1", durationS: 10 }) } as never)).rejects.toThrow(/not valid/);
