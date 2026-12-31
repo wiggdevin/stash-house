@@ -144,6 +144,17 @@ describe("native nodes, setStyle, move, duplicate, setParent & agent authority",
 });
 
 describe("resizeFrame, setBounds, setText, frameAt, reorderInFrame, layout & palette", () => {
+  it("setBounds keeps a thin layer thin, and still holds a card to its smallest edge", () => {
+    const doc = createCanvasDoc(), f = adFrame(doc);
+    const line = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 400, height: 2 }, U), card = placeItem(doc, { itemId: "a", itemKind: "image", x: 5000, y: 0, width: 200, height: 200, cache: { title: "a" } }, U);
+    const size = (id: string) => { const n = arts(doc).get(id)!; return [n.get("width"), n.get("height")]; };
+    setBounds(doc, line, { left: 300, width: 400, height: 2 }, U);
+    expect(size(line)).toEqual([400, 2]);
+    setBounds(doc, line, { height: 0 }, U);
+    expect(size(line)).toEqual([400, 1]);
+    setBounds(doc, card, { width: 2, height: 2 }, U);
+    expect(size(card)).toEqual([16, 16]);
+  });
   it("resizeFrame keeps top-left, applies site device sizes, skips locked, and setBounds clamps edges", () => {
     const doc = createCanvasDoc(), fid = adFrame(doc, U, "ad-square", 0, 0);
     const t = addText(doc, { frameId: fid, text: "Hi", x: 10, y: 20, width: 300, height: 60 }, U);

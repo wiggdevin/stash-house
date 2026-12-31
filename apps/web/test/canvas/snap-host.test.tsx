@@ -12,8 +12,9 @@ import * as Y from "yjs";
 import { fixtureGrant } from "../../../sync/test/fixture";
 import { moreTool } from "./more-tool";
 import { CanvasHost, SNAP_STORAGE_KEY } from "@/canvas/CanvasHost";
+import { boundsOf, resizeBox, resizeGroup } from "@/canvas/resize";
 import { snapResize } from "@/maker-canvas/snap";
-import { rectOf, renderHost, stubFetch } from "./helpers";
+import { pickNode, rectOf, renderHost, stubFetch } from "./helpers";
 import { drainCleanups, startTempSync, until, type CleanupList } from "./sync-helpers";
 
 const SIZE = { width: 1200, height: 800 };
@@ -68,6 +69,23 @@ beforeEach(() => { window.localStorage.clear(); stubFetch(); });
 afterEach(async () => { cleanup(); await drainCleanups(cleanups); vi.unstubAllGlobals(); window.localStorage.clear(); delete window.stash; });
 
 describe("snapping in CanvasHost (N5)", () => {
+  it("moving or widening a thin line does not thicken it", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+    const line = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 200, height: 2 }, LOCAL);
+    mkHost(doc);
+    pickNode(`maker-node-${line}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+    const x = screen.getByTestId("maker-node-x");
+    fireEvent.change(x, { target: { value: "150" } }); fireEvent.blur(x);
+    expect(boxOf(doc, line)).toMatchObject({ left: -150, width: 200, height: 2 });
+    press(`maker-resize-${line}`, 650, 302); move(687, 302); up(687, 302);
+    expect(boxOf(doc, line)).toMatchObject({ left: -150, width: 237, height: 2 });
+    for (const boxes of [[{ x: 0, y: 0, w: 200, h: 2 }], [{ x: 0, y: 0, w: 14, h: 14 }, { x: 30, y: 0, w: 14, h: 14 }]]) {
+      const out = boxes.length === 1 ? [resizeBox(boxes[0]!, "e", 50, 0)] : resizeGroup(boxes, "e", 50, 0);
+      expect(out.map((b) => b.h)).toEqual(boxes.map((b) => b.h));
+      expect(boundsOf(out)!.w).toBe(boundsOf(boxes)!.w + 50);
+    }
+  });
   it("snaps cards, frames, multi-selection and resizes; handles Alt, toggle/S persistence, IME, Escape, blur & undo", async () => {
     const doc = createCanvasDoc();
     card(doc, 0, 0);
