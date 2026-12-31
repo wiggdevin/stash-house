@@ -237,7 +237,7 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratioOf(cover?.width, cover?.height) }}>
       {coverSrc && coverSrc !== failedCover ? (
-        <PreviewImg data-testid="card-poster" src={coverSrc} still={playable === "image" && !!summary.playable} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading={inView ? "eager" : "lazy"} decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
+        <PreviewImg data-testid="card-poster" src={coverSrc} still={playable === "image" && !!summary.playable} intrinsicWidth={cover?.width} sizes="(max-width: 640px) 50vw, 320px" onFail={() => setFailedCover(coverSrc)} alt={summary.title} loading="lazy" decoding="async" className="absolute inset-0 block h-full w-full animate-image-entrance object-cover" />
       ) : <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">{summary.title}</div>}
       {play && playable === "video" && <TilePlayer key={play} src={play} title={summary.title} />}
       {play && playable === "image" && <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />}
