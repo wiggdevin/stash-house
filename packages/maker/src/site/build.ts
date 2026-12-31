@@ -53,14 +53,17 @@ export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
  * only what it already has, and a new or rebuilt one (its id is not on the pages) whatever its description says.
  */
 export function storedPointer(pages: readonly { html: string }[], granted: ReadonlySet<string> = new Set()): StoredPointer {
-  const ids = new Set<string>(), out = new Set(granted);
+  const ids = new Set<string>(), kept = new Set<string>();
   for (const { html } of pages) for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) {
     const id = attrVal(el, "data-stash-id");
     if (!id) continue;
     ids.add(id);
-    for (const n of SCROLL_POINTER_ATTRS) if (attrVal(el, n) !== undefined) out.add(pointerKey(id, n));
+    for (const n of SCROLL_POINTER_ATTRS) if (attrVal(el, n) !== undefined) kept.add(pointerKey(id, n));
   }
-  return { may: (id, name) => !ids.has(id) || out.has(pointerKey(id, name)) };
+  return {
+    may: (id, name) => !ids.has(id) || kept.has(pointerKey(id, name)) || granted.has(pointerKey(id, name)),
+    kept: (id, name) => kept.has(pointerKey(id, name)),
+  };
 }
 export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));

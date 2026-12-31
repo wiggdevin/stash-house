@@ -10,7 +10,7 @@ import {
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
-import { parseStashRef, pointerKey, type ElementSource, type MediaRef } from "./sanitize";
+import { moveClash, parseStashRef, pointerKey, type ElementSource, type MediaRef } from "./sanitize";
 import { SCENE_START_CSS, SCROLL_FONT_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
@@ -507,6 +507,8 @@ function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment,
     if (swap && (attrVal(y.el, "src") !== media(swap.ref, "image") || classList(y.el).includes("sc-stage__poster"))) fail("the image swap does not emit the expected source or targets a scroll stage", "bad_value", swap.index);
     for (const edit of f.edits.values()) if (edit.scrollEdit && src && edit.key === `${f.id}@${src.start}#${edit.scrollEdit.name}` && (attrVal(y.el, edit.scrollEdit.name) ?? null) !== edit.scrollEdit.value)
       fail("the scroll setting was removed by the sanitizer; check the element and companion attributes", "bad_value", edit.scrollEdit.index);
+    const clash = (el: HtmlElement) => moveClash((n) => attrVal(el, n) !== undefined), added = edits.find((e) => e.scrollEdit?.value != null && src && e.key === `${f.id}@${src.start}#${e.scrollEdit.name}`);
+    if (added && clash(y.el) && !clash(x.el)) fail("a tilt or magnet and another setting that moves the element cannot share one element", "bad_value", added.scrollEdit!.index);
     // The sanitizer sets a film's player attributes from whether it follows the scroll, so they change with that setting.
     const scrubbed = x.el.tagName === "video" && edited("data-sc-scrub");
     const attrs = (el: HtmlElement) => el.attrs.filter((at) => !(at.name.startsWith("data-sc-") && edited(at.name)) && !(scrubbed && ["controls", "muted", "autoplay", "loop"].includes(at.name)) && !(swap && at.name === "src") && !(classValue !== undefined && (at.name === "class" || at.name === "aria-hidden")) && !(edited("href") && ["href", "rel", "aria-current"].includes(at.name)) && !(edited("alt") && at.name === "alt"));
@@ -622,7 +624,8 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
 
   const unchanged = correspondence.every((arr, pi) => arr.size === base.site.fragments[pi]!.size && [...arr].every(([slot, f]) =>
     !f.fresh && f.slot === slot && stableJson(typeof slot === "number" ? { ...spec.pages[pi]!.sections[slot], anchor: base.spec.pages[pi]!.sections[slot]?.anchor } : spec[slot]) === stableJson(typeof slot === "number" ? base.spec.pages[pi]!.sections[slot] : base.spec[slot])));
-  if (unchanged && !palette && !fonts) return { unchanged: true };
+  // A granted pointer setting can be in the description already and still be missing from the page.
+  if (unchanged && !palette && !fonts && !granted.size) return { unchanged: true };
 
   const draw = (media: RenderEnv["media"]) => {
     const fresh = input.current.map((p, pi) => ({ next: idAllocator(pi, maxStashCounter(p.html, pi) + 1) }));

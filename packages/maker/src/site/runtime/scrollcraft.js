@@ -1165,13 +1165,13 @@
     // ---- pointer devices --------------------------------------------------
     var tilts = [], magnets = [], spots = [];
     function initPointer() {
-      var lean = !fineMQ.matches && coarse; // Stash patch 6: a phone has no pointer, so it leans with the device
-      if (reduce || !(fineMQ.matches || lean)) return;
+      if (!reduce && !fineMQ.matches && coarse) initLean(); // Stash patch 6: a phone has no pointer, so it leans with the device
+      if (reduce || !fineMQ.matches) return;
       Array.prototype.forEach.call(root.querySelectorAll('[data-sc-tilt]'), function (el) {
-        tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });
+        tilts.push({ el: el, max: strength(el, 'data-sc-tilt', 6), x: 0, ty: 0, tx: 0, y: 0 });
       });
       Array.prototype.forEach.call(root.querySelectorAll('[data-sc-magnet]'), function (el) {
-        magnets.push({ el: el, k: parseFloat(el.getAttribute('data-sc-magnet')) || 0.3, x: 0, y: 0, tx: 0, ty: 0 });
+        magnets.push({ el: el, k: strength(el, 'data-sc-magnet', 0.3), x: 0, y: 0, tx: 0, ty: 0 });
       });
       Array.prototype.forEach.call(root.querySelectorAll('[data-sc-spotlight]'), function (el) {
         spots.push(el);
@@ -1204,8 +1204,6 @@
         }
       }, { passive: true });
 
-      if (lean) initLean(); // Stash patch 6
-
       (function pointerTick() {
         if (scDead) return;
         // Interpolate toward the target rather than tracking the pointer
@@ -1227,45 +1225,82 @@
       })();
     }
 
-    // Stash patch 6: how far the phone has turned from the way it is being held, as a pointer moving over the element.
-    // "Up" is worked out from beta and gamma, because gamma alone jumps when a phone is held upright.
+    // Stash patch 6: zero means none, so only a missing or unreadable value takes the default.
+    function strength(el, name, fallback) { var v = parseFloat(el.getAttribute(name)); return isNaN(v) ? fallback : v; }
+
+    // Stash patch 6: tilt and magnet follow how far the phone has turned from the way it is being held.
     function initLean() {
-      var D = global.DeviceOrientationEvent, home = null, last = 0, turn = 0, asked = false, RAD = Math.PI / 180;
-      if (!D) return;
-      function aim(list, set) {
-        for (var i = 0; i < list.length; i++) {
-          var r = list[i].el.getBoundingClientRect();
-          set(list[i], r, r.bottom > -200 && r.top < vh + 200);
+      var D = global.DeviceOrientationEvent, MOVING = '[data-sc-tilt], [data-sc-magnet]', RAD = Math.PI / 180;
+      var calm = matchMedia('(prefers-reduced-motion: reduce)'), parts = [], home = null, last = 0, turn = 0, asked = false;
+      Array.prototype.forEach.call(root.querySelectorAll(MOVING), function (el) {
+        var tilt = el.hasAttribute('data-sc-tilt'), k = tilt ? strength(el, 'data-sc-tilt', 6) : strength(el, 'data-sc-magnet', 0.3);
+        if (k) parts.push({ el: el, tilt: tilt, k: k, x: 0, y: 0, tx: 0, ty: 0, own: el.style.transform });
+      });
+      if (!D || !parts.length) return;
+      // Draws only while something is still on its way, so a phone lying still does no work.
+      function step() {
+        scPointerFrame = 0;
+        if (scDead) return;
+        var busy = false;
+        for (var i = 0; i < parts.length; i++) {
+          var P = parts[i], ease = P.tilt ? 0.09 : 0.12;
+          if (P.x === P.tx && P.y === P.ty) continue;
+          P.x += (P.tx - P.x) * ease; P.y += (P.ty - P.y) * ease;
+          if (Math.abs(P.tx - P.x) < 0.01 && Math.abs(P.ty - P.y) < 0.01) { P.x = P.tx; P.y = P.ty; } else busy = true;
+          P.el.style.transform = !P.x && !P.y ? P.own
+            : P.tilt ? 'perspective(1100px) rotateX(' + P.x.toFixed(3) + 'deg) rotateY(' + P.y.toFixed(3) + 'deg)'
+            : 'translate3d(' + P.x.toFixed(2) + 'px,' + P.y.toFixed(2) + 'px,0)';
         }
+        if (busy) scPointerFrame = requestAnimationFrame(step);
+      }
+      function level() {
+        home = null;
+        if (scPointerFrame) { cancelAnimationFrame(scPointerFrame); scPointerFrame = 0; }
+        for (var i = 0; i < parts.length; i++) { var P = parts[i]; if (P.x || P.y) P.el.style.transform = P.own; P.x = P.y = P.tx = P.ty = 0; }
       }
       function onLean(e) {
         if (scDead || e.beta == null || e.gamma == null) return;
-        var b = e.beta * RAD, g = e.gamma * RAD, now = Date.now();
-        var a = (global.screen && screen.orientation && screen.orientation.angle) || global.orientation || 0;
-        var ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
-        var c = Math.cos(a * RAD), s = Math.sin(a * RAD);
-        var x = Math.asin(clamp(uy * s - ux * c, -1, 1)) / RAD, y = Math.atan2(ux * s + uy * c, uz) / RAD;
+        if (calm.matches) { level(); return; }
+        // Which way is up, in the screen's own directions (right, up, out of the glass). Unlike the angles it never jumps.
+        var b = e.beta * RAD, g = e.gamma * RAD, now = Date.now(), a = (global.screen && screen.orientation && screen.orientation.angle) || global.orientation || 0;
+        var dx = -Math.cos(b) * Math.sin(g), dy = Math.sin(b), c = Math.cos(a * RAD), s = Math.sin(a * RAD);
+        var u = [dx * c - dy * s, dx * s + dy * c, Math.cos(b) * Math.cos(g)];
+        var wx = 0, wy = 0, angle = 0;
+        if (home) {
+          wx = home[1] * u[2] - home[2] * u[1]; wy = home[2] * u[0] - home[0] * u[2];
+          var wz = home[0] * u[1] - home[1] * u[0], w = Math.sqrt(wx * wx + wy * wy + wz * wz);
+          angle = Math.atan2(w, home[0] * u[0] + home[1] * u[1] + home[2] * u[2]) / RAD;
+          var per = w > 1e-9 ? angle / w : 0;
+          wx *= per; wy *= per;
+        }
         // Start again from here after a pause, a turned screen or a jump, so nothing swings.
-        if (!home || a !== turn || now - last > 1000 || Math.abs(x - home.x) > 60 || Math.abs(y - home.y) > 60) home = { x: x, y: y };
-        // The resting position follows slowly, so a new way of holding the phone becomes level again.
-        var k = 1 - Math.exp(-Math.max(0, now - last) / 4000);
-        home.x += (x - home.x) * k; home.y += (y - home.y) * k;
+        if (!home || a !== turn || now - last > 1000 || angle > 60) { home = u; wx = wy = 0; }
+        else {
+          // The resting position follows slowly, so a new way of holding the phone becomes level again.
+          var k = 1 - Math.exp(-Math.max(0, now - last) / 4000), h = [0, 1, 2].map(function (i) { return home[i] + (u[i] - home[i]) * k; });
+          var size = Math.sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+          home = [h[0] / size, h[1] / size, h[2] / size];
+        }
         last = now; turn = a;
-        var nx = clamp((x - home.x) / 20, -1, 1), ny = clamp((y - home.y) / 20, -1, 1);
-        aim(tilts, function (T, r, seen) { T.tx = seen ? -ny * T.max : 0; T.ty = seen ? nx * T.max : 0; });
-        aim(magnets, function (M, r, seen) {
-          M.tx = seen ? clamp(nx * r.width / 2 * M.k, -24, 24) : 0;
-          M.ty = seen ? clamp(ny * r.height / 2 * M.k, -24, 24) : 0;
-        });
+        var nx = clamp(-wy / 20, -1, 1), ny = clamp(-wx / 20, -1, 1), move = false;
+        for (var i = 0; i < parts.length; i++) {
+          var P = parts[i], r = P.el.getBoundingClientRect(), seen = r.bottom > -200 && r.top < vh + 200;
+          var tx = !seen ? 0 : P.tilt ? -ny * P.k : clamp(nx * r.width / 2 * P.k, -24, 24);
+          var ty = !seen ? 0 : P.tilt ? nx * P.k : clamp(ny * r.height / 2 * P.k, -24, 24);
+          // Too small to see: leave it, or the sensor's own noise would keep the page drawing.
+          if (Math.abs(tx - P.tx) > 0.03 || Math.abs(ty - P.ty) > 0.03) { P.tx = tx; P.ty = ty; }
+          if (P.x !== P.tx || P.y !== P.ty) move = true;
+        }
+        if (move && !scPointerFrame) scPointerFrame = requestAnimationFrame(step);
       }
       function listen() { if (!scDead) on('deviceorientation', onLean, { passive: true }); }
       if (typeof D.requestPermission !== 'function') { listen(); return; }
       // An iPhone asks its owner first, and only from a tap: one on the moving part of the page, never on a control.
       on('click', function (e) {
         var el = e.target;
-        if (asked || !el || !el.closest || !root.contains(el) || el.closest('a,button,input,select,textarea,label,summary,video[controls],[role="button"]')) return;
+        if (asked || calm.matches || !el || !el.closest || !root.contains(el) || el.closest('a,button,input,select,textarea,label,summary,video[controls],[role="button"],[role="link"]')) return;
         var part = el.closest('[data-sc-act], section');
-        if (!part || !part.querySelector('[data-sc-tilt], [data-sc-magnet]')) return;
+        if (!part || !(part.matches(MOVING) || part.querySelector(MOVING))) return;
         asked = true;
         D.requestPermission().then(function (answer) { if (answer === 'granted') listen(); }, function () {});
       }, { passive: true });

@@ -230,46 +230,88 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
     } finally { await tab.close(); }
   });
 
-  it("patch 6: tilt and magnet lean with a phone, after its owner agrees on an iPhone, and never with reduced motion", async () => {
-    const files = readScrollRuntime();
-    const phone = async (o: { ask?: "granted" | "denied"; reduce?: boolean; mouse?: boolean } = {}) => {
+  describe("patch 6: tilt and magnet lean with a phone", () => {
+    const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><style>a,i{display:block;height:40px}</style><section data-sc-act="flow" style="height:600px"><div id="t" data-sc-tilt="6" style="height:100px"></div><div id="m" data-sc-magnet="0.05" style="height:200px;width:390px"></div><div id="z" data-sc-tilt="0" style="height:20px"></div><a id="a" href="#x">Buy</a><i id="r" role="link">Go</i><p id="p">Scene</p></section><section id="other">Still</section>`;
+    const open = async (o: { ask?: "granted" | "denied"; reduce?: boolean; mouse?: boolean; body?: string } = {}) => {
       const context = await browser!.newContext({ viewport: { width: 390, height: 844 }, ...(o.mouse ? {} : { hasTouch: true, isMobile: true }), reducedMotion: o.reduce ? "reduce" : "no-preference" });
-      const tab = await context.newPage();
+      const tab = await context.newPage(), files = readScrollRuntime();
       // The browser offers the sensor to secure pages only.
-      await tab.route("https://phone.test/", (r) => r.fulfill({ contentType: "text/html", body: `<meta name="viewport" content="width=device-width"><section data-sc-act="flow" style="height:600px"><div id="t" data-sc-tilt="6" style="height:100px"></div><div id="m" data-sc-magnet="0.05" style="height:200px;width:390px"></div><a id="a" href="#x">Buy</a><p id="p">Scene</p></section><section id="other">Still</section>` }));
+      await tab.route("https://phone.test/", (r) => r.fulfill({ contentType: "text/html", body: o.body ?? PAGE }));
       await tab.goto("https://phone.test/");
-      await tab.evaluate(`window.asked = 0; ${o.ask ? `DeviceOrientationEvent.requestPermission = () => { window.asked++; return Promise.resolve("${o.ask}"); };` : "delete DeviceOrientationEvent.requestPermission;"}`);
+      await tab.evaluate(`window.asked = 0; ${o.ask ? `DeviceOrientationEvent.requestPermission = () => { window.asked++; return Promise.resolve("${o.ask}"); };` : "delete DeviceOrientationEvent.requestPermission;"}
+        window.send = (b, g) => dispatchEvent(new DeviceOrientationEvent("deviceorientation", { alpha: 0, beta: b, gamma: g }));
+        window.writes = 0; new MutationObserver((l) => { window.writes += l.length; }).observe(document, { subtree: true, attributes: true, attributeFilter: ["style"] });
+        const raf = window.requestAnimationFrame.bind(window); window.leanFrames = 0;
+        window.requestAnimationFrame = (f) => { if (f.name === "step" || f.name === "pointerTick") window.leanFrames++; return raf(f); };`);
       for (const name of ["scrollcraft.js", "boot.js"] as const) await tab.addScriptTag({ content: files.get(name)!.toString() });
-      // Hold the phone at one angle for a moment, then turn it, and read where the two parts came to rest.
+      // Hold the phone at one angle, then turn it, and read where each part came to rest: [x, y], or none if it never moved.
       const turn = (from: [number, number], to: [number, number]) => tab.evaluate(`(async () => {
-        const send = (b, g) => dispatchEvent(new DeviceOrientationEvent("deviceorientation", { alpha: 0, beta: b, gamma: g }));
         send(${from}); for (let i = 0; i < 50; i++) { send(${to}); await new Promise(requestAnimationFrame); }
-        const n = (id) => (document.getElementById(id).style.transform.match(/-?[\\d.]+(?=deg|px)/g) || []).map(Number).filter((v) => v !== 1100);
-        return { t: n("t"), m: n("m") }; })()`) as Promise<{ t: number[]; m: number[] }>;
-      const click = (id: string) => tab.evaluate(`(async () => { document.getElementById("${id}").click(); await new Promise((ok) => setTimeout(ok, 20)); return window.asked; })()`);
-      return { turn, click, close: () => context.close() };
+        const n = (id) => { const e = document.getElementById(id); return e ? (e.style.transform.match(/-?[\\d.]+(?=deg|px)/g) || []).map(Number).filter((v) => v !== 1100).slice(0, 2) : []; };
+        return { t: n("t"), m: n("m"), z: n("z") }; })()`) as Promise<{ t: number[]; m: number[]; z: number[] }>;
+      const asked = async (id: string) => { await tab.locator(`#${id}`).tap(); await tab.waitForTimeout(30); return tab.evaluate("window.asked"); };
+      return { tab, turn, asked, frames: () => tab.evaluate("window.leanFrames"), close: () => context.close() };
     };
-    const still = (r: { t: number[]; m: number[] }) => expect([...r.t, ...r.m].every((v) => Math.abs(v) < 0.05)).toBe(true);
+    const using = async (o: Parameters<typeof open>[0], run: (p: Awaited<ReturnType<typeof open>>) => Promise<void>) => { const p = await open(o); try { await run(p); } finally { await p.close(); } };
+    const NONE = { t: [], m: [], z: [] };
 
-    const plain = await phone();
-    try {
-      const right = await plain.turn([45, 0], [45, 15]);
+    it("follows a turn within its range, each way, and strength 0 stays still", () => using({}, async ({ turn }) => {
+      const right = await turn([45, 0], [45, 15]);
       expect(right.t[1]).toBeGreaterThan(1); expect(right.t[1]).toBeLessThanOrEqual(6);
       expect(right.m[0]).toBeGreaterThan(2); expect(right.m[0]).toBeLessThanOrEqual(9.75);
-      // Held upright, gamma jumps by 180 with no real movement: nothing may swing.
-      const upright = await phone();
-      try { still(await upright.turn([89.99, -90], [89.99, 90])); } finally { await upright.close(); }
-    } finally { await plain.close(); }
-
-    const iphone = await phone({ ask: "granted" });
-    try {
-      still(await iphone.turn([45, 0], [45, 15]));
-      expect([await iphone.click("other"), await iphone.click("a"), await iphone.click("p"), await iphone.click("p")]).toEqual([0, 0, 1, 1]);
-      expect((await iphone.turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
-    } finally { await iphone.close(); }
-    for (const o of [{ ask: "denied" as const }, { reduce: true }, { mouse: true }]) {
-      const p = await phone(o);
-      try { if (o.ask) await p.click("p"); still(await p.turn([45, 0], [45, 15])); } finally { await p.close(); }
-    }
+      expect(right.z).toEqual([]);
+      await using({}, async (p) => { const left = await p.turn([45, 0], [45, -15]); expect(left.t[1]).toBeLessThan(-1); expect(left.m[0]).toBeLessThan(-2); });
+      await using({}, async (p) => { const up = await p.turn([45, 0], [60, 0]); expect(Math.abs(up.t[0]!)).toBeGreaterThan(1); expect(Math.abs(up.t[1]!)).toBeLessThan(0.1); });
+    }));
+    it.each([
+      ["upright, where gamma flips by 180", [89.99, -90], [89.99, 90]],
+      ["on its side, where beta means almost nothing", [0, 89.9], [0.1, 89.9]],
+      ["face down, where beta wraps", [179.99, 0], [-179.99, 0]],
+    ] as const)("does not swing %s", (_, from, to) => using({}, async ({ turn }) => {
+      const r = await turn([...from], [...to]);
+      expect([...r.t, ...r.m].filter((v) => Math.abs(v) > 0.1)).toEqual([]);
+    }));
+    it("keeps a lean when beta wraps", () => using({}, async ({ tab, turn }) => {
+      const before = await turn([170, 0], [179.99, 0]);
+      expect(Math.abs(before.t[0]!)).toBeGreaterThan(0.5);
+      const after = Number(await tab.evaluate(`(async () => { send(-179.99, 0); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return document.getElementById("t").style.transform.match(/rotateX\\((-?[\\d.]+)/)[1]; })()`));
+      expect(Math.abs(after - before.t[0]!)).toBeLessThan(0.5);
+    }));
+    it("draws only while something moves", () => using({}, async ({ tab, turn, frames }) => {
+      await tab.waitForTimeout(100);
+      expect(await frames(), "no sensor yet").toBe(0);
+      await turn([45, 0], [45, 15]);
+      expect(await frames()).toBeGreaterThan(5);
+      await tab.waitForTimeout(1500);
+      const settled = await frames();
+      await tab.waitForTimeout(200);
+      expect(await frames(), "came to rest").toBe(settled);
+    }));
+    it("asks an iPhone's owner once, from a real tap on the moving section and never on a control", () => using({ ask: "granted" }, async ({ tab, turn, asked }) => {
+      expect(await turn([45, 0], [45, 15])).toEqual(NONE);
+      expect([await asked("other"), await asked("r"), await asked("a")]).toEqual([0, 0, 0]);
+      expect(tab.url(), "the link still works").toBe("https://phone.test/#x");
+      expect([await asked("p"), await asked("p")]).toEqual([1, 1]);
+      expect((await turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
+    }));
+    it("asks for a section that itself moves, and for nothing on a spotlight-only page", async () => {
+      await using({ ask: "granted", body: `<!doctype html><section id="s" data-sc-tilt="4" style="height:300px">Scene</section>` }, async ({ asked }) => expect(await asked("s")).toBe(1));
+      await using({ ask: "granted", body: `<!doctype html><section id="s" data-sc-spotlight style="height:300px">Scene</section>` }, async ({ asked }) => expect(await asked("s")).toBe(0));
+    });
+    it("stays still when refused, with reduced motion, or with a mouse and no phone", async () => {
+      await using({ ask: "denied" }, async ({ turn, asked, frames }) => { expect(await asked("p")).toBe(1); expect([await turn([45, 0], [45, 15]), await frames()]).toEqual([NONE, 0]); });
+      await using({ reduce: true }, async ({ turn, frames }) => expect([await turn([45, 0], [45, 15]), await frames()]).toEqual([NONE, 0]));
+      await using({ mouse: true }, async ({ turn }) => { const r = await turn([45, 0], [45, 15]); expect([...r.t, ...r.m].filter((v) => v !== 0)).toEqual([]); });
+    });
+    it("goes level when reduced motion is turned on later", () => using({}, async ({ tab, turn }) => {
+      expect((await turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
+      await tab.emulateMedia({ reducedMotion: "reduce" });
+      expect(await turn([45, 0], [45, 15])).toEqual(NONE);
+    }));
+    it("still follows a mouse", () => using({ mouse: true }, async ({ tab }) => {
+      await tab.mouse.move(100, 50); await tab.mouse.move(350, 60);
+      await expect.poll(async () => Number(((await tab.locator("#t").getAttribute("style")) ?? "").match(/rotateY\((-?[\d.]+)/)?.[1] ?? 0)).toBeGreaterThan(1);
+      expect((await tab.locator("#z").getAttribute("style")) ?? "").not.toContain("rotate");
+    }));
   });
 });

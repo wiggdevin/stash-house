@@ -13,7 +13,7 @@ Two pins (`hashes.ts`):
 
 | File | Source | sha256 |
 |---|---|---|
-| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js`, plus Stash patches 1 through 6 (upstream bytes: `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39`) | `b4ed081f04f0cb76f2dcf78eb20e0dbd770c789bcf9358264452933b3b808c87` |
+| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js`, plus Stash patches 1 through 6 (upstream bytes: `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39`) | `e4c23e8a35ad482f2ba35be63512be27d02a43e9f37f3de53e1cf2ac8ab23671` |
 | `runtime/scrollcraft.js` in a stored rev | same commit and path, upstream bytes, rebuilt by `UPSTREAM_HUNKS` (stored pin only; never served) | `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39` |
 | `scrollcraft.css` | same commit, `engine/scrollcraft.css` (byte-identical) | `e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a` |
 | `boot.js` | Stash House (scroll spike, 2026-12-07): mounts the runtime with no inline script | `59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619` |
@@ -42,4 +42,9 @@ The builder copies these files only when `spec.mode === "scroll"` (wave 2); a st
 6. **Leaning with a phone** (2026-12-31, marked "Stash patch 6"). A phone has no pointer, so `data-sc-tilt` and
    `data-sc-magnet` follow the way the device is turned instead: 20 degrees from the way it is being held is the full
    range, a magnet moves at most 24 px, and the resting position follows slowly. An iPhone asks its owner first, from a
-   tap on the moving section that is not on a control. Nothing moves with reduced motion, and a page needs https.
+   tap on the moving section that is not on a control. Turning is
+   measured from the direction of gravity, so the angles' own jumps move nothing. It draws only while a part is on its
+   way to a new place. Nothing moves with reduced motion, also when that is turned on later, and a page needs https.
+   A strength of 0 now means none, for a mouse too. A page is built with one setting that moves an element: tilt and
+   magnet are left off an element with a cue, parallax or pan, and magnet off one with tilt (`moveClash` in
+   `../sanitize.ts`). A stored page keeps what it has.
