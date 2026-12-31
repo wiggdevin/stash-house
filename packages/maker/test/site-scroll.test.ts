@@ -199,6 +199,22 @@ describe("pages with movement that follows the pointer", () => {
 });
 
 describe("scroll build, authorization, export & preview", () => {
+  it("says which scroll film does not move: a second one in an act, or one inside no act", async () => {
+    const film = `<video data-sc-scrub src="stash:vid_1"></video>`, act = (inner: string) => `<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage">${inner}</div></section>`;
+    const still = async (html: string, mode: "scroll" | "static" = "scroll") => {
+      const b = await builtScroll(scrollSpec({ mode, pages: [{ path: "index", title: "Home", sections: [{ name: "Films", html }] }] }));
+      const ids = [...b.page().matchAll(/<video data-stash-id="([^"]+)"/g)].map((m) => m[1]!);
+      return b.out.warnings.filter((w) => w.includes("does not follow the scroll and may stay hidden")).map((w) => [ids.findIndex((id) => w.includes(`film ${id} `)), w.includes("only the first") ? "second" : w.includes("only inside an act") ? "outside" : w]);
+    };
+    expect(await still(act(film) + act(film))).toEqual([]);
+    expect(await still(act(film + film))).toEqual([[1, "second"]]);
+    expect(await still(`<div>${film}</div>` + act(film))).toEqual([[0, "outside"]]);
+    // the player looks inside the act, so a film that is itself the act is never found
+    expect(await still(`<video data-sc-act="scrub" data-sc-span="2" data-sc-scrub src="stash:vid_1"></video>`)).toEqual([[0, "outside"]]);
+    expect(await still(act(film + `<video src="stash:vid_1" autoplay loop></video>`))).toEqual([]);
+    expect(await still(act(film + film), "static")).toEqual([]);
+  });
+
   it("adds pinned runtime, tags, fallback CSS, encodes scrub videos once, wraps acts, and survives section rebuild", async () => {
     const b = await builtScroll(), index = b.page();
     expect(readdirSync(join(b.outDir, "runtime")).sort()).toEqual([...SCROLL_SITE_FILES].sort());

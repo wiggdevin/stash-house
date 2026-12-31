@@ -95,7 +95,15 @@ const CLASS_LIMIT = `a class name has at most ${SITE_CLASS_TOKEN_MAX} characters
 /** What the sanitizer strips, said where the HTML is written: a tool's own text has no room left for it. */
 const SITE_HTML_RULES = `tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed: draw with CSS or use a stash image. dl, table and details lose the tag and keep their words. ${CLASS_LIMIT}`;
 const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX).describe(`same HTML rules as a build_site section; ${CLASS_LIMIT}`);
-const secName = trimStr(80);
+const SEC_NAME_MAX = 80;
+/** A name is only a label, so a long one is cut at a word: refusing it would throw away the HTML sent with it. */
+const cutName = (name: string): string => {
+  if (name.length <= SEC_NAME_MAX) return name;
+  const cut = name.slice(0, SEC_NAME_MAX), space = /\s/.test(name[SEC_NAME_MAX]!) ? SEC_NAME_MAX : cut.search(/\s\S*$/);
+  const kept = (space > SEC_NAME_MAX / 2 ? cut.slice(0, space) : cut.replace(/[\uD800-\uDBFF]$/, "")).trimEnd();
+  return kept.replace(/[\s,;:–—-]+$/, "") || kept;
+};
+const secName = z.string().trim().overwrite(cutName).min(1).max(SEC_NAME_MAX);
 const pageStr = str(40);
 const tagStr = z.string().regex(/^[a-z][a-z0-9]{0,11}$/);
 const str2048 = str(2048);
@@ -325,7 +333,7 @@ const SiteDirectionRefSchema = z.strictObject({
 const SiteDirectionSchema = z.strictObject({
   refs: z.array(SiteDirectionRefSchema)
     .max(2000, { error: (i) => `direction.refs has ${Array.isArray(i.input) ? i.input.length : 0} entries; at most ${SITE_DIRECTION_REFS_MAX}` })
-    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique selected references`),
+    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique references, selected or, with nothing selected, on this canvas`),
   palette: z.strictObject({ source: z.enum(["derived", "exact", "given", "default"]), from: itemId.optional() }),
   typePair: z.strictObject({
     display: dirCap("display", 1000, SITE_DIRECTION_TYPE_MAX, `at most ${SITE_DIRECTION_TYPE_MAX} characters`),
@@ -430,7 +438,7 @@ export const SITE_PLAN_REFS_MAX = 8;
 export const SITE_PLAN_BRIEF_MAX = 280;
 
 export const SitePlanSectionSchema = z.strictObject({
-  key: SiteSectionKeySchema, type: SiteSectionTypeSchema, name: secName,
+  key: SiteSectionKeySchema, type: SiteSectionTypeSchema, name: trimStr(SEC_NAME_MAX),
   brief: str(SITE_PLAN_BRIEF_MAX).default(""), refs: z.array(PickSchema).max(SITE_PLAN_REFS_MAX).default([]),
   scrollRole: SiteScrollRoleSchema.optional(),
 });
