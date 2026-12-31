@@ -32,7 +32,7 @@ class SiteRefusal extends ToolError {
   }
 }
 /** How a picture or film a site was refused becomes one it may use, said wherever a site is written. */
-const SOURCES_HINT = "A site may also use what this chat's search_library, get_board or view_items showed, and what it generated. Look the item up with one of those, or put it on the canvas with place_assets, then send this again; or leave it out and say so";
+const SOURCES_HINT = "A site may also use what this chat's search_library, get_board or view_items showed, and what it generated. Look the item up with one of those, or put it on the canvas with place_assets, then send this again. The selection was fixed when the message was sent, so if neither works, ask the person to select the item and send again, or go on without it and say so";
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
 class LinkTooLarge extends Error {}
 /** The frame a build is for became a page view of a site while the call waited, so it takes no site link. */
