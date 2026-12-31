@@ -48,6 +48,14 @@ describe("why a tool failed", () => {
     expect(got).toEqual({ code: "invalid_input", status: null, reason: "Invalid tool input (frameId, itemId)" });
   });
 
+  it("tells the agent how to make a refused library item usable, but not for a placeholder, which never is", async () => {
+    const refused = await addLayerFailure([403, { error: `the agent may use only items the user selected; not allowed: ${ITEM}`, code: "source_not_found" }]);
+    expect(refused.text).toMatch(new RegExp(`not allowed: ${ITEM}\\. Look it up with search_library or view_items, then send this again`));
+    for (const got of [refused.live, refused.chat]) expect(got).toMatchObject({ code: "source_not_allowed", status: 403, reason: expect.stringContaining(ITEM) });
+    const mock = await addLayerFailure([403, { error: `a mock placeholder is not a real image and cannot be used: ${ITEM}`, code: "source_not_found" }]);
+    expect(mock.text).not.toContain("Look it up");
+  });
+
   it("builds ui_command reasons from the command type and reason code alone", () => {
     const text = "ui_command navigate was not applied: navigation to /w/x?token=SECRET failed (invalid_href). Try again.";
     expect(describeFailure("ui_command", { code: "invalid_href", status: 400, message: text }))

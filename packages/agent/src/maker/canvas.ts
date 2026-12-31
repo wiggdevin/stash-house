@@ -58,13 +58,16 @@ function whyOf(e: unknown): string {
   return Array.isArray(issues) ? issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : e instanceof Error ? e.message.slice(0, 300) : "the canvas refused the change";
 }
 const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(whyOf(e)); } };
+/** Said after a refused item: what makes it usable, so the call is not sent again unchanged. */
+const LOOK_UP_FIRST = "Look it up with search_library or view_items, then send this again; the same call without that is refused again. If that does not work, ask the person to select the item, or go on without it and say so";
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
   if (res.status === 404) throw new ToolError(`item ${itemId} not found`, { failure: { code: "item_not_found", status: 404 } });
   if (res.status === 403) {
     const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null, why = body?.error;
     const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : typeof body?.code === "string" ? body.code : undefined;
-    throw new ToolError(typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`, { failure: { code, status: 403 } });
+    const said = typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`;
+    throw new ToolError(code === "source_not_found" ? `${said}. ${LOOK_UP_FIRST}` : said, { failure: { code, status: 403 } });
   }
   if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`, { failure: { status: res.status } });
   const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
