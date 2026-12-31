@@ -2,7 +2,7 @@
 import { useFocusTrap } from "@/library/focus-trap";
 import { layerLabel } from "./layer-label";
 import { duplicate, LOCAL, rename, reorderInFrame, resizeFrame, setBounds, setLocked, setStyle, setVisible, toWorld, remove } from "@stash/doc";
-import { FRAME_EDGE_MAX, FRAME_PRESETS, TEXT_STROKE_PX, textStrokeAdjustment, type FrameNode, type NativeNode, type StylePatch } from "@stash/schema";
+import { FRAME_EDGE_MAX, FRAME_PRESETS, TEXT_STROKE_PX, textStrokeAdjustment, WORLD_LIMIT, type FrameNode, type NativeNode, type StylePatch } from "@stash/schema";
 import { frameLocalBox } from "@/maker/node-css";
 import { readShots } from "@/maker/storyboard/model";
 import { useBoardView } from "@/maker/storyboard/store";
@@ -229,7 +229,12 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
 function NodeSettings(p: InspectorProps & { node: NativeNode }) {
   const { doc, frame, node: n, act } = p, dis = n.locked, b = frameLocalBox(frame, n);
   const style = (s: StylePatch) => act("Style", () => setStyle(doc, [n.id], s, LOCAL));
-  const box = (patch: Partial<typeof b>) => { const next = { ...b, ...patch }; act("Move", () => setBounds(doc, n.id, { ...toWorld(frame, next.left, next.top, next.width, next.height), width: next.width, height: next.height }, LOCAL)); };
+  // the fields show the size on screen; the layer stores it before its scale, at least 1, and a move leaves it alone
+  const box = (patch: Partial<typeof b>) => {
+    const next = { ...b, ...patch }, size: { width?: number; height?: number } = {};
+    for (const [k, scale] of [["width", Math.abs(n.scaleX || 1)], ["height", Math.abs(n.scaleY || 1)]] as const) if (patch[k] !== undefined) { size[k] = Math.min(WORLD_LIMIT, Math.max(1, patch[k] / scale)); next[k] = size[k] * scale; }
+    act("Move", () => setBounds(doc, n.id, { ...toWorld(frame, next.left, next.top, next.width, next.height), ...size }, LOCAL));
+  };
   const posFields: readonly [string, string, number, number, keyof typeof b][] = [["x", "X", b.left, -FRAME_EDGE_MAX, "left"], ["y", "Y", b.top, -FRAME_EDGE_MAX, "top"], ["w", "W", b.width, 1, "width"], ["h", "H", b.height, 1, "height"]];
   return (
     <>
