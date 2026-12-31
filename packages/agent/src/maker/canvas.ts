@@ -9,7 +9,7 @@ import { bandOf } from "../placement";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { allowNonGrow, apiFetch, assertEditableIds, currentCanvas, editRefusal, flushed, MAX_VIEW_CALLS, needCanvas, origin } from "./http";
+import { allowNonGrow, apiFetch, assertEditableIds, currentCanvas, editRefusal, flushed, MAX_VIEW_CALLS, needCanvas, origin, runLimitUsed } from "./http";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "add_elements" | "reorder_layers" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
 const r = Math.round, CLIP = 200;
@@ -21,7 +21,7 @@ function takeNodes(ctx: ToolContext, n: number, unit?: string): (unused: number)
   const used = (ctx.budget.maker ??= {}), next = (used.nodes ?? 0) + n;
   if (next > MAKER_RUN_CAPS.nodes) {
     const left = MAKER_RUN_CAPS.nodes - (used.nodes ?? 0);
-    throw new ToolError(left > 0 ? `this run has ${left} of its ${MAKER_RUN_CAPS.nodes} nodes left; ${unit ? `send at most ${left} ${unit}` : `this call needs ${n}`}` : `this run has used its nodes limit (${MAKER_RUN_CAPS.nodes})`);
+    throw new ToolError(left > 0 ? `this run has ${left} of its ${MAKER_RUN_CAPS.nodes} nodes left; ${unit ? `send at most ${left} ${unit}` : `this call needs ${n}`}` : runLimitUsed("nodes"));
   }
   used.nodes = next;
   return (unused) => { used.nodes = Math.max(0, (used.nodes ?? 0) - unused); };

@@ -175,9 +175,12 @@ export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly stri
   const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
 }
+/** A limit lasts for the whole run, so a refusal says so: agents sent the same call again, four times in one run. */
+export const runLimitUsed = (key: keyof typeof MAKER_RUN_CAPS): string =>
+  `this run has used its ${key} limit (${MAKER_RUN_CAPS[key]}${key === "exports" ? ", shared by export_frame and save_make" : ""}). The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone`;
 export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
   const used = (ctx.budget.maker ??= {}), next = (used[key] ?? 0) + n;
-  if (next > MAKER_RUN_CAPS[key]) throw new ToolError(`this run has used its ${key} limit (${MAKER_RUN_CAPS[key]})`);
+  if (next > MAKER_RUN_CAPS[key]) throw new ToolError(runLimitUsed(key));
   used[key] = next;
 }
 export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
