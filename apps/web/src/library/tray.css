@@ -2,10 +2,27 @@
   container: browse / inline-size;
   --bar-height: calc(18px + 4rem);
   --bar-edge: 1rem;
+  --nav-travel: calc(var(--bar-height) + 2px);
   --mode-size: var(--spacing-control-sm);
   --modes: calc(3 * var(--mode-size));
   @media (min-width: 600px) { --bar-edge: var(--page-margin); }
   @media (max-width: 639px), (pointer: coarse) { --mode-size: var(--spacing-control-lg); }
+}
+/* The grid controls overlap the nav but live in main. Move the whole stack together. */
+.browse-shell:has(.browse-tray:not([data-closed])) { --nav-travel: calc(var(--bar-height) + 60px); }
+.inbox-actions { top: var(--nav-travel); }
+.browse-nav[data-hidden] ~ main .inbox-actions { top: 0; }
+.browse-nav[data-hidden],
+.browse-nav[data-hidden] ~ main :is(.tray-triggers, .tray-panel) {
+  translate: 0 calc(-1 * var(--nav-travel));
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .browse-nav, .tray-triggers, .tray-panel {
+    transition: translate var(--motion-hover) var(--motion-ease), opacity var(--motion-row) var(--motion-ease);
+  }
+  .inbox-actions { transition: top var(--motion-hover) var(--motion-ease); }
 }
 .browse-bar, .tray-panel {
   background-color: rgb(var(--gray-900) / 90%);

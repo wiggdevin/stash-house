@@ -116,7 +116,7 @@ function Queue({ hidden, switched, switchView, history, remember }: { hidden: bo
       <h1 className="text-3xl">{hidden ? "Dismissed" : "Inbox"}{!!q.data?.pageInfo.total && <span className="text-muted-foreground"> {q.data.pageInfo.total}</span>}</h1>
       <Button variant="quiet" className="-mr-4" autoFocus={switched} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${q.data?.dismissed ?? "…"}`}</Button>
     </header>
-    <div className="sticky top-[84px] z-10 flex flex-wrap items-center gap-float bg-page/95 py-1 backdrop-blur">
+    <div className="inbox-actions sticky z-10 flex flex-wrap items-center gap-float bg-page/95 py-1 backdrop-blur">
       {!!entries.length && <Tooltip label="Clear selection" shortcut={selected.length ? "Escape" : undefined} muted={!selected.length}>
         <Button ref={all} variant="quiet" className="-ml-4" onClick={() => select(selected.length ? [] : entries.map(e => e.item.id))}>{selected.length ? `Deselect ${selected.length}` : "Select all shown"}</Button>
       </Tooltip>}
