@@ -90,6 +90,12 @@ describe("snapping in CanvasHost (N5)", () => {
     const x = (screen.getByTestId("maker-node-x") as HTMLInputElement).value;
     type("maker-node-w", "1");
     expect(boxOf(doc, box)).toMatchObject({ width: 1, height: 100 });
+    // asked again, the field still shows the width it has, and the next edit is not taken for someone else's
+    const w = () => (screen.getByTestId("maker-node-w") as HTMLInputElement).value;
+    type("maker-node-w", "1"); expect(w()).toBe("4");
+    type("maker-node-w", "40"); expect(w()).toBe("40");
+    expect(boxOf(doc, box)).toMatchObject({ width: 10, height: 100 });
+    type("maker-node-w", "4");
     expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
   });
   it("moving or widening a thin line does not thicken it", () => {

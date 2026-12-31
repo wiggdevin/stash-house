@@ -235,7 +235,9 @@ function NodeSettings(p: InspectorProps & { node: NativeNode }) {
     for (const [k, scale] of [["width", Math.abs(n.scaleX || 1)], ["height", Math.abs(n.scaleY || 1)]] as const) if (patch[k] !== undefined) { size[k] = Math.min(WORLD_LIMIT, Math.max(1, patch[k] / scale)); next[k] = size[k] * scale; }
     act("Move", () => setBounds(doc, n.id, { ...toWorld(frame, next.left, next.top, next.width, next.height), ...size }, LOCAL));
   };
-  const posFields: readonly [string, string, number, number, keyof typeof b][] = [["x", "X", b.left, -FRAME_EDGE_MAX, "left"], ["y", "Y", b.top, -FRAME_EDGE_MAX, "top"], ["w", "W", b.width, 1, "width"], ["h", "H", b.height, 1, "height"]];
+  // a layer is stored at least 1 wide, so scaled up it cannot look smaller than its scale
+  const smallest = (scale: number) => Math.max(1, Math.ceil(Math.abs(scale || 1)));
+  const posFields: readonly [string, string, number, number, keyof typeof b][] = [["x", "X", b.left, -FRAME_EDGE_MAX, "left"], ["y", "Y", b.top, -FRAME_EDGE_MAX, "top"], ["w", "W", b.width, smallest(n.scaleX), "width"], ["h", "H", b.height, smallest(n.scaleY), "height"]];
   return (
     <>
       {n.type === "text" && (
