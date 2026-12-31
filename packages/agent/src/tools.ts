@@ -984,17 +984,19 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
         throw new ToolError(`this run may view images at most ${MAX_VIEW_CALLS} times${ifLookLeft(before.siteViewsLeft, "; only the sites and app screens it built can use remaining site views")}`);
       ctx.budget.siteViews = (ctx.budget.siteViews ?? 0) + 1;
     } else ctx.budget.views = used + 1;
-    let out: { images: Json[]; skipped: Json[] };
-    try { out = await call<{ images: Json[]; skipped: Json[] }>(ctx, "/agent/view", post({ frames: frameIds, timesMs: input.timesMs, site: input.site })); }
+    const giveBack = () => { if (site) ctx.budget.siteViews = Math.max(0, (ctx.budget.siteViews ?? 1) - 1); else ctx.budget.views = Math.max(0, (ctx.budget.views ?? 1) - 1); };
+    let out: { images: Json[]; skipped: Json[]; notCounted?: boolean };
+    try { out = await call<{ images: Json[]; skipped: Json[]; notCounted?: boolean }>(ctx, "/agent/view", post({ frames: frameIds, timesMs: input.timesMs, site: input.site })); }
     catch (e) {
-      if (e instanceof HttpToolError && (e.status === 400 || e.status === 403)) { if (site) ctx.budget.siteViews = Math.max(0, (ctx.budget.siteViews ?? 1) - 1); else ctx.budget.views = Math.max(0, (ctx.budget.views ?? 1) - 1); }
+      if (e instanceof HttpToolError && (e.status === 400 || e.status === 403)) giveBack();
       throw e;
     }
+    if (out.notCounted === true) giveBack();
     const images = (Array.isArray(out.images) ? out.images : []).filter((i) => typeof i.data === "string" && i.mimeType === "image/jpeg");
     const balance = makerSite.viewBalance(ctx), looksAt = (id: string) => balance.viewsLeft || (makerSite.builtHere(ctx, id) ? balance.siteViewsLeft : 0);
     const skipped = (Array.isArray(out.skipped) ? out.skipped : []).slice(0, 3).map((k) => ({ frameId: k.frameId, reason: clip(worded(k, looksAt(k.frameId)).reason, SKIP_REASON_MAX) }));
     if (input.site && images.some((i) => !i.site)) { images.length = 0; skipped.push({ frameId: frameIds[0], reason: "This connection did not verify the site position. No image shown." }); }
-    const meta = { ...balance, note: frameNote(images.length, skipped.length, inView?.more ?? 0, balance.viewsLeft, !!input.timesMs), shown: images.map((i) => ({ frameId: i.frameId, name: clip(i.name, 200), width: i.width, height: i.height, frameTimesMs: i.frameTimesMs, ...(i.site ? { site: i.site } : {}) })), skipped };
+    const meta = { ...balance, note: frameNote(images.length, skipped.length, inView?.more ?? 0, balance.viewsLeft, !!input.timesMs) + (out.notCounted === true ? " This look showed nothing, so it was not counted." : ""), shown: images.map((i) => ({ frameId: i.frameId, name: clip(i.name, 200), width: i.width, height: i.height, frameTimesMs: i.frameTimesMs, ...(i.site ? { site: i.site } : {}) })), skipped };
     return new ImageResult(meta, images.map((i) => ({ data: i.data as string, mimeType: "image/jpeg" as const })));
   },
   async get_board(ctx, input) {

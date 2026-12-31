@@ -86,7 +86,8 @@ describe("hints to look again", () => {
       const said = (from: { images?: object[]; shown?: object[]; skipped: { reason: string }[] }) => from.skipped[0]?.reason ?? ((from.images ?? from.shown)![0] as { motion: { reason: string } }).motion.reason;
       // A reader that knows only `reason` gets the plain fact, whatever is left.
       expect(said(answer!)).toBe(fact);
-      expect(said(meta as never)).toBe(left ? `${fact}. ${again}` : fact);
+      // A look that failed to render is given back, so there is always one left to take.
+      expect(said(meta as never)).toBe(left || (answer as { notCounted?: true }).notCounted ? `${fact}. ${again}` : fact);
       expect(JSON.stringify(meta)).not.toContain('"again"');
     }
   });

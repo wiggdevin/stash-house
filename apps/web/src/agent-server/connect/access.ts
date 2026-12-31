@@ -52,7 +52,9 @@ export function connectionAccess(req: Request, c: BrokerConnection, api: string)
         if (!canvasId || !c.seeImages || c.kind !== "mcp") return denied();
         const body = JSON.parse(String(init?.body)), stamp = Date.now();
         c.usage.views.push(stamp); c.spent.views++;
-        const run: LiveRun = { runId: c.id, agentName: "byoa." + c.id, conversationId: c.id, scope: scopeKey(c.scope), storeScope: personalScope(), tools: new Set(["view_items", "view_frame"]), allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), push() {}, canvasSiteReads: true };
+        const run: LiveRun = { runId: c.id, agentName: "byoa." + c.id, conversationId: c.id, scope: scopeKey(c.scope), storeScope: personalScope(), tools: new Set(["view_items", "view_frame"]), allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), push() {}, canvasSiteReads: true,
+          // Its looks are counted above, not on this run, so none may be reported as given back.
+          freeLooks: Infinity };
         siteReviews(run).frames = c.siteReviews;
         const signal = AbortSignal.any([req.signal, AbortSignal.timeout(Math.max(0, c.expires - Date.now()))]);
         try {
