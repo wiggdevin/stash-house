@@ -1,4 +1,4 @@
-import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, strandedByRemoval, type LayerSourceItem, type NodeRemovalInverse, type OpOrigin, type ReferencePatch, type UpdateCheckOptions } from "@stash/doc";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, explodeProblem, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, strandedByRemoval, type LayerSourceItem, type NodeRemovalInverse, type OpOrigin, type ReferencePatch, type UpdateCheckOptions } from "@stash/doc";
 import { frictionInstructions, MAKER_RUN_CAPS, mediaUrl, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -199,7 +199,7 @@ export class ReferenceReader {
 const compactNode = (n: CanvasItemNode, me: OpOrigin, refs: ReferenceReader) => ({
   id: n.id, type: "item", itemId: n.itemId, itemKind: n.itemKind, part: n.part, name: clip(n.name, 200),
   x: n.left, y: n.top, width: n.width, height: n.height, parentId: n.parentId ?? null, display: n.display,
-  explodable: Array.isArray((n as Json).parts) && (n as Json).parts.length > 0, mine: n.createdBy === me,
+  explodable: explodeProblem(n) === null, mine: n.createdBy === me,
   ...(n.genStatus ? { genStatus: n.genStatus, genJobId: n.genJobId ?? null, genError: n.genError ?? null } : {}), ...refs.fields(n as Json),
 });
 const cardBase = (v: ReturnType<typeof cardView>, me: OpOrigin) => ({
@@ -814,6 +814,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const doc = needCanvas(ctx);
     if (!root(doc, "artboards").has(input.nodeId)) throw new ToolError(`node ${input.nodeId} not found`);
     assertEditable(ctx, doc, [input.nodeId]);
+    const problem = explodeProblem(mapJson(doc, "artboards", input.nodeId) ?? {});
+    if (problem) throw new ToolError(`node ${input.nodeId} cannot be exploded: ${problem}. Nothing was changed.`, { failure: { code: "structure" } });
     let parts: string[];
     try { parts = runWithCanvasCap(ctx, doc, (t) => explode(t, input.nodeId, origin(ctx)), allowNonGrow); }
     catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(`node ${input.nodeId} cannot be exploded`); }
