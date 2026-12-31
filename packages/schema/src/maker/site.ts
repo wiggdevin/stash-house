@@ -91,10 +91,10 @@ export const SiteSectionKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/
 export const SITE_SECTION_ATTR = "data-stash-section";
 
 const stashId = z.string().regex(STASH_ID_PATTERN);
-const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX);
 const CLASS_LIMIT = `a class name has at most ${SITE_CLASS_TOKEN_MAX} characters; split a longer value over [--part:...] and var(--part)`;
 /** What the sanitizer strips, said where the HTML is written: a tool's own text has no room left for it. */
-const SITE_HTML_RULES = `tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed: draw with CSS or use a stash image. Another text tag (dl, table, details) loses its tag and keeps its words. ${CLASS_LIMIT}`;
+const SITE_HTML_RULES = `tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed: draw with CSS or use a stash image. dl, table and details lose the tag and keep their words. ${CLASS_LIMIT}`;
+const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX).describe(`same HTML rules as a build_site section; ${CLASS_LIMIT}`);
 const secName = trimStr(80);
 const pageStr = str(40);
 const tagStr = z.string().regex(/^[a-z][a-z0-9]{0,11}$/);
