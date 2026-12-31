@@ -1,6 +1,7 @@
 import { createCanvasDoc, createFrame, LOCAL, setFrameMake, setLocked, showSitePages } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_READ_THEME_MAX_BYTES, type SiteReadThemed as SiteRead } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_READ_THEME_MAX_BYTES, describeFailure, type SiteReadThemed as SiteRead } from "@stash/schema";
 import { describe, expect, it } from "vitest";
+import { failureOf } from "../src/errors";
 import { cappedRead, descriptions, handlers as H, SITE_CHANGE_BODY_MAX } from "../src/maker/site";
 import { registeredTools } from "../src/mcp-main";
 import { TOOL_HANDLERS as T } from "../src/tools";
@@ -110,14 +111,17 @@ describe("read_site and change_site", () => {
       const bare = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 3000, y: 0 }, LOCAL);
       const [view] = showSitePages(doc, frame, [{ path: "about", title: "About" }], LOCAL);
       const run = (ctx: any, frameId: string) => (tool === "read_site" ? H.read_site(ctx, { frameId }) : H.change_site(ctx, { frameId, expectRev: 3, ops: OPS }));
-      for (const [fid, sel] of [[frame, []], [bare, [bare]], [view!, [view!]]] as [string, string[]][]) {
+      const codeOf = (p: Promise<unknown>) => p.then(() => "ok", (e) => describeFailure(tool, failureOf(e)).code);
+      for (const [fid, sel, why, code] of [[frame, [], `node ${frame} was not made by this agent and is not selected`, "not_editable"], [bare, [bare], "it has no site yet; build_site makes one", "not_built"], [view!, [view!], "it is a page view; use the site's own frame", "wrong_node_type"], ["gone", [], "it is not on this canvas; get_canvas lists the frames", "frame_not_found"]] as [string, string[], string, string][]) {
         const c = makeTestCtx({ canvas: doc, selected: sel, routes: okRoutes(frame) });
-        await expect(run(c.ctx, fid)).rejects.toThrow(/not the unlocked own frame/);
+        await expect(run(c.ctx, fid)).rejects.toThrow(`or the user selected: ${why}. Nothing was `);
+        expect(await codeOf(run(c.ctx, fid))).toBe(code);
         expect(c.calls).toEqual([]);
       }
       setLocked(doc, [frame], true, LOCAL);
       const lk = makeTestCtx({ canvas: doc, selected: [frame], routes: okRoutes(frame) });
-      await expect(run(lk.ctx, frame)).rejects.toThrow(/not the unlocked own frame/);
+      await expect(run(lk.ctx, frame)).rejects.toThrow(`or the user selected: node ${frame} is locked. Nothing was `);
+      expect(await codeOf(run(lk.ctx, frame))).toBe("locked");
       expect(lk.calls).toEqual([]);
     }
 

@@ -404,7 +404,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     let cause: unknown; // the check that failed, for the log; the reply stays the same
     const failed = (e: unknown) => { cause = e; };
     const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId, failed) : null);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"), { cause });
+    if (!site) throw notOwner(ctx, input.frameId, "Nothing was read", cause);
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
@@ -418,7 +418,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
   async change_site(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
     const site = await selectedSite(ctx, input.frameId);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    if (!site) throw notOwner(ctx, input.frameId, "Nothing was changed");
     const { ops, problems } = expandRowOps(input.ops, new Set(site.pages.map((p) => p.path)));
     const body = { expectRev: input.expectRev, ops }, bytes = Buffer.byteLength(JSON.stringify(body));
     if (problems.length) {
@@ -426,7 +426,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       throw new ToolError(`change_site refused, nothing was changed: ${problems.join("; ")}.`);
     }
     if (bytes > SITE_CHANGE_BODY_MAX) throw new ToolError(`the change is ${bytes} bytes; one change_site call takes at most ${SITE_CHANGE_BODY_MAX} bytes (1 MiB). Nothing was changed.`);
-    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw notOwner(ctx, input.frameId, "Nothing was changed");
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
       ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
@@ -447,8 +447,16 @@ function expandRowOps(ops: readonly SiteAgentWriteOp[], pages: ReadonlySet<strin
   });
   return { ops: out, problems };
 }
-const notOwner = (frameId: string, nothing: string) =>
-  `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
+/** Why a site tool may not use this frame: the one cause that holds, so the next call can be right, never a frame's name or text. */
+function notOwner(ctx: ToolContext, frameId: string, nothing: string, cause?: unknown): ToolError {
+  const f = ctx.canvas ? getFrame(ctx.canvas, frameId) : null;
+  const [why, code] = !f ? ["it is not on this canvas; get_canvas lists the frames", "frame_not_found"]
+    : isSitePageView(f) ? ["it is a page view; use the site's own frame", "wrong_node_type"]
+    : f.makeType !== "site" ? ["it is not a site frame", "wrong_node_type"]
+    : !f.makeId ? ["it has no site yet; build_site makes one", "not_built"]
+    : [siteEditRefusal(ctx, ctx.canvas!, frameId) ?? "its site could not be read or changed meanwhile; try once more", undefined];
+  return new ToolError(`frame ${frameId} is not the unlocked own frame of a built site you made or the user selected: ${why}. ${nothing}.`, { cause, failure: { code } });
+}
 export function cappedRead(read: SiteReadThemed, exact = false): string {
   type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
   const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page", i }));
