@@ -163,6 +163,62 @@ describe("CanvasList", () => {
   const authority = { mode: "open", workspaceId: "test", userId: "test" } as const;
   const recent = { id: "night", title: "Night Drive", createdAt: "2026-12-18T01:00:00Z", makes: 2 };
   const older = { id: "field", title: "Field Notes", createdAt: "2026-11-15T12:00:00Z", makes: 0 };
+  const pictures = ["/media/store/loop.gif", ...Array.from({ length: 6 }, (_, i) => `/media/library/${i}.jpg`)];
+
+  it.each([
+    [0, 0, 1, 1], [1, 1, 1, 1], [2, 2, 2, 1], [3, 3, 3, 2],
+    [4, 3, 3, 2], [5, 3, 3, 2], [6, 6, 3, 3], [7, 6, 3, 3],
+  ] as const)("lays out %i covers in the same clipped 4:3 box", (total, shown, cols, rows) => {
+    render(<CanvasList initial={[{ ...recent, covers: pictures.slice(0, total) }]} authority={authority} />);
+    const grid = screen.getByRole("link", { name: recent.title }).firstElementChild;
+    if (!grid) throw new Error("Missing collage");
+    for (const token of ["aspect-[4/3]", "rounded-grid", "overflow-hidden", "bg-placeholder", `grid-cols-${cols}`, `grid-rows-${rows}`]) {
+      expect(grid.classList.contains(token)).toBe(true);
+    }
+    const images = [...grid.querySelectorAll("img")];
+    expect(images.map((img) => img.dataset.original)).toEqual(pictures.slice(0, shown));
+    images.forEach((img, i) => {
+      expect(img.parentElement?.classList.contains("col-span-2")).toBe(i === 0 && shown >= 3);
+      expect(img.parentElement?.classList.contains("row-span-2")).toBe(i === 0 && shown >= 3);
+      expect([img.getAttribute("loading"), img.getAttribute("alt"), img.classList.contains("object-cover")]).toEqual(["lazy", "", true]);
+      expect(img.sizes).toMatch(/^auto, /);
+      expect(img.src).toContain("?w=");
+      expect(img.srcset).toContain("?w=");
+    });
+    if (shown >= 3) expect(images[0]?.sizes).not.toBe(images[1]?.sizes);
+  });
+
+  it("keeps the layout while trying the original and reflows only if that also fails", () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
+    render(<CanvasList initial={[{ ...recent, covers: pictures.slice(0, 6) }]} authority={authority} />);
+    const link = screen.getByRole("link", { name: recent.title });
+    const images = () => [...link.querySelectorAll("img")];
+    expect(images()[0]?.src).toContain("&still=1");
+    for (const next of [3, 3, 3, 2, 1, 0]) {
+      const before = images();
+      const first = before[0];
+      if (!first) throw new Error("Collage emptied too early");
+      expect(first.src).toContain("?w=");
+      fireEvent.error(first);
+      expect(images()).toEqual(before);
+      expect(first.getAttribute("src")).toBe(first.dataset.original);
+      expect(first.hasAttribute("srcset")).toBe(false);
+      fireEvent.error(first);
+      expect(images()).toHaveLength(next);
+      expect(images()).not.toContain(first);
+    }
+  });
+
+  it("keeps a long name on one line with a separate delete action and full accessible labels", () => {
+    const title = "A long name ".repeat(16).trim();
+    render(<CanvasList initial={[{ ...recent, title }]} authority={authority} />);
+    const link = screen.getByRole("link", { name: title });
+    const button = screen.getByRole("button", { name: `Delete ${title}` });
+    expect(within(link).getByTitle(title).classList.contains("truncate")).toBe(true);
+    expect([link.id, link.getAttribute("aria-describedby")]).toEqual(["canvas-night", "meta-night"]);
+    expect(button.closest("a")).toBeNull();
+    expect(button.classList.contains("w-11") && button.classList.contains("ui-lg")).toBe(true);
+  });
 
   it("creates canvas, renders dates/counts, and cancels delete with focus return", async () => {
     const req = vi.fn(async () => Response.json({ id: "new-id" }, { status: 201 }));
