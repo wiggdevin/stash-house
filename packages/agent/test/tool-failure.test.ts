@@ -142,4 +142,20 @@ describe("why a tool failed", () => {
     expect(describeFailure("add_layer", `frame https://x.test/?q=(${hex}) not found`).reason).toBe("Frame not found");
     expect(describeFailure("add_layer", { status: 500, message: "item test is locked not found" }).code).toBe("internal");
   });
+  it("tells an agent that sent a board's name which id to send", async () => {
+    const boards = [{ id: "b_1", title: "Night Sport" }, { id: "b_2", title: "Moods" }, { id: "b_3", title: "moods " }];
+    const refusal = async (tool: "get_board" | "search_library", board: string, list: [number, unknown] = [200, { boards }]) => {
+      const { ctx, calls } = makeTestCtx({ routes: { "GET /boards": () => list, "GET /items": () => [404, { error: "unknown board" }], [`GET /boards/${encodeURIComponent(board)}`]: () => [404, { error: "unknown board" }] } });
+      const run = tool === "get_board" ? TOOL_HANDLERS.get_board(ctx, { boardId: board }) : TOOL_HANDLERS.search_library(ctx, { board });
+      const error = await run.then(() => null, (e: unknown) => e);
+      expect(describeFailure(tool, failureOf(error))).toMatchObject({ code: "not_found", status: 404 });
+      expect(calls).toHaveLength(2);
+      return (error as Error).message;
+    };
+    for (const tool of ["get_board", "search_library"] as const) {
+      expect(await refusal(tool, "night sport")).toBe("unknown board: no board has the id you gave. That is a board's name; its id is b_1. Call again with that id.");
+      expect(await refusal(tool, "Moods")).toContain("the name of 2 boards, with ids b_2, b_3.");
+      for (const list of [undefined, [500, { error: "x" }]] as ([number, unknown] | undefined)[]) expect(await refusal(tool, "nope", list)).toBe("unknown board: no board has the id you gave. Call list_boards for the ids.");
+    }
+  });
 });
