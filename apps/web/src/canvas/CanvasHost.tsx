@@ -16,7 +16,7 @@ import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Check, Circle, Film, Layers, Library, ListChecks, Lock, LockOpen,
-  Magnet, Maximize2, Minus, PanelBottom, PanelLeft, Pipette, Plus, RotateCcw, Scissors, Slash, Sparkles, Square, StickyNote, Trash2, Type, Unlink,
+  Magnet, Maximize2, Minus, PanelBottom, PanelLeft, PanelRight, PanelTop, Pipette, Plus, RotateCcw, Scissors, Slash, Sparkles, Square, StickyNote, Trash2, Type, Unlink,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type * as Y from "yjs";
@@ -83,10 +83,10 @@ import { ReferenceEditor } from "./ReferenceEditor";
 import { dropOnGroup, groupAt, GroupOutline, SelectionTools, titleInView } from "./ReferenceGroups";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { scriptApi } from "./script-api";
-import { CanvasRail, ChromeToolIcon, CustomRailTool, RailButton } from "./sidebar/CanvasRail";
+import { CanvasRail, ChromeToolIcon, CustomRailTool, RailButton, ZoomScrubButton } from "./sidebar/CanvasRail";
 import { CanvasSidebar } from "./sidebar/CanvasSidebar";
 import { RailMoreMenu, type MoreItem } from "./sidebar/RailMoreMenu";
-import { readRailPosition, writeRailPosition, type RailPosition } from "./sidebar/state";
+import { readRailOffset, readRailPosition, writeRailOffset, writeRailPosition, type RailEdge, type RailPosition } from "./sidebar/state";
 import { useCanvasSidebar } from "./sidebar/useCanvasSidebar";
 import { canvasEmpty, statusLabel } from "./status-label";
 import { cacheFromItem, cacheFromSummary, summaryFromItem } from "./summary";
@@ -190,6 +190,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const [hoveredLayers, setHoveredLayers] = useState<string[]>([]), [highlighted, setHighlighted] = useState<string[]>([]);
   const [uploading, setUploading] = useState<{ id: number; files: number; waiting: boolean }[]>([]), [dragOut, setDragOut] = useState<string[]>([]);
   const [motionReading, setMotionReading] = useState(false), [position, setPosition] = useState<RailPosition | null>(null);
+  const [railOffset, setRailOffset] = useState<number | null>(null);
   const [dockPinned, setDockPinned] = useState(false), [inspectWins, setInspectWins] = useState(false), [dockClose, setDockClose] = useState(0);
 
   const pressedNode = useRef<string | null>(null), known = useRef(new Map<string, ItemSummary>()), drag = useRef<Drag | null>(null);
@@ -342,16 +343,26 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
   // ---------- chrome & responsive layout ----------
   const narrow = size.width < NARROW_PX, sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow }), hideSidebar = sidebar.hide;
-  useLayoutEffect(() => setPosition(readRailPosition()), []);
-  const horizontal = position === "bottom", collapsed = position === "collapsed", railW = horizontal || collapsed ? 0 : railWidth(narrow);
-  const phoneLeft = (collapsed ? 44 : railW) + 8, railH = horizontal ? BOTTOM_RAIL_HEIGHT : 0;
-  const moveRail = (next: RailPosition) => { writeRailPosition(next); setPosition(next); };
+  useLayoutEffect(() => { setPosition(readRailPosition()); setRailOffset(readRailOffset()); }, []);
+  const railPos: RailPosition = position ?? "left";
+  const horizontal = railPos === "bottom" || railPos === "top", collapsed = railPos === "collapsed";
+  const railW = railPos === "left" ? railWidth(narrow) : 0;
+  const railRightW = railPos === "right" ? railWidth(narrow) : 0;
+  const phoneLeft = (collapsed ? 44 : railW) + 8, railH = railPos === "bottom" ? BOTTOM_RAIL_HEIGHT : 0;
+  const moveRail = (next: RailPosition, nextOffset: number | null = null) => {
+    writeRailPosition(next);
+    setPosition(next);
+    if (next !== "collapsed") {
+      writeRailOffset(nextOffset);
+      setRailOffset(nextOffset);
+    }
+  };
   const fonts = useLibraryFonts(maker.frames.length > 0), chromeM = useChrome(hostRef), canvasChrome = useCanvasChrome(canvasId);
-  const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0, chatW = narrow ? 0 : Math.max(chromeM.chatWidth, pinColumn);
+  const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0, rightReserve = pinColumn + railRightW, chatW = narrow ? 0 : Math.max(chromeM.chatWidth, pinColumn) + railRightW;
   const layoutFor = (makeType: string | null, docked: boolean, leftWidth: number, chatWidth = chatW) =>
     dockLayout(size, { docked, panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS], chatWidth, chrome: chromeM.chrome, railHeight: railH, leftWidth });
   const sidebarRight = (makeType: string | null, inspector: boolean) =>
-    narrow ? 0 : pinColumn + (inspector && !(dockPinned && !inspectWins) ? layoutFor(makeType, true, 0, 0).fitRight : 0);
+    narrow ? 0 : rightReserve + (inspector && !(dockPinned && !inspectWins) ? layoutFor(makeType, true, 0, 0).fitRight : 0);
   const fitSidebar = (right: number) => sidebarFit({ viewport: size.width - railW, right, width: sidebar.width, open: sidebar.open, narrow, min: TRAY_WIDTH.min });
   const onDockPinned = useCallback((p: boolean) => { setDockPinned(p); if (p) setInspectWins(false); }, []);
   const onDockOpen = useCallback((o: boolean) => { if (o) setInspectWins(false); if (o && cbRef.current.narrow) { hideSidebar(false); setInspectorOpen(false); } }, [hideSidebar]);
@@ -359,7 +370,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const inspectorYielded = !!panelFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
   const sideFit = fitSidebar(sidebarRight(panelFrame?.makeType ?? null, !!panelFrame)), leftW = railW + sideFit.reserve, sidebarSheet = sideFit.mode === "sheet";
   const layout = { ...(inspectorYielded ? layoutFor(panelFrame?.makeType ?? null, false, 0) : dockedLayout), fitLeft: leftW };
-  const inspectorDock = inspectorYielded && dockPinned ? { ...layout, right: Math.max(layout.right, DOCK_GAP + PIN_WIDTH) } : layout;
+  const inspectorDock = inspectorYielded && dockPinned ? { ...layout, right: Math.max(layout.right, DOCK_GAP + PIN_WIDTH + railRightW) } : layout;
   const statusRight = inspectorYielded ? inspectorDock.right + INSPECT_CHIP_WIDTH + DOCK_GAP : layout.statusRight;
   const reduceMotion = useReducedMotion(), slide = { duration: reduceMotion ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] as const };
   const sheetOpen = narrow && !!panelFrame && inspectorOpen, phoneInspect = narrow && !!panelFrame && !inspectorOpen;
@@ -462,7 +473,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     known.current.set(s.id, s);
     return ops.placeItem(doc, { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, cache: cacheFromSummary(s), part: opts?.part ?? null, display: opts?.display }, origin);
   }, [doc]);
-  const centreX = toolbarCentre(size.width, leftW, pinColumn), centreY = (size.height - railH - (narrow ? PHONE_RAIL_BOTTOM : 0)) / 2;
+  const centreX = toolbarCentre(size.width, leftW, rightReserve), centreY = (size.height - railH - (narrow ? PHONE_RAIL_BOTTOM : 0)) / 2;
   const started = useRef(!!initialViewport);
   useLayoutEffect(() => { if (!started.current && position && size !== FALLBACK_SIZE) { started.current = true; setVp({ x: centreX, y: centreY, zoom: 1 }); } }, [position, size, centreX, centreY]);
   const viewCentre = useCallback(() => screenToWorld(vpRef.current, { x: centreX, y: centreY }), [centreX, centreY]);
@@ -1740,7 +1751,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return !narrow ? <Tool key={key} name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}><Minus className="size-4" aria-hidden /></Tool> : null;
       case "zoom":
         return !(narrow && (sheetOpen || horizontal)) ? (
-          <RailButton key={key} data-testid="canvas-tool-zoom" label={`Zoom ${zoomPct}%, fit to content`} onClick={fit} className="text-xs tabular-nums">{zoomPct}%</RailButton>
+          <ZoomScrubButton
+            key={key}
+            zoom={vp.zoom}
+            zoomPct={zoomPct}
+            horizontal={horizontal}
+            onZoom={(next) => setVp((v) => zoomAt(v, clampZoom(next), { x: centreX, y: centreY }))}
+            onFit={fit}
+          />
         ) : null;
       case "zoom-in":
         return !narrow ? <Tool key={key} name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}><Plus className="size-4" aria-hidden /></Tool> : null;
@@ -1860,11 +1878,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     >
       <CanvasDots viewport={vp} />
       <CanvasRail
+        position={railPos} offset={railOffset} onMoveRail={(edge: RailEdge, off: number | null) => moveRail(edge, off)} rightOffset={pinColumn}
         model={sidebar} narrow={narrow} bottom={railBottom} horizontal={horizontal} collapsed={collapsed} columnWidth={sideFit.reserve} navLayout={navLayout}
         onToggleRail={() => moveRail(collapsed ? "left" : "collapsed")} room={narrow && !horizontal ? railRoom : Infinity}
-        settings={<RailMoreMenu settings side={railW} items={[
-          { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: !horizontal, onClick: () => moveRail("left") },
-          { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: horizontal, onClick: () => moveRail("bottom") },
+        settings={<RailMoreMenu settings side={railW || railWidth(narrow)} items={[
+          { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: railPos === "left", onClick: () => moveRail("left", null) },
+          { name: "rail-right", label: "Right", icon: <PanelRight />, radio: true, checked: railPos === "right", onClick: () => moveRail("right", null) },
+          { name: "rail-top", label: "Top", icon: <PanelTop />, radio: true, checked: railPos === "top", onClick: () => moveRail("top", null) },
+          { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: railPos === "bottom", onClick: () => moveRail("bottom", null) },
           { name: "settings-snap", label: snapLabel, text: "Snap", keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
           { name: "restore-toolbar", label: "Restore default toolbar", icon: <RotateCcw className="size-4" />, onClick: () => void canvasChrome.resetChrome().catch((err) => setError(`Restore toolbar: ${errMsg(err)}`)) },
         ]} />}
@@ -1944,7 +1965,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       {fonts.css && <style data-testid="maker-font-faces">{fonts.css}</style>}
 
       {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
-        <SelectionTools left={leftW} right={pinColumn} count={sel.length} selecting={selecting} toggle={() => setSelecting(!selecting)}
+        <SelectionTools left={leftW} right={rightReserve} count={sel.length} selecting={selecting} toggle={() => setSelecting(!selecting)}
           group={!selecting && selectedMaker?.type === "layer" ? undefined : makeGroup} note={reference && !selecting ? () => openReference(reference.id) : undefined}
           replace={one && !selecting && !replaceItemProblem(doc, one.id) ? () => openReference(one.id, true) : undefined} attachedPart={attachedPart}
           remove={groupedSelection && !setGroupProblem(doc, sel, null) ? () => !refuseHeld("Remove") && run("Remove", () => setGroup(doc, sel, null, LOCAL)) : undefined} />

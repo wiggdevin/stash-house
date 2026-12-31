@@ -49,7 +49,7 @@ function sectionOf(state: SiteState, page: string, key: string): StructureSectio
 export function structureTarget({ entry, canvasId, frame, state, showing, read }: { entry: SelectionEntry | null; canvasId: string; frame: FrameNode; state: SiteState | null; showing: string | null; read?: SiteRead }): StructureTarget | null {
   if (!entry?.where || !offersStructure(frame, state, showing) || frame.makeId !== entry.selection.makeId || !matchesCanvasPick(entry, state!, showing!, canvasId, frame.id)) return null;
   const { selection, where } = entry, info = state!.pages.find((p) => p.path === showing);
-  if (!info) return null;
+  if (!info || !selection.stashId) return null;
   return {
     seq: entry.seq, makeId: selection.makeId, rev: selection.rev, page: selection.page, pageTitle: info.title || info.path,
     stashId: selection.stashId, tag: selection.tag, text: selection.text, shared: where.shared,

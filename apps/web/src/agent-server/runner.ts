@@ -201,6 +201,9 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
     ...(req.attachments?.length ? [ATTACHMENT_RULE] : []),
     ...(hasRefs ? [REFS_RULE] : []),
     "`context.picks` lists items the user picked in the tray, each with a role: use `background` picks as a frame's background layer and `component` picks as layers or references inside it.\n`context.siteSelection`, when present, is the site element the user clicked in a site preview (makeId, rev, page, stashId). When his message asks to change \"this\" text, link or alt text, call edit_site with that makeId, rev and stashId; for a structural change around it, use read_site and change_site on the selected site frame.",
+    ...(req.context.siteSelection?.region || req.context.siteSelection?.device
+      ? ["`context.siteSelection` may include `device` (desktop/tablet/phone) and `region` (document rect, viewport, scrollY, touched sections, overlapping elements from a click-and-drag across an area or seam): for visual, layout, transition, responsive or cross-section changes there, inspect with read_site/view_frame and update with change_site on the selected site frame."]
+      : []),
     vision
       ? "Before you answer a question about the references, or design, generate or remix from them, call view_items on the relevant ones and look at the images. Name the references you used in your reply."
       : "This model cannot see images here and has no view_items tool. Answer from the inspiration digest, get_item and get_canvas (titles, tags, colours, typefaces), say that you answered from those and not from the images, and name the references you used.",

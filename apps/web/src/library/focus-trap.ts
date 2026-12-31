@@ -7,7 +7,7 @@ const pendingOpeners = new WeakMap<HTMLElement, HTMLElement>();
 export const hasOpenTrap = () => traps.length > 0;
 
 function canFocus(el: HTMLElement, root: HTMLElement): boolean {
-  if (el.closest("[inert]")) return false;
+  if (el.hidden || el.closest("[inert], [hidden]")) return false;
   for (let node: HTMLElement | null = el; node && node !== root.parentElement; node = node.parentElement) {
     const s = getComputedStyle(node);
     if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse") return false;

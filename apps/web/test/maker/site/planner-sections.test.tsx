@@ -18,7 +18,15 @@ const chat = vi.hoisted(() => ({
   session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-6" },
   sendChat: vi.fn(),
 }));
-vi.mock("@/agent-ui/store", () => ({ useChatSession: () => chat.session, getSession: () => chat.session, sendChat: chat.sendChat }));
+vi.mock("@/agent-ui/store", async (orig) => ({
+  ...(await orig<typeof import("@/agent-ui/store")>()),
+  useChatSession: () => chat.session,
+  getSession: () => chat.session,
+  sendChat: chat.sendChat,
+  restoreThread: vi.fn(),
+  ensureThreads: vi.fn(),
+  refreshThreads: vi.fn(),
+}));
 vi.mock("@/maker/brand/data", async (orig) => ({
   ...(await orig<typeof import("@/maker/brand/data")>()),
   useItemTitles: (ids: readonly string[]) => new Map(ids.map((id) => [id, `Title ${id}`])),
@@ -573,6 +581,7 @@ describe("Build from plan confirm & rev binding", () => {
     qc.setQueryData(planKey(MAKE), (stored = ROW1));
     qc.setQueryData(siteKey(MAKE), state);
     render(<QueryClientProvider client={qc}><SiteEditor makeId={MAKE} variant={variant} /></QueryClientProvider>);
+    if (variant === "page") fireEvent.click(screen.getByTestId("site-side-tab-details"));
     return qc;
   }
 

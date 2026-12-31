@@ -58,6 +58,16 @@
   --brand-2: 107 94 255;
   --like: 249 24 128;
 
+  /* maker category accents for the canvas Add menu */
+  --maker-site: 56 189 248;
+  --maker-motion: 168 85 247;
+  --maker-storyboard: 251 146 60;
+  --maker-brand: 244 114 182;
+  --maker-app: 52 211 153;
+  --maker-board: 129 140 248;
+  --maker-clip: 45 212 191;
+  --maker-ad: 251 191 36;
+
   /* layout (mobile first; breakpoints below) */
   --nav-height: 56px;
   --library-bottom: var(--spacing-block);
@@ -144,6 +154,14 @@
   --color-brand: rgb(var(--brand));
   --color-brand-2: rgb(var(--brand-2));
   --color-like: rgb(var(--like));
+  --color-maker-site: rgb(var(--maker-site));
+  --color-maker-motion: rgb(var(--maker-motion));
+  --color-maker-storyboard: rgb(var(--maker-storyboard));
+  --color-maker-brand: rgb(var(--maker-brand));
+  --color-maker-app: rgb(var(--maker-app));
+  --color-maker-board: rgb(var(--maker-board));
+  --color-maker-clip: rgb(var(--maker-clip));
+  --color-maker-ad: rgb(var(--maker-ad));
   --color-destructive: rgb(var(--destructive));
   --color-foreground: rgb(var(--foreground));
   --color-muted-foreground: rgb(var(--muted-foreground));
@@ -291,9 +309,9 @@ html:has([data-testid="canvas-host"]), body:has([data-testid="canvas-host"]), [d
 /* The inner rim leaves layout and the outside focus outline untouched. */
 @utility inner-rim { box-shadow: inset 0 0 0 1px rgb(var(--white) / 10%); }
 @utility glass {
-  background-color: rgb(var(--gray-950) / var(--glass-fill, 60%));
-  backdrop-filter: blur(50px) saturate(1.5);
-  box-shadow: inset 0 0 0 1px rgb(var(--white) / 10%), 0 25px 50px -12px rgb(0 0 0 / 25%);
+  background-color: rgb(var(--gray-950) / var(--glass-fill, 72%));
+  backdrop-filter: blur(48px) saturate(1.65);
+  box-shadow: inset 0 1px 0 0 rgb(var(--white) / 14%), inset 0 0 0 1px rgb(var(--white) / 10%), 0 20px 44px -12px rgb(0 0 0 / 45%);
   @media (prefers-reduced-transparency: reduce) {
     background-color: rgb(var(--gray-950));
     backdrop-filter: none;
@@ -305,7 +323,6 @@ html:has([data-testid="canvas-host"]), body:has([data-testid="canvas-host"]), [d
   border: 1.5px solid transparent;
   border-radius: var(--radius-control);
   isolation: isolate;
-  &:not(:focus-within)::before { @apply inner-rim; }
   /* Leave the page available as the backdrop for glass children. */
   &::before {
     content: "";
@@ -313,14 +330,15 @@ html:has([data-testid="canvas-host"]), body:has([data-testid="canvas-host"]), [d
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background-color: rgb(var(--gray-900) / 60%);
-    backdrop-filter: blur(50px);
+    background-color: rgb(var(--gray-950) / var(--glass-fill, 72%));
+    backdrop-filter: blur(48px) saturate(1.65);
+    box-shadow: inset 0 1px 0 0 rgb(var(--white) / 14%), inset 0 0 0 1px rgb(var(--white) / 10%), 0 20px 44px -12px rgb(0 0 0 / 45%);
     @media (prefers-reduced-transparency: reduce) {
-      background-color: rgb(var(--gray-900));
+      background-color: rgb(var(--gray-950));
       backdrop-filter: none;
     }
   }
-  transition: width var(--motion-close) var(--motion-ease), height var(--motion-close) var(--motion-ease);
+  transition: width var(--motion-close) var(--motion-ease), height var(--motion-close) var(--motion-ease), box-shadow var(--motion-hover) var(--motion-ease);
   &:focus-within {
     width: min(100%, 500px);
     height: 56px;
@@ -341,7 +359,8 @@ html:has([data-testid="canvas-host"]), body:has([data-testid="canvas-host"]), [d
     gap: 0.375rem;
     border-radius: var(--radius-control);
     min-height: var(--control-height);
-    transition: background-color var(--motion-hover) var(--motion-ease), color var(--motion-hover) var(--motion-ease);
+    transition: background-color var(--motion-hover) var(--motion-ease), color var(--motion-hover) var(--motion-ease), transform var(--motion-row) var(--motion-ease);
+    &:not(:disabled):not([aria-disabled="true"]):active { transform: scale(0.96); }
   }
   .ui-sm { --control-height: var(--spacing-control-sm); }
   .ui-md { --control-height: var(--spacing-control); }

@@ -208,6 +208,7 @@ describe("generation options UI, live re-pricing, dock interactions, and choice 
     fireEvent.click(screen.getByTestId("prompt-generate"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     await act(async () => gate.resolve());
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     expect(screen.queryByTestId("estimate-confirm")).toBeNull();
 

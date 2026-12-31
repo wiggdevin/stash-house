@@ -132,17 +132,14 @@ describe("make bar: catalog, settings, kinds, remix & keyboard", () => {
     const box = screen.getByTestId("prompt-input");
     box.focus(); fireEvent.keyDown(box, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("prompt-bar")).toBeNull());
-    expect(document.activeElement).toBe(screen.getByTestId("agent-image-toggle"));
+    expect(document.activeElement).toBe(screen.getByTestId("agent-tools-toggle"));
   });
 
   it("keeps Video off even with video catalog rows, handles Remix vs generate-only model (W4), and no empty status slot (NN1)", async () => {
     const withVideo: GenOptions = { ...CATALOG, models: [...CATALOG.models, { ...CATALOG.models[0]!, id: "vid", label: "Vid", kind: "video" }] };
     mockFetch({ "GET /api/generate/options": () => json({ options: withVideo }) });
     await openBar();
-    const video = screen.getByTestId("make-kind-video");
-    expect(video.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(video);
-    expect(video.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByTestId("make-kind-video")).toBeNull();
     expect([...(screen.getByTestId("gen-model") as HTMLSelectElement).options].map((o) => o.value)).not.toContain("vid");
     expect(screen.queryByTestId("make-status-slot")).toBeNull();
 
@@ -225,6 +222,7 @@ describe("make bar: live price & single-flight preview coordinator (W2, N1, NW1)
     await waitFor(() => expect(f2.priceAsks()).toHaveLength(1));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     await waitFor(() => expect(screen.queryByTestId("prompt-bar")).toBeNull());
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle")); await screen.findByTestId("prompt-bar");
     type("B"); await act(() => new Promise((r) => setTimeout(r, 60)));
     type("C");
