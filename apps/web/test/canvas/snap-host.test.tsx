@@ -1,5 +1,5 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { addLayer, addShape, createCanvasDoc, createFrame, getFrame, LOCAL, ops, setBounds, setLocked } from "@stash/doc";
+import { addLayer, addShape, addText, createCanvasDoc, createFrame, getFrame, LOCAL, ops, setBounds, setLocked } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -97,6 +97,22 @@ describe("snapping in CanvasHost (N5)", () => {
     expect(boxOf(doc, box)).toMatchObject({ width: 10, height: 100 });
     type("maker-node-w", "4");
     expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
+  });
+  it("text that grows in a scaled layer keeps its top edge where it was", () => {
+    for (const scale of [1, 2, 0.5]) {
+      const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+      const text = addText(doc, { frameId: f, text: "Before", x: 100, y: 100, width: 200, height: 40 }, LOCAL);
+      ops.setNodeTransform(doc, text, { scaleX: scale, scaleY: scale }, LOCAL);
+      const seen = () => { const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(); return { top: n.top - (n.height * scale) / 2, height: n.height }; };
+      const { top } = seen();
+      mkHost(doc);
+      fireEvent.doubleClick(screen.getByTestId(`maker-node-${text}`));
+      const editor = screen.getByTestId(`maker-text-editor-${text}`);
+      Object.defineProperty(editor, "scrollHeight", { value: 90 });
+      fireEvent.change(editor, { target: { value: "Before\nand after" } }); fireEvent.blur(editor);
+      expect(seen(), `scale ${scale}`).toEqual({ top, height: 90 });
+      cleanup();
+    }
   });
   it("moving or widening a thin line does not thicken it", () => {
     const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);

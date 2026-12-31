@@ -1308,7 +1308,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const frame = maker.byId.get(n.parentId);
     run("Text", () => doc.transact(() => {
       if (text !== n.text) setText(doc, id, text, LOCAL);
-      if (frame?.type === "frame" && measured > n.height + 0.5) { const b = frameLocalBox(frame, n); setBounds(doc, id, { ...toWorld(frame, b.left, b.top, b.width, measured), height: measured }, LOCAL); }
+      if (frame?.type === "frame" && measured > n.height + 0.5) { const b = frameLocalBox(frame, n); setBounds(doc, id, { ...toWorld(frame, b.left, b.top, b.width, measured * Math.abs(n.scaleY || 1)), height: measured }, LOCAL); }
     }, LOCAL));
   };
 
