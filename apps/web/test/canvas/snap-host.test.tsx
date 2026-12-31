@@ -98,19 +98,39 @@ describe("snapping in CanvasHost (N5)", () => {
     type("maker-node-w", "4");
     expect((screen.getByTestId("maker-node-x") as HTMLInputElement).value).toBe(x);
   });
-  it("text that grows in a scaled layer keeps its top edge where it was", () => {
-    for (const scale of [1, 2, 0.5]) {
+  it("the W and H fields only take a size the layer can have at its scale, so the next edit is never a false conflict", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
+    const box = addShape(doc, { frameId: f, shape: "rect", x: 100, y: 100, width: 200, height: 100 }, LOCAL);
+    mkHost(doc); pickNode(`maker-node-${box}`); openPosition();
+    const type = (id: string, value: string) => { const el = screen.getByTestId(id); fireEvent.change(el, { target: { value } }); fireEvent.blur(el); return (screen.getByTestId(id) as HTMLInputElement).value; };
+    for (const [scale, typed, shown, next] of [[0.000001, "20", "10", "5"], [10000, "1", "10000", "10000"], [1.25, "1.25", "1", "40"], [-1.25, "1.25", "1", "40"], [2.5, "1", "3", "40"], [1, "40.4", "40", "50"]] as const) {
+      act(() => { ops.setNodeTransform(doc, box, { scaleX: scale, scaleY: scale }, LOCAL); });
+      for (const id of ["maker-node-w", "maker-node-h"]) {
+        expect(type(id, typed), `${id} at ${scale}`).toBe(shown);
+        expect(type(id, typed), `${id} at ${scale}, again`).toBe(shown);
+        expect(type(id, next), `${id} at ${scale}, next`).toBe(next);
+        expect(screen.queryByTestId(`${id}-conflict`)).toBeNull();
+      }
+    }
+  });
+  it("text that grows in a scaled or turned layer keeps its first line where it was", () => {
+    // scrollHeight is measured on the editor, which is laid out at the size on screen
+    for (const [scale, angle] of [[1, 0], [2, 0], [0.5, 0], [-2, 0], [1, 90], [2, 90]] as const) {
       const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 600, height: 400, x: 0, y: 0 }, LOCAL);
       const text = addText(doc, { frameId: f, text: "Before", x: 100, y: 100, width: 200, height: 40 }, LOCAL);
-      ops.setNodeTransform(doc, text, { scaleX: scale, scaleY: scale }, LOCAL);
-      const seen = () => { const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(); return { top: n.top - (n.height * scale) / 2, height: n.height }; };
-      const { top } = seen();
+      ops.setNodeTransform(doc, text, { scaleX: scale, scaleY: scale, angle }, LOCAL);
+      const seen = () => {
+        const n = (doc.getMap("artboards").get(text) as Y.Map<number>).toJSON(), up = (n.height * Math.abs(scale)) / 2, a = (angle * Math.PI) / 180;
+        return { edge: [n.left + Math.sin(a) * up, n.top - Math.cos(a) * up].map((v) => Math.round(v * 1000) / 1000), shown: n.height * Math.abs(scale) };
+      };
+      const { edge, shown } = seen();
       mkHost(doc);
       fireEvent.doubleClick(screen.getByTestId(`maker-node-${text}`));
       const editor = screen.getByTestId(`maker-text-editor-${text}`);
+      expect(editor.style.height).toBe(`${shown}px`);
       Object.defineProperty(editor, "scrollHeight", { value: 90 });
       fireEvent.change(editor, { target: { value: "Before\nand after" } }); fireEvent.blur(editor);
-      expect(seen(), `scale ${scale}`).toEqual({ top, height: 90 });
+      expect(seen(), `scale ${scale}, angle ${angle}`).toEqual({ edge, shown: 90 });
       cleanup();
     }
   });

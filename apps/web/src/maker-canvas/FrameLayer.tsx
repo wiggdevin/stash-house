@@ -168,9 +168,9 @@ export const DragOutPreview = ({ ids, byId }: { ids: readonly string[]; byId: Re
 );
 
 function TextEditor({ frame, node, onCommit, onCancel }: { frame: FrameNode; node: TextNode; onCommit: FrameLayerProps["onCommitText"]; onCancel: () => void }) {
-  const ref = useRef<HTMLTextAreaElement>(null), done = useRef(false), opened = useRef(node.text), { css } = nodeCss(frame, node);
+  const ref = useRef<HTMLTextAreaElement>(null), done = useRef(false), opened = useRef(node.text), { box, css } = nodeCss(frame, node);
   useLayoutEffect(() => { ref.current?.focus({ preventScroll: true }); ref.current?.select(); }, []);
-  const grow = () => { if (ref.current) ref.current.style.height = `${Math.max(node.height, ref.current.scrollHeight)}px`; };
+  const grow = () => { if (ref.current) ref.current.style.height = `${Math.max(box.height, ref.current.scrollHeight)}px`; };
   useEffect(grow, []); // eslint-disable-line react-hooks/exhaustive-deps
   const commit = () => {
     if (done.current) return;

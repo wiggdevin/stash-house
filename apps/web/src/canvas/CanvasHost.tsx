@@ -1308,7 +1308,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const frame = maker.byId.get(n.parentId);
     run("Text", () => doc.transact(() => {
       if (text !== n.text) setText(doc, id, text, LOCAL);
-      if (frame?.type === "frame" && measured > n.height + 0.5) { const b = frameLocalBox(frame, n); setBounds(doc, id, { ...toWorld(frame, b.left, b.top, b.width, measured * Math.abs(n.scaleY || 1)), height: measured }, LOCAL); }
+      // measured is the height on screen; the layer stores it before its scale, and its first line stays put, turned or not
+      const scale = Math.abs(n.scaleY || 1), shown = n.height * scale;
+      if (frame?.type === "frame" && measured > shown + 0.5) {
+        const height = Math.min(WORLD_LIMIT, measured / scale), down = (height * scale - shown) / 2, turn = ((n.angle ?? 0) * Math.PI) / 180;
+        setBounds(doc, id, { left: n.left - Math.sin(turn) * down, top: n.top + Math.cos(turn) * down, height }, LOCAL);
+      }
     }, LOCAL));
   };
 

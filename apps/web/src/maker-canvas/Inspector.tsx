@@ -235,9 +235,12 @@ function NodeSettings(p: InspectorProps & { node: NativeNode }) {
     for (const [k, scale] of [["width", Math.abs(n.scaleX || 1)], ["height", Math.abs(n.scaleY || 1)]] as const) if (patch[k] !== undefined) { size[k] = Math.min(WORLD_LIMIT, Math.max(1, patch[k] / scale)); next[k] = size[k] * scale; }
     act("Move", () => setBounds(doc, n.id, { ...toWorld(frame, next.left, next.top, next.width, next.height), ...size }, LOCAL));
   };
-  // a layer is stored at least 1 wide, so scaled up it cannot look smaller than its scale
-  const smallest = (scale: number) => Math.max(1, Math.ceil(Math.abs(scale || 1)));
-  const posFields: readonly [string, string, number, number, keyof typeof b][] = [["x", "X", b.left, -FRAME_EDGE_MAX, "left"], ["y", "Y", b.top, -FRAME_EDGE_MAX, "top"], ["w", "W", b.width, smallest(n.scaleX), "width"], ["h", "H", b.height, smallest(n.scaleY), "height"]];
+  // a layer is stored from 1 to WORLD_LIMIT wide, so its scale decides how small and how large it can look
+  const sizes = (scale: number) => {
+    const smallest = Math.max(1, Math.round(Math.abs(scale || 1))), largest = Math.round(WORLD_LIMIT * Math.abs(scale || 1));
+    return [Math.min(smallest, largest), Math.min(largest, Math.max(smallest, FRAME_EDGE_MAX))] as const;
+  };
+  const posFields: readonly [string, string, number, readonly [number, number], keyof typeof b][] = [["x", "X", b.left, [-FRAME_EDGE_MAX, FRAME_EDGE_MAX], "left"], ["y", "Y", b.top, [-FRAME_EDGE_MAX, FRAME_EDGE_MAX], "top"], ["w", "W", b.width, sizes(n.scaleX), "width"], ["h", "H", b.height, sizes(n.scaleY), "height"]];
   return (
     <>
       {n.type === "text" && (
@@ -250,7 +253,7 @@ function NodeSettings(p: InspectorProps & { node: NativeNode }) {
       )}
       <Section title="Position" bare testid="maker-inspector-node">
         <div className="grid grid-cols-2 gap-x-2 gap-y-1">
-          {posFields.map(([id, label, val, min, key]) => <NumField key={id} id={`maker-node-${id}`} tight label={label} value={Math.round(val)} min={min} max={FRAME_EDGE_MAX} disabled={dis} onCommit={(v) => box({ [key]: v })} />)}
+          {posFields.map(([id, label, val, [min, max], key]) => <NumField key={id} id={`maker-node-${id}`} tight label={label} whole value={Math.round(val)} min={min} max={max} disabled={dis} onCommit={(v) => box({ [key]: v })} />)}
         </div>
       </Section>
       {n.type !== "swatch" && (
