@@ -12,7 +12,7 @@ import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
-import { clipError } from "./place-outcomes";
+import { clipError, isSection, parentProblem } from "./place-outcomes";
 import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
@@ -276,7 +276,6 @@ const summaryOut = (s: Json) => ({
 });
 const assertEditable = (ctx: ToolContext, doc: Doc, ids: readonly string[], inPlace = false) =>
   assertEditableIds(ctx, doc, ids, "Edit only nodes you placed or the user selected.", inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {});
-const nodeExists = (doc: Doc, id: string) => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
   if (parentId === undefined || parentId === null) return;
   if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
@@ -762,7 +761,11 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const doc = needCanvas(ctx);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (outside) assertSectionParent(ctx, doc, input.parentId);
-    else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+    else if (input.parentId !== undefined && input.parentId !== null) {
+      // the document and the sync server refuse these too, but in words that never reach the agent
+      const problem = parentProblem(ctx, doc, input.parentId, { itemId: item.id, part: input.part ?? null });
+      if (problem) throw new ToolError(problem.error, { failure: { code: problem.code === "parent_not_found" ? "node_not_found" : isSection(doc, input.parentId) ? "locked" : "structure" } });
+    }
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const size = placedSize({ cache, display: input.display });
     const at: { x?: number; y?: number; note?: string } = band ? placeInBand(doc, band, size)

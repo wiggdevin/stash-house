@@ -1,4 +1,4 @@
-import { createCanvasDoc } from "@stash/doc";
+import { createCanvasDoc, createFrame, createSection, setLocked } from "@stash/doc";
 import { CreateItemInputSchema, describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -40,6 +40,28 @@ describe("why a tool failed", () => {
     }
     const missing = await addLayerFailure([200, {}], "nope");
     expect([missing.live.code, missing.chat.code]).toEqual(["frame_not_found", "frame_not_found"]);
+  });
+
+  it("says why an item cannot go under the parent a call names", async () => {
+    const doc = createCanvasDoc(), other = "u_" + "b".repeat(32), missing = "01a2b181-0000-722a-b28d-000000000000";
+    const frame = createFrame(doc, { makeType: "ad", width: 1080, height: 1350, x: 0, y: 0, name: "Ad" }, "local-user");
+    const group = createSection(doc, { name: "Refs", left: 3000, top: 0, width: 400, height: 300 }, "local-user");
+    const { ctx } = makeTestCtx({ canvas: doc, api: async (path) => { const id = path.split("/").pop()!; return jsonRes(200, { item: { id, kind: "image", title: "A", canvas: { parts: ["assets[0]"] } } }); } });
+    const { nodeId: card } = (await TOOL_HANDLERS.place_item(ctx, { itemId: other, parentId: group })) as { nodeId: string };
+    setLocked(doc, [group], true, "local-user");
+    const before = JSON.stringify(doc.getMap("artboards").toJSON());
+    for (const [args, says, code] of [
+      [{ parentId: frame }, "is a frame; an item cannot go inside a frame, add a layer instead", "structure"],
+      [{ parentId: card, part: "assets[0]" }, "can attach only to a card of that item", "structure"],
+      [{ parentId: group }, "is locked", "locked"],
+      [{ parentId: missing }, `parent ${missing} not found`, "node_not_found"],
+    ] as const) {
+      const out = await callMcpTool(ctx, "place_item", { itemId: ITEM, ...args });
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain(says);
+      expect(describeFailure("place_item", out.text).code).toBe(code);
+    }
+    expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
   });
 
   it("logs a look with nothing selected as no_selection, and tells it apart from a selection already seen", async () => {
