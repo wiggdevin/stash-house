@@ -1,5 +1,5 @@
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
-import { SCROLL_ALLOWED_ATTRS, scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF, type ScrollAttrName, type ScrollAttrRule } from "@stash/schema";
+import { SCROLL_ALLOWED_ATTRS, SCROLL_POINTER_ATTRS, scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF, type ScrollAttrName, type ScrollAttrRule } from "@stash/schema";
 import { escAttr, escText, isEl, safeClassTokens, safeHref, type HtmlElement, type HtmlNode } from "./html";
 import { IOS_ICON_CLASS } from "./icons";
 
@@ -21,6 +21,9 @@ const ruleText = (r: ScrollAttrRule) =>
     : `${r.minCount === r.maxCount ? r.minCount : `${r.minCount} to ${r.maxCount}`} numbers from ${r.min} to ${r.max}${r.commas ? " (commas allowed)" : ""}`;
 
 export const STAGGER_NEEDS_IN = 'removed data-sc-stagger: it needs data-sc-in on the same element, e.g. <ul data-sc-in data-sc-stagger="60">; its children need nothing';
+/** Each of these writes the element's transform, so the engine can run only one of them on an element. */
+export const MOVES: readonly string[] = ["data-sc-cue", "data-sc-parallax", "data-sc-pan", "data-sc-tilt", "data-sc-magnet"];
+export const moveClash = (has: (name: string) => boolean): boolean => MOVES.filter(has).length > 1 && (has("data-sc-tilt") || has("data-sc-magnet"));
 export const scrollAttrStatic = (name: string): string => `removed ${name.slice(0, 40)}: scroll attributes work only in a scroll site; build with mode "scroll"`;
 export function scrollAttrRefusal(name: string, value: string): string {
   const v = value.trim(), n = name.slice(0, 28), head = `removed ${v === "" ? n : `${n}="${v.slice(0, 18)}"`} (not allowed)`;
@@ -29,15 +32,15 @@ export function scrollAttrRefusal(name: string, value: string): string {
     return `${head}: ${name} takes ${ruleText(SCROLL_ALLOWED_ATTRS[k])}${unit}${EXAMPLES[k] ? `, e.g. "${EXAMPLES[k]}"` : ""}`;
   }
   const known = UNSUPPORTED.find((u) => u.test.test(name));
-  return known ? `${head}: ${known.hint}` : `removed ${n} (not allowed): allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
+  return known ? `${head}: ${known.hint}` : `removed ${n.slice(0, 17)} (not allowed); allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
 }
 
 export interface MediaRef { itemId: string; part: string | null; }
 export type MediaSlot = "image" | "any";
 export interface ElementSource { start: number; startTagEnd: number; endTagStart: number | null; end: number; attrs: Record<string, { start: number; end: number }>; }
 export interface SanitizeResult { html: string; classes: Set<string>; media: MediaRef[]; warnings: string[]; ids: string[]; }
-/** Which stored elements already have which pointer attribute, as `pointerKey`. */
-export type StoredPointer = Pick<ReadonlySet<string>, "has">;
+/** Whether an element drawn again may have this pointer attribute, and whether its stored page already has it. */
+export interface StoredPointer { may: (stashId: string, name: string) => boolean; kept: (stashId: string, name: string) => boolean; }
 export const pointerKey = (stashId: string, name: string): string => `${stashId} ${name}`;
 interface SanitizeOptions {
   nextId: () => string; pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null;
@@ -69,7 +72,8 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
     if (!ATTRS.has(name)) {
       if (name.startsWith("data-sc-")) {
         if (!opts.scroll) warn(opts.noScrollReason ? `removed ${name}: ${opts.noScrollReason}` : scrollAttrStatic(name));
-        else if (!scrollAttrOk(name, a.value, opts.pointer?.has(pointerKey(stashId, name)))) warn(scrollAttrRefusal(name, a.value));
+        else if (!scrollAttrOk(name, a.value)) warn(scrollAttrRefusal(name, a.value));
+        else if (opts.pointer && (SCROLL_POINTER_ATTRS as readonly string[]).includes(name) && !opts.pointer.may(stashId, name)) warn(`left ${name} off an element that was saved without it; a scroll edit sets it`);
         else scrollAttrs.push(a.value.trim() === "" ? ` ${name}` : ` ${name}="${escAttr(a.value.trim())}"`);
       } else if (/^on/.test(name) || name === "style") warn(`removed ${name} attributes`);
       continue;
@@ -111,6 +115,11 @@ function element(n: HtmlElement, tag: string, opts: SanitizeOptions, out: Saniti
   const scrub = scrollAttrs.includes(" data-sc-scrub"), stagger = scrollAttrs.findIndex((a) => a.startsWith(" data-sc-stagger="));
   if (scrub) for (let i = parts.length - 1; i >= 0; i--) if (parts[i] === " autoplay" || parts[i] === " loop" || parts[i] === " controls") parts.splice(i, 1);
   if (stagger >= 0 && !scrollAttrs.includes(" data-sc-in")) { scrollAttrs.splice(stagger, 1); warn(STAGGER_NEEDS_IN); }
+  const at = (name: string) => scrollAttrs.findIndex((a) => a === ` ${name}` || a.startsWith(` ${name}=`));
+  for (const name of ["data-sc-magnet", "data-sc-tilt"]) if (at(name) >= 0 && !opts.pointer?.kept(stashId, name) && moveClash((n) => at(n) >= 0)) {
+    scrollAttrs.splice(at(name), 1);
+    warn(`removed ${name}: another setting (${MOVES.filter((n) => at(n) >= 0).join(", ")}) already moves this element; put ${name} on an element inside or around it`);
+  }
   parts.push(...scrollAttrs);
   if (tag === "img" && !hasSrc) return null;
   classes.forEach((c) => out.classes.add(c));
