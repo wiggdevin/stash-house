@@ -18,6 +18,8 @@ export const SITE_ALLOWED_TAGS = [
   "h5", "h6", "ul", "ol", "li", "img", "video", "source", "figure", "figcaption", "blockquote", "strong", "em", "b",
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
+/** The longest class name a site keeps, such as one arbitrary value in brackets. */
+export const SITE_CLASS_TOKEN_MAX = 160;
 export const SITE_ALLOWED_ATTRS = [
   "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "controls", "poster",
   "aria-label", "role", "id", "popover", "popovertarget",
@@ -89,13 +91,16 @@ export const SiteSectionKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/
 export const SITE_SECTION_ATTR = "data-stash-section";
 
 const stashId = z.string().regex(STASH_ID_PATTERN);
-const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX);
+const CLASS_LIMIT = `a class name has at most ${SITE_CLASS_TOKEN_MAX} characters; split a longer value over [--part:...] and var(--part)`;
+/** What the sanitizer strips, said where the HTML is written: a tool's own text has no room left for it. */
+const SITE_HTML_RULES = `tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed: draw with CSS or use a stash image. dl, table and details lose the tag and keep their words. ${CLASS_LIMIT}`;
+const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX).describe(`same HTML rules as a build_site section; ${CLASS_LIMIT}`);
 const secName = trimStr(80);
 const pageStr = str(40);
 const tagStr = z.string().regex(/^[a-z][a-z0-9]{0,11}$/);
 const str2048 = str(2048);
 
-export const SiteSectionInputSchema = z.strictObject({ name: secName, html: secHtml, key: SiteSectionKeySchema.optional() });
+export const SiteSectionInputSchema = z.strictObject({ name: secName, html: secHtml.describe(SITE_HTML_RULES), key: SiteSectionKeySchema.optional() });
 export const SiteSharedFragmentSchema = z.strictObject({ html: secHtml });
 export const SitePageInputSchema = z.strictObject({
   path: SitePagePathSchema, title: trimStr(120), sections: z.array(SiteSectionInputSchema).min(1).max(SITE_SECTIONS_MAX),
@@ -169,7 +174,7 @@ const SITE_BASE_OPS = [
   ...SiteEditSchema.options,
   z.strictObject({
     op: z.literal("class"), page: pageStr, stashId,
-    add: z.array(z.string()).max(16).optional(), remove: z.array(z.string()).max(16).optional(),
+    add: z.array(z.string()).max(16).optional().describe(CLASS_LIMIT), remove: z.array(z.string()).max(16).optional(),
   }).refine((op) => (op.add?.length ?? 0) + (op.remove?.length ?? 0) > 0, "send at least one class token"),
   z.strictObject({
     op: z.literal("palette"), colors: z.array(Hex6Schema).min(1).max(12).optional(),
