@@ -64,6 +64,24 @@ describe("why a tool failed", () => {
     expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
   });
 
+  it("names the call that shows a card's item in a frame, when the run has it", async () => {
+    const doc = createCanvasDoc();
+    const frame = createFrame(doc, { makeType: "ad", width: 1080, height: 1350, x: 0, y: 0, name: "Ad" }, "local-user");
+    const { ctx } = makeTestCtx({ canvas: doc, selected: [frame], api: async () => jsonRes(200, { item: { id: ITEM, kind: "image", title: "A" } }) });
+    const { nodeId } = (await TOOL_HANDLERS.place_item(ctx, { itemId: ITEM, x: 3000, y: 0 })) as { nodeId: string };
+    const move = async () => (await callMcpTool(ctx, "transform_node", { nodeId, left: 10, parentId: frame })).text;
+    const before = JSON.stringify(doc.getMap("artboards").toJSON()), hint = `call add_layer with frameId ${frame} and itemId ${ITEM}`;
+    const told = await move();
+    expect(told).toContain("a card cannot go inside a frame. Nothing was changed");
+    expect(told).toContain(hint);
+    expect(describeFailure("transform_node", told).code).toBe("structure");
+    ctx.config.tools = new Set(["transform_node"]);
+    const without = await move();
+    expect(without).toContain("a card cannot go inside a frame");
+    expect(without).not.toContain("add_layer");
+    expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
+  });
+
   it("logs a look with nothing selected as no_selection, and tells it apart from a selection already seen", async () => {
     for (const [name, says] of [["view_items", "nothing is selected"], ["view_frame", "no frame is selected or in the user's view"]] as const) {
       const { ctx } = makeTestCtx({ canvas: createCanvasDoc() });
