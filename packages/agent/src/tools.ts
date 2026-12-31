@@ -942,7 +942,11 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);
-    if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed, or nothing is selected; pass items to look at one");
+    if (!list.length && !resolvedSelection(ctx).ids.length) {
+      if (ctx.config.context.selectedNodeIds?.length) throw new ToolError("the selection holds no finished item (a frame, a note or a picture still being made is not one); pass items to look at one");
+      throw new ToolError("nothing is selected; pass items to look at one", { failure: { code: "no_selection" } });
+    }
+    if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed; pass items to look at one again");
     ctx.budget.views = used + 1;
     const viewing = (ctx.budget.viewing ??= new Set());
     for (const id of batch ?? []) viewing.add(id);
@@ -980,7 +984,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
   async view_frame(ctx, input) {
     const doc = needCanvas(ctx), inView = input.frameIds ? null : framesInView(doc, ctx.config.context), frameIds = input.frameIds ?? inView!.ids;
     const before = makerSite.viewBalance(ctx);
-    if (!frameIds.length) throw new ToolError(`no frame is selected or in the user's view, so you have seen nothing; ${ifLookLeft(before.viewsLeft + before.siteViewsLeft, "pass frameIds (get_canvas lists the frames) or ")}say you cannot see one`);
+    if (!frameIds.length) throw new ToolError(`no frame is selected or in the user's view, so you have seen nothing; ${ifLookLeft(before.viewsLeft + before.siteViewsLeft, "pass frameIds (get_canvas lists the frames) or ")}say you cannot see one`, { failure: { code: ctx.config.context.selectedNodeIds?.length ? "not_one_frame" : "no_selection" } });
     const used = ctx.budget.views ?? 0, site = used >= MAX_VIEW_CALLS;
     if (site) {
       if (input.timesMs || !before.siteViewsLeft || !frameIds.every((id) => makerSite.builtHere(ctx, id)))

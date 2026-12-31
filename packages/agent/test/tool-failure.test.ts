@@ -42,6 +42,30 @@ describe("why a tool failed", () => {
     expect([missing.live.code, missing.chat.code]).toEqual(["frame_not_found", "frame_not_found"]);
   });
 
+  it("logs a look with nothing selected as no_selection, and tells it apart from a selection already seen", async () => {
+    for (const [name, says] of [["view_items", "nothing is selected"], ["view_frame", "no frame is selected or in the user's view"]] as const) {
+      const { ctx } = makeTestCtx({ canvas: createCanvasDoc() });
+      const out = await callMcpTool(ctx, name, {});
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain(says);
+      // what the run log keeps, from the CLI's text and from the thrown error
+      for (const failure of [out.text, failureOf(await TOOL_HANDLERS[name](ctx, {}).catch((e: unknown) => e))])
+        expect(describeFailure(name, failure)).toEqual({ code: "no_selection", status: null, reason: "Nothing is selected" });
+    }
+    const { ctx } = makeTestCtx({ canvas: createCanvasDoc() });
+    ctx.config.context.itemIds = [ITEM];
+    ctx.budget.seen = new Set([ITEM]);
+    const seen = await callMcpTool(ctx, "view_items", {});
+    expect(seen.text).toContain("every selected item has been viewed; pass items to look at one again");
+    expect(describeFailure("view_items", seen.text).code).not.toBe("no_selection");
+    // a selected node that is no finished item, or no frame, is still a selection
+    const other = () => makeTestCtx({ canvas: createCanvasDoc(), selected: ["n_note"] }).ctx;
+    const unfinished = await callMcpTool(other(), "view_items", {});
+    expect(unfinished.text).toContain("the selection holds no finished item");
+    expect(describeFailure("view_items", unfinished.text).code).not.toBe("no_selection");
+    expect(describeFailure("view_frame", (await callMcpTool(other(), "view_frame", {})).text).code).toBe("not_one_frame");
+  });
+
   it("tells the agent which input the web API refused, and logs it as invalid_input whatever the detail says", async () => {
     // the shapes agents send: a palette with colors in place of swatches, an image whose media is an address
     for (const [input, names] of [
