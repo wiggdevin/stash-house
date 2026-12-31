@@ -403,6 +403,17 @@ function lostClassWarnings(d: { file: string; html: string }): string[] {
   return [`page "${d.file.replace(/\.html$/, "")}": ${[...lost].join(", ")} on a picture or a film does nothing on a page with scroll scenes: each one stays a visible block, no wider than its box. End the class with an exclamation mark, such as ${[...lost][0]}!, or put it on an element around the picture`];
 }
 
+/** The player drives one film per act, the first it finds there, so any other scroll film never moves, and may stay hidden. */
+function stillFilmWarnings(d: { file: string; html: string }): string[] {
+  if (!d.html.includes("data-sc-scrub")) return [];
+  const all = elementsInOrder(parse(d.html) as unknown as HtmlNode), films = (els: readonly HtmlElement[]) => els.filter((n) => n.tagName === "video" && attrVal(n, "data-sc-scrub") !== undefined);
+  const inActs = all.filter((n) => attrVal(n, "data-sc-act") !== undefined).map((act) => films(elementsInOrder(act).filter((n) => n !== act)));
+  const moving = new Set(inActs.map((list) => list[0])), acted = new Set(inActs.flat());
+  return films(all).filter((n) => !moving.has(n)).map((n) => `page "${d.file.replace(/\.html$/, "")}": film ${attrVal(n, "data-stash-id")} does not follow the scroll and may stay hidden: ${acted.has(n)
+    ? "only the first data-sc-scrub film in an act follows the scroll. Give this one an act of its own, or use autoplay loop in place of data-sc-scrub"
+    : "data-sc-scrub works only inside an act. Put the film in one, or use autoplay loop in place of data-sc-scrub"}`);
+}
+
 export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
   (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
 
@@ -413,7 +424,7 @@ export async function finishSite(
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
     addWarnings(warnings, offCentreWarnings(doc));
-    if (input.spec.mode === "scroll") addWarnings(warnings, lostClassWarnings(doc));
+    if (input.spec.mode === "scroll") addWarnings(warnings, [...lostClassWarnings(doc), ...stillFilmWarnings(doc)]);
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {

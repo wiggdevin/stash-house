@@ -31,7 +31,7 @@ function makeDirCtx(opts: { itemIds: string[]; canvas?: Doc; selected?: string[]
     api: async (path, init) => {
       const c: ApiCall = { path, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
       calls.push(c);
-      const m = /^\/items\/([^/?]+)$/.exec(path);
+      const m = /^\/items\/([^/?]+)(?:\?use=make)?$/.exec(path);
       if (m && c.method === "GET") {
         const id = decodeURIComponent(m[1]!), over = opts.items?.(id);
         if (over === "network") throw new TypeError("fetch failed");
@@ -50,6 +50,63 @@ async function expectRefused(ctx: ToolContext, calls: ApiCall[], doc: Doc, arg: 
   await expect(H.build_site(ctx, arg)).rejects.toThrow(why);
   expect([ctx.budget.maker?.siteBuilds ?? 0, ctx.budget.maker?.nodes ?? 0, listFrames(doc).length, calls.filter((c) => c.method !== "GET"), calls.every((c) => c.path.startsWith("/items/"))]).toEqual([0, 0, frames, [], true]);
 }
+
+describe("direction with nothing selected", () => {
+  const canvasWith = (...ids: string[]) => { const doc = createCanvasDoc(); ids.forEach((itemId, i) => ops.placeItem(doc, { itemId, itemKind: "image", x: i * 300, y: 0 }, LOCAL)); return doc; };
+
+  it("takes the canvas items the chat calls references, and only those", async () => {
+    const doc = canvasWith("it_a", "it_b", "it_0"), ok = makeDirCtx({ canvas: doc, itemIds: [] });
+    expect(parse(await H.build_site(ok.ctx, buildIn(dir())))).toMatchObject({ rev: 1, direction: dir() });
+    // the ones named are read, not the whole canvas, and one left out is no fault
+    expect(ok.calls.filter((c) => c.path.startsWith("/items/")).map((c) => c.path)).toEqual(["/items/it_a?use=make", "/items/it_b?use=make"]);
+
+    const off = makeDirCtx({ canvas: doc, itemIds: [] });
+    await expectRefused(off.ctx, off.calls, doc, buildIn(dir({ refs: [...dir().refs, { itemId: "it_1", takes: ["mood"] }] })), /names it_1, not usable here: nothing is selected/);
+    const bare = makeDirCtx({ canvas: doc, itemIds: [] });
+    expect(parse(await H.build_site(bare.ctx, buildIn()))).toMatchObject({ rev: 1 });
+  });
+
+  it("does not widen a real selection to the canvas", async () => {
+    const doc = canvasWith("it_a", "it_b"), c = makeDirCtx({ canvas: doc, itemIds: ["it_a"] });
+    await expectRefused(c.ctx, c.calls, doc, buildIn(dir()), /names it_b, not in the selection/);
+  });
+
+  it("refuses an item that is gone, or that this run may not build from, before anything is written", async () => {
+    for (const answer of [[404, { error: "not found" }], [403, { error: "a mock placeholder is not a real image and cannot be used: it_b", code: "source_not_found" }], [403, { error: "not allowed", code: "source_not_found" }]] as [number, unknown][]) {
+      const doc = canvasWith("it_a", "it_b"), c = makeDirCtx({ canvas: doc, itemIds: [], items: (id) => (id === "it_b" ? answer : undefined) });
+      await expectRefused(c.ctx, c.calls, doc, buildIn(dir()), /names it_b, not usable here/);
+    }
+  });
+
+  it("counts a selected frame or a picture still being made as a selection", async () => {
+    const doc = canvasWith("it_a", "it_b"), frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", name: "Ad", x: 0, y: 1200 }, LOCAL);
+    const pending = placeGenerationPlaceholder(doc, { itemId: "it_0", jobId: "job_1", name: "Pending", width: 120, height: 120, x: 0, y: 2400 }, "agent:chat");
+    for (const selected of [[frame], [pending]]) {
+      const c = makeDirCtx({ canvas: doc, itemIds: [], selected });
+      await expectRefused(c.ctx, c.calls, doc, buildIn(dir()), /names it_a, it_b, not in the selection/);
+    }
+  });
+
+  it("takes a picture that sits in a frame", async () => {
+    const doc = canvasWith("it_a"), frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", name: "Ad", x: 0, y: 1200 }, LOCAL);
+    addLayer(doc, { frameId: frame, itemId: "it_b", itemKind: "image", part: null, media: { root: "store", path: "it_b/img.png" }, mediaKind: "image", x: 0, y: 0, width: 100, height: 100 }, LOCAL);
+    const c = makeDirCtx({ canvas: doc, itemIds: [] });
+    expect(parse(await H.build_site(c.ctx, buildIn(dir())))).toMatchObject({ rev: 1 });
+  });
+
+  it("refuses a list that is too long for its length alone", async () => {
+    const doc = canvasWith("it_a"), c = makeDirCtx({ canvas: doc, itemIds: [] });
+    const refs = [...dir().refs.slice(0, 1), ...Array.from({ length: SITE_DIRECTION_REFS_MAX }, (_, i) => ({ itemId: `more_${i}`, takes: ["mood"] }))];
+    const why = await H.build_site(c.ctx, buildIn(dir({ refs }))).then(() => "built", (e: Error) => e.message);
+    expect(why).toMatch(/at most/); expect(why).not.toMatch(/not usable here/); expect(c.calls).toEqual([]);
+  });
+
+  it("checks a sequence and a copied palette as it does for a selection", async () => {
+    const doc = canvasWith("it_a", "it_0", "it_1"), refs = [{ itemId: "it_a", sequence: ["it_a", "it_0", "it_1"], takes: ["palette"] }];
+    const c = makeDirCtx({ canvas: doc, itemIds: [], theme: { colors: A } });
+    expect(parse(await H.build_site(c.ctx, buildIn(dir({ refs })))).warnings.join()).toMatch(/closely matches reference it_a/);
+  });
+});
 
 describe("paletteCopy & direction rules", () => {
   const ref = (id: string, colors: string[], kind = "image") => ({ id, kind, colors });
