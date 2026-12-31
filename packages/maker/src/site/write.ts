@@ -137,14 +137,17 @@ function applySourceEdits(spec: SiteSpec, edits: readonly SourceEdit[]): SiteSpe
 }
 
 function classToSource(at: Located, el: HtmlElement, source: string, op: Extract<SiteWriteOp, { op: "class" }>, index: number): SourceEdit {
-  const add = op.add ?? [], remove = op.remove ?? [], requested = [...add, ...remove];
-  for (const t of requested) {
+  // Swapping one list of classes for another often names the ones they share in both: those stay as they are.
+  const before = classList(el), both = new Set((op.add ?? []).filter((t) => op.remove?.includes(t) && before.includes(t)));
+  const once = (list: readonly string[] = []) => [...new Set(list)].filter((t) => !both.has(t));
+  const add = once(op.add), remove = once(op.remove);
+  for (const t of [...(op.add ?? []), ...(op.remove ?? [])]) {
     const why = classRefusal(t);
     if (why) fail(`refused ${why}`, "bad_value");
-    if (requested.filter((x) => x === t).length > 1) fail(`the class "${t}" is listed twice: name it once`, "bad_value");
     if (t.startsWith("sc-")) fail("change a scroll stage with a section op", "bad_value");
   }
-  const before = classList(el), after = [...before.filter((t) => !remove.includes(t)), ...add];
+  if (!add.length && !remove.length) fail(`"${[...both][0] ?? ""}" is in both add and remove, so nothing changes`, "no_effect");
+  const after = [...before.filter((t) => !remove.includes(t)), ...add];
   if (after.length > 120) fail("an element may hold at most 120 classes", "bad_value");
   for (const t of add) if (before.includes(t)) fail(`"${t}" is already present`, "no_effect");
   for (const t of remove) if (!before.includes(t)) fail(`"${t}" is already absent`, "no_effect");
