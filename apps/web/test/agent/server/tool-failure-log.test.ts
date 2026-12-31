@@ -63,6 +63,6 @@ describe("the agent log says why a tool failed", () => {
     process.env.STASH_CLAUDE_BIN = FAKE("few-calls-left");
     const events = await ndjson(await chat(post("/api/agent/chat", { scope: { type: "library" }, message: "Count it", context: { surface: "library", selectedNodeIds: [], itemIds: [] } }))).rest();
     expect(events.find((e) => e.type === "tool_result")).toMatchObject({ ok: true, summary: "0 of 7 items" });
-    expect(JSON.stringify(events)).not.toContain("tool calls left");
+    expect(JSON.stringify(events)).not.toContain("calls sent in this run");
   });
 });

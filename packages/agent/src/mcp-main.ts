@@ -46,9 +46,8 @@ const CALLS_LEFT_WARN = 10;
  * Told with each good result near the end, because the call after the last one ends a chat run, reply and all.
  * No braces: the runner reads a result up to its last one.
  */
-const callsLeftNote = (left: number): string => left > CALLS_LEFT_WARN ? "" : left > 0
-  ? `\nAt most ${left} more tool call${left === 1 ? "" : "s"} in this run, counting any already sent and not yet answered. Finish what matters most, then reply.`
-  : "\nNo tool calls left. Write your reply now: another call may be refused, or end the run without your reply.";
+const callsSentNote = (sent: number, max: number): string => max - sent > CALLS_LEFT_WARN ? ""
+  : `\nTool calls sent in this run: ${sent}, and the limit is ${max}. ${sent < max ? "Finish what matters most, then reply." : "Write your reply now: another call may be refused, or end the run without your reply."}`;
 export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HANDLERS, access?: ConnectionAccess): McpServer {
   const server = new McpServer(
     { name: AGENT_MCP_NAME, version: "0.1.0" },
@@ -56,17 +55,18 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
   );
   let calls = 0, asked = 0;
   const maxCalls = ctx.config.maxCalls ?? Number.POSITIVE_INFINITY;
+  const countLeft = () => { ctx.budget.callsLeft = maxCalls - Math.max(calls, asked); };
   // Every request counts here, on arrival: one whose arguments the SDK refuses never reaches a handler, yet the chat
-  // runner counts it. A friction report is free there but not here, so the number may be a little low, never too high.
+  // runner counts it. A friction report is free there but not here, so the note gives what was sent, not what is left.
   const connect = server.connect.bind(server);
   server.connect = (transport) => {
     const before = transport.onmessage;
-    transport.onmessage = (message, extra) => { if ("method" in message && message.method === "tools/call") asked++; before?.(message, extra); };
+    transport.onmessage = (message, extra) => { if ("method" in message && message.method === "tools/call") { asked++; countLeft(); } before?.(message, extra); };
     return connect(transport);
   };
   // a pairing has limits of its own and no run to end
   const callsNote = () => {
-    const text = access ? "" : callsLeftNote(maxCalls - asked);
+    const text = access ? "" : callsSentNote(asked, maxCalls);
     return text ? [{ type: "text" as const, text }] : [];
   };
   for (const name of registeredTools(ctx.config)) {
@@ -75,7 +75,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
       ? "Pass frameIds for up to 3 frames on this canvas. For a site pass its owner frame alone to see the first screen of the revision this pairing wrote. For one motion frame pass timesMs. Skipped frames were not seen."
       : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : toolDescription(ctx, name);
     server.registerTool(name, { description, inputSchema: AGENT_TOOL_INPUTS[name] }, async (input: unknown, extra: { signal: AbortSignal }) => {
-      ctx.budget.callsLeft = maxCalls - Math.max(++calls, asked);
+      calls++; countLeft();
       if (calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
       let entered = false;
       try {
