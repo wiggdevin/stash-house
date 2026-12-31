@@ -7,7 +7,7 @@ import { BoardManager } from "@/library/boards/Deletions";
 import { BoardTiles } from "@/library/BoardTile";
 import { MY_WORK_COOKIE, MY_WORK_SHOWN } from "@/library/my-work";
 import { MyWorkToggle } from "@/library/MyWorkToggle";
-import { boardCard, madeBoard, ownWorkBoardIds, userBoards } from "@/library/server/catalog";
+import { boardCard, madeBoard, ownWorkBoardIds, ownWorkIds, userBoards } from "@/library/server/catalog";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Boards" };
@@ -17,8 +17,9 @@ export default async function BoardsPage() {
   const auth = readAuthConfig();
   const activity = auth.mode === "open" && (!auth.remote?.host || (await headers()).get("host") !== auth.remote.host);
   const shown = (await cookies()).get(MY_WORK_COOKIE)?.value === MY_WORK_SHOWN;
-  const hidden = shown ? new Set<string>() : ownWorkBoardIds(store);
-  const mine = userBoards(store).filter((b) => !b.parentId && !hidden.has(b.id)).map((b) => boardCard(b, store, { hideOwnWork: !shown }));
+  const own = shown ? undefined : ownWorkIds(store);
+  const hidden = own ? ownWorkBoardIds(store, own) : new Set<string>();
+  const mine = userBoards(store).filter((b) => !b.parentId && !hidden.has(b.id)).map((b) => boardCard(b, store, { own }));
   // "Made" holds only what was made here.
   const library = [...(shown ? [madeBoard(store)] : []), ...getLibrary().boards()].map((b) => boardCard(b, store));
   return (
