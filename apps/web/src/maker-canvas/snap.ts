@@ -50,7 +50,8 @@ export function snapResize(start: SnapBox, handle: Handle, dx: number, dy: numbe
   const lands = (b: SnapBox, axis: "x" | "y", c: number) => { const m = movingEdges(b, handle)[axis]; return m !== null && Math.abs(m - (e[axis]! + c)) <= TOUCH && fits(b); };
   let box = raw;
   if (!lock) {
-    const okX = cx !== null && lands(size(dx + cx, dy), "x", cx), okY = cy !== null && lands(size(dx, dy + cy), "y", cy);
+    // an axis the pointer has not moved on is not pulled to a guide
+    const okX = cx !== null && dx !== 0 && lands(size(dx + cx, dy), "x", cx), okY = cy !== null && dy !== 0 && lands(size(dx, dy + cy), "y", cy);
     if (okX || okY) box = size(dx + (okX ? cx! : 0), dy + (okY ? cy! : 0));
   } else if (start.width > 0 && start.height > 0) {
     const ratio = start.width / start.height, tries: { axis: "x" | "y"; c: number; W: number; H: number }[] = [];

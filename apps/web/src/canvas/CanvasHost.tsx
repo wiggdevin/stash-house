@@ -1263,15 +1263,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   // A group is not a node: show its outline, and select what is in it.
   const focusOn = (ids: readonly string[], select = true) => {
-    const want = new Set(ids), shown = groups.filter((g) => want.has(g.id));
-    const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? [])] as unknown as CanvasItemNode[];
+    const groupById = new Map(groups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
+    const found = wanted.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
     if (!found.length && !shown.length) return null;
     const picked = [...new Set([...found.map((n) => n.id), ...shown.flatMap((g) => g.memberIds)])];
     if (select) setSelected(picked);
-    const frame = found.length === 1 && !shown.length ? frameOf([found[0]!.id]) : null, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
+    // selecting anything in a frame opens the inspector: keep clear of it
+    const frame = select ? frameOf(picked) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
     if (shown.length) pad.top = Math.max(pad.top, 100);
     setVp(fitViewport(contentRect([...found, ...shown.map((g) => g.bounds)]), size, pad));
-    return { focused: [...found, ...shown].map((n) => n.id), selected: select ? picked : sel };
+    const there = new Set([...found, ...shown].map((n) => n.id));
+    return { focused: wanted.filter((id) => there.has(id)), selected: select ? picked : sel };
   };
   const focusNodes = (ids: readonly string[]) => { focusOn(ids); };
   const focusNodesStable = useCallback((ids: readonly string[]) => cbRef.current.focusNodes(ids), []);

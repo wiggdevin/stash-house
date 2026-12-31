@@ -328,9 +328,9 @@ export function setBounds(doc: Y.Doc, id: string, b: Partial<{ left: number; top
   tx(doc, origin, () => {
     const fields: Record<string, unknown> = Object.fromEntries(Object.entries(b).filter(([, v]) => Number.isFinite(v)));
     const maxEdge = e?.type === "frame" ? FRAME_EDGE_MAX : WORLD_LIMIT;
-    // a frame's layers may be thinner than a card: a rule is 2 high, and moving it must not thicken it
+    // a frame's layers may be thinner than a card: a rule is 2 high, and moving it must not thicken it; nothing already smaller is made bigger
     const minEdge = isNativeNodeType(e?.type) ? 1 : BEHAVIOUR.minNodeEdge;
-    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(minEdge, fields[k] as number));
+    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(Math.min(minEdge, (e?.[k] as number) || minEdge), fields[k] as number));
     for (const k of ["left", "top"] as const) if (fields[k] !== undefined) fields[k] = clampWorld(fields[k] as number);
     if (e?.type === "frame" && ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height))) fields.presetId = "custom";
     patch(doc, name, id, fields);
@@ -449,8 +449,8 @@ function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number
   }
 }
 /** A node a duplicate left out: its picture is not there yet (or never came), or its frame has no room for another layer. */
-export interface SkippedCopy { id: string; why: "generating" | "generation_failed" | "frame_full" }
-const unfinished = (n: Json): SkippedCopy["why"] => (n.genStatus === "failure" ? "generation_failed" : "generating");
+export interface SkippedCopy { id: string; why: "unfinished" | "generation_failed" | "frame_full" }
+const unfinished = (n: Json): SkippedCopy["why"] => (n.genStatus === "failure" ? "generation_failed" : "unfinished");
 function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean, skipped: SkippedCopy[] = []): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {

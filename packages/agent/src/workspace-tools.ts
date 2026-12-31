@@ -40,7 +40,7 @@ const entryWrite = (doc: Doc, id: string): WriteId | undefined =>
   (doc.getMap<unknown>("artboards") as unknown as { _map: Map<string, { id: WriteId }> })._map.get(id)?.id;
 
 const COPY_SKIPPED: Record<SkippedCopy["why"], string> = {
-  generating: "its picture is still being generated; duplicate it when it is done",
+  unfinished: "it is a placeholder: its generated picture is not on the canvas yet; duplicate it once the picture is there",
   generation_failed: "its picture could not be generated, so there is nothing to copy",
   frame_full: `its frame already holds ${FRAME_CHILDREN_MAX} layers, the most a frame can hold`,
 };
@@ -876,7 +876,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       "could not duplicate nodes",
     );
     const skipped = left.map(({ id, why }) => ({ nodeId: id, reason: COPY_SKIPPED[why] }));
-    if (!createdIds.length && skipped.length) throw new ToolError(`${skipped.slice(0, 5).map((s) => `node ${s.nodeId}: ${s.reason}`).join("; ")}. Nothing was duplicated.`, { failure: { code: "structure" } });
+    if (!createdIds.length && skipped.length) throw new ToolError(`${[...new Set(skipped.map((s) => s.reason))].map((r) => `${skipped.filter((s) => s.reason === r).map((s) => s.nodeId).join(", ")}: ${r}`).join("; ")}. Nothing was duplicated.`, { failure: { code: "structure" } });
     return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds, ...(skipped.length ? { skipped } : {}) }, doc);
   },
 

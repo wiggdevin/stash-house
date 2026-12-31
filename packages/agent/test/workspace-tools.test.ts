@@ -1,6 +1,6 @@
 import {
   addText, createCanvasDoc, createFrame, explode, get, getFrame, getLivePanel, groupNodes, listGroups, listItemNodes,
-  listLivePanels, LOCAL, pinWidgetPanel, placeGenerationPlaceholder, placeItem, setLocked,
+  listLivePanels, LOCAL, pinWidgetPanel, placeGenerationPlaceholder, placeItem, setGenerationStatus, setLocked,
 } from "@stash/doc";
 import { DEFAULT_CANVAS_TOOLS, FRAME_CHILDREN_MAX, WORKSPACE_AGENT_TOOLS, WORKSPACE_CANVAS_WRITE_TOOLS, type CanvasChromeConfig, type ComponentArtifact } from "@stash/schema";
 import { describe, expect, it, vi } from "vitest";
@@ -398,11 +398,18 @@ describe("All 42 Workspace Agent Tools", () => {
     const doc = createCanvasDoc(), { ctx } = makeTestCtx({ canvas: doc, ownerAutonomy: true });
     const ready = placeItem(doc, { itemId: "img1", itemKind: "image", x: 0, y: 0 }, "agent:chat");
     const busy = placeGenerationPlaceholder(doc, { itemId: "u_new", jobId: "job1", name: "New picture", x: 400, y: 0, width: 200, height: 200 }, "agent:chat");
-    const why = expect.stringContaining("still being generated");
+    const why = expect.stringContaining("not on the canvas yet");
     expect(await H.duplicate_nodes(ctx, { nodeIds: [ready, busy] })).toMatchObject({ nodeIds: [expect.any(String)], skipped: [{ nodeId: busy, reason: why }] });
-    const size = doc.getMap("artboards").size;
-    await expect(H.duplicate_nodes(ctx, { nodeIds: [busy] })).rejects.toThrow(/still being generated.*Nothing was duplicated/);
-    expect(doc.getMap("artboards").size).toBe(size);
+    let writes = 0;
+    doc.on("update", () => writes++);
+    await expect(H.duplicate_nodes(ctx, { nodeIds: [busy] })).rejects.toThrow(/not on the canvas yet.*Nothing was duplicated/);
+    expect(writes).toBe(0);
+    // every node left out is named, however many there are, and each reason once
+    const more = Array.from({ length: 6 }, (_, i) => placeGenerationPlaceholder(doc, { itemId: `u_${i}`, jobId: `more${i}`, name: "New picture", x: 400, y: 300 * i, width: 200, height: 200 }, "agent:chat"));
+    setGenerationStatus(doc, "more5", "failure", "internal", "agent:chat");
+    const told = await H.duplicate_nodes(ctx, { nodeIds: more }).then(() => "", (e: Error) => e.message);
+    for (const id of more) expect(told).toContain(id);
+    expect([told.split("not on the canvas yet").length, told.split("could not be generated").length]).toEqual([2, 2]);
     // a group is copied without a member that is still generating: that is said too
     const group = groupNodes(doc, [ready, busy], "Pictures", "agent:chat");
     expect(await H.duplicate_nodes(ctx, { nodeIds: [group] })).toMatchObject({ nodeIds: [expect.any(String)], skipped: [{ nodeId: busy, reason: why }] });

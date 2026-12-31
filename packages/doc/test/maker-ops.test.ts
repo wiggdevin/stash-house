@@ -152,6 +152,10 @@ describe("resizeFrame, setBounds, setText, frameAt, reorderInFrame, layout & pal
     expect(size(line)).toEqual([400, 2]);
     setBounds(doc, line, { height: 0 }, U);
     expect(size(line)).toEqual([400, 1]);
+    // a frame made thinner than the smallest edge keeps that edge when only the other one changes
+    const strip = createFrame(doc, { makeType: "ad", presetId: "custom", width: 200, height: 2, x: 0, y: 0 }, U);
+    setBounds(doc, strip, { width: 237, height: 2 }, U);
+    expect(size(strip)).toEqual([237, 2]);
     setBounds(doc, card, { width: 2, height: 2 }, U);
     expect(size(card)).toEqual([16, 16]);
   });

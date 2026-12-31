@@ -229,7 +229,11 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
 function NodeSettings(p: InspectorProps & { node: NativeNode }) {
   const { doc, frame, node: n, act } = p, dis = n.locked, b = frameLocalBox(frame, n);
   const style = (s: StylePatch) => act("Style", () => setStyle(doc, [n.id], s, LOCAL));
-  const box = (patch: Partial<typeof b>) => { const next = { ...b, ...patch }; act("Move", () => setBounds(doc, n.id, { ...toWorld(frame, next.left, next.top, next.width, next.height), width: next.width, height: next.height }, LOCAL)); };
+  const box = (patch: Partial<typeof b>) => { const next = { ...b, ...patch }; act("Move", () => setBounds(doc, n.id, {
+    ...toWorld(frame, next.left, next.top, next.width, next.height),
+    // the fields show the size on screen; the layer stores it before its scale, and a move leaves it alone
+    ...(patch.width === undefined ? {} : { width: patch.width / Math.abs(n.scaleX || 1) }), ...(patch.height === undefined ? {} : { height: patch.height / Math.abs(n.scaleY || 1) }),
+  }, LOCAL)); };
   const posFields: readonly [string, string, number, number, keyof typeof b][] = [["x", "X", b.left, -FRAME_EDGE_MAX, "left"], ["y", "Y", b.top, -FRAME_EDGE_MAX, "top"], ["w", "W", b.width, 1, "width"], ["h", "H", b.height, 1, "height"]];
   return (
     <>
