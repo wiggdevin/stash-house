@@ -808,7 +808,9 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
       assertEditable(ctx, doc, typeof pid === "string" && !root(doc, "sections").has(pid) ? [input.nodeId, pid] : [input.nodeId], false);
     } else assertEditable(ctx, doc, [input.nodeId], true);
     const { note } = await recordedEdit(ctx, doc, () => "Resized a node", () => resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx)));
-    return flushed(ctx, { resized: input.nodeId, ...note }, doc);
+    // a size past a limit is brought back to it: answer with the size the node has now
+    const name = root(doc, "sections").has(input.nodeId) ? "sections" : "artboards", now = mapJson(doc, name, input.nodeId);
+    return flushed(ctx, { resized: input.nodeId, width: now?.width, height: now?.height, ...note }, doc);
   },
   async explode_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -1079,7 +1081,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   get_card: "One note or checklist card in full (canvas scope only): a note's whole body, or a page of checklist rows with row ids (offset, limit up to 50; nextOffset is null on the last page). Use it when get_canvas or get_selection shows truncated: true.",
   place_item: "Place an item (or one part) on this canvas. Without x/y it goes to the free spot nearest the middle. An x/y that would cover a frame or its title is moved clear.",
   move_nodes: "Move nodes by dx, dy (world units). Only nodes you placed or the user selected, or layers of a selected frame with layersEditable in `inspiration.frames`; locked nodes are refused.",
-  resize_node: "Resize one node (world units). Only a node you placed or the user selected, or a layer of a selected frame with layersEditable in `inspiration.frames`.",
+  resize_node: "Resize one node (world units). Answers with the size it has now, which a limit can change. Only a node you placed or the user selected, or a layer of a selected frame with layersEditable in `inspiration.frames`.",
   explode_node: "Explode a composite item node (kit, guideline, site template) into one node per part. Only a node you placed or the user selected.",
   create_section: "Create a named group (section). With nodeIds (items, frames, note cards or panels you placed or the user selected) it wraps them and keeps fitting them as they move, so x/y count only for an empty group; a node leaves its old group (which must be yours or selected too). Attached parts go with their item and frame layers with their frame: pass the item or frame.",
   update_section: "Rename a group (section), add nodes to it (they leave their old group) or remove members (they stay where they are on the canvas). Only groups and nodes you made or the user selected, the group a node leaves included.",

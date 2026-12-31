@@ -148,14 +148,16 @@ describe("canvas tools", () => {
     const { nodeId } = (await H.place_item(ctx, { itemId: "lib-1", x: 100, y: 100 })) as { nodeId: string };
     expect(listItemNodes(ctx.canvas!).find((x) => x.id === nodeId)).toMatchObject({ createdBy: ME, left: 100, cache: { cover: "/media/library/media/a.jpg" } });
     await H.move_nodes(ctx, { nodeIds: [nodeId], dx: 10, dy: 0 });
-    await H.resize_node(ctx, { nodeId, width: 200, height: 150 });
+    // the answer is the size it has now, also when a limit changed what was asked
+    expect(await H.resize_node(ctx, { nodeId, width: 300, height: 2 })).toMatchObject({ resized: nodeId, width: 300, height: 16 });
+    expect(await H.resize_node(ctx, { nodeId, width: 200, height: 150 })).toMatchObject({ resized: nodeId, width: 200, height: 150 });
     const { sectionId } = (await H.create_section(ctx, { name: "Moodboard", nodeIds: [nodeId] })) as { sectionId: string };
     expect(root(ctx.canvas!, "sections").has(sectionId)).toBe(true);
     await expect(H.move_nodes(ctx, { nodeIds: ["nope"], dx: 1, dy: 1 })).rejects.toThrow(/not found/);
     const canvas = parse(await H.get_canvas(ctx, {}));
     expect(canvas.nodes[0]).toMatchObject({ id: nodeId, mine: true, x: 110, width: 200 });
     expect(canvas.sections[0]).toMatchObject({ id: sectionId, mine: true });
-    expect(flushes).toBe(4);
+    expect(flushes).toBe(5);
 
     const remote = { ...libItem, id: "remote-1", cover: { media: { root: "remote", url: "https://cdn.example.com/c.jpg" }, width: 10, height: 20 } };
     const rCtx = ctxFor({ routes: { "GET /items/remote-1": () => [200, { item: remote }] } }).ctx;
