@@ -779,8 +779,9 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     if (outside) assertSectionParent(ctx, doc, input.parentId);
     else if (input.parentId !== undefined && input.parentId !== null) {
       // the document and the sync server refuse these too, but in words that never reach the agent
-      const problem = parentProblem(ctx, doc, input.parentId, { itemId: item.id, part: input.part ?? null });
-      if (problem) throw new ToolError(problem.error, { failure: { code: problem.code === "parent_not_found" ? "node_not_found" : isSection(doc, input.parentId) ? "locked" : "structure" } });
+      // (a locked group takes a placed item, as it always has here)
+      const problem = isSection(doc, input.parentId) ? null : parentProblem(ctx, doc, input.parentId, { itemId: item.id, part: input.part ?? null });
+      if (problem) throw new ToolError(problem.error, { failure: { code: problem.code === "parent_not_found" ? "not_found" : "structure" } });
     }
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const size = placedSize({ cache, display: input.display });
@@ -958,11 +959,14 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const used = ctx.budget.views ?? 0;
     if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may call view_items at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
     ctx.viewSignal?.throwIfAborted();
+    // an empty selection is read again: what was still being made may be finished by now
+    if (!input.items && !resolvedSelection(ctx).ids.length) resolvedSelection(ctx, true);
     const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);
     if (!list.length && !resolvedSelection(ctx).ids.length) {
-      if (ctx.config.context.selectedNodeIds?.length) throw new ToolError("the selection holds no finished item (a frame, a note or a picture still being made is not one); pass items to look at one");
+      const { selectedNodeIds, itemIds, picks } = ctx.config.context;
+      if (selectedNodeIds?.length || itemIds?.length || picks?.length) throw new ToolError("the selection holds no finished item (a frame, a note or a picture still being made is not one); pass items to look at one");
       throw new ToolError("nothing is selected; pass items to look at one", { failure: { code: "no_selection" } });
     }
     if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed; pass items to look at one again");

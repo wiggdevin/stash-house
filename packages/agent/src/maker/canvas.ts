@@ -1,5 +1,5 @@
-import { addLayer, addShape, addText, applyPalette, bindingKey, createFrame, findFreeCentre, fitLayerBox, fontOf, frameChildIds, frameChildren, get, getFrame, layerEditProblem, layerSourceFor, layoutFrame, obstacles, paletteOf, PLACEMENT_GAP, reorderInFrame, replaceLayerItem, setStyle, setText, type LayerSourceItem } from "@stash/doc";
-import { ADD_ELEMENTS_MAX, ADD_ELEMENTS_TEXT_MAX, FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, addElementsTextChars, addElementsTextMessage, framePreset, mediaUrl, textStrokeAdjustment, type CanvasItemNode, type FrameNode, type MediaRef, type NativeNode, type StylePatch } from "@stash/schema";
+import { addLayer, addShape, addText, applyPalette, bindingKey, createFrame, findFreeCentre, fitLayerBox, fontOf, frameChildIds, frameChildren, get, getFrame, isSitePageView, layerEditProblem, layerSourceFor, layoutFrame, obstacles, paletteOf, PLACEMENT_GAP, reorderInFrame, replaceLayerItem, setStyle, setText, type LayerSourceItem } from "@stash/doc";
+import { ADD_ELEMENTS_MAX, ADD_ELEMENTS_TEXT_MAX, FRAME_CHILDREN_MAX, FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, addElementsTextChars, addElementsTextMessage, framePreset, mediaUrl, textStrokeAdjustment, type CanvasItemNode, type FrameNode, type MediaRef, type NativeNode, type StylePatch } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { recordedEdit } from "../edit-record";
@@ -64,6 +64,14 @@ function lookUpFirst(ctx: ToolContext): string {
   const by = (ctx.budget.callsLeft ?? Infinity) < 2 ? [] : [has("search_library") && "search_library", has("view_items") && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS && "view_items"].filter(Boolean);
   const ask = "ask the person to select the item and send another message, or go on without it and say so";
   return by.length ? `Look it up with ${by.join(" or ")}, then send this again; the same call without that is refused again. If that does not work, ${ask}` : `The same call is refused again: ${ask}`;
+}
+/** The add_layer call that shows a card's item in a frame, or nothing when that call is known to be refused. */
+export function layerInstead(ctx: ToolContext, doc: Doc, frameId: string, card: { get(k: string): unknown }): string {
+  const frame = getFrame(doc, frameId), itemId = card.get("itemId"), part = card.get("part") ?? null, status = card.get("genStatus");
+  if ((ctx.config.tools && !ctx.config.tools.has("add_layer")) || (ctx.budget.callsLeft ?? 1) < 1 || (ctx.budget.maker?.nodes ?? 0) >= MAKER_RUN_CAPS.nodes) return "";
+  if (!frame || isSitePageView(frame) || frameChildIds(doc, frameId).length >= FRAME_CHILDREN_MAX) return "";
+  if (typeof itemId !== "string" || (status && status !== "success") || (part !== null && !(typeof part === "string" && /^(?:assets\[\d+\]|cover)$/.test(part)))) return "";
+  return `. If the item has a picture or video stored in Stash House, add_layer with frameId ${frameId} and itemId ${itemId}${part ? `, part ${part}` : ""} shows it there`;
 }
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);

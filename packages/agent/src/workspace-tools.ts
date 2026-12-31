@@ -14,7 +14,7 @@ import type { AbstractType, Doc } from "yjs";
 import { inCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
 import { clientAckErrorText, clientAckProblem } from "./client-ack";
-import { cardDrawOf } from "./maker/canvas";
+import { cardDrawOf, layerInstead } from "./maker/canvas";
 import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
@@ -896,12 +896,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       if (!hasNode(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
       assertEditableIds(ctx, doc, [input.parentId], "Move only into parents you placed or the user selected.", grants);
       const card = doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown } | undefined;
-      if (card?.get("type") === "item" && getFrame(doc, input.parentId)) {
-        // a card and a frame's layer are different nodes: the way in is a new layer of the same item
-        const part = card.get("part"), status = card.get("genStatus"), can = (!ctx.config.tools || ctx.config.tools.has("add_layer")) && (!status || status === "success");
-        const how = can ? `. To show its item there, call add_layer with frameId ${input.parentId} and itemId ${clipError(card.get("itemId"))}${typeof part === "string" ? `, part ${part}` : ""}` : "";
-        throw new ToolError(`node ${input.nodeId} is a card on the canvas; a card cannot go inside a frame. Nothing was changed${how}`, { failure: { code: "structure" } });
-      }
+      if (card?.get("type") === "item" && getFrame(doc, input.parentId))
+        throw new ToolError(`node ${input.nodeId} is a card on the canvas; a card cannot go inside a frame. Nothing was changed${layerInstead(ctx, doc, input.parentId, card)}`, { failure: { code: "structure" } });
     }
     const o = origin(ctx);
     safeDocOp(
