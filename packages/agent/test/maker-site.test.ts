@@ -1,5 +1,6 @@
 import { addText, createCanvasDoc, createFrame, createUndoManager, getFrame, listFrames, LOCAL, remove, root, setFrameMake, setLocked, showSitePages, uuidv7 } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
+import { z } from "zod";
+import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOL_INPUTS, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_ALLOWED_TAGS, SITE_CLASS_TOKEN_MAX, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -31,6 +32,10 @@ describe("site maker: build, edit and section rebuild", () => {
     expect(d).toContain('The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin).');
     expect(d).toContain("naming only items the person selected (fonts go in typePair, never in refs)");
     expect(d).toContain("at most one entry takes palette, the one palette.from names");
+    // what the sanitizer strips is said before it is sent, from the sanitizer's own list and limit
+    const fields = (tool: "build_site" | "change_site") => JSON.stringify(z.toJSONSchema(AGENT_TOOL_INPUTS[tool], { io: "input" }));
+    expect(fields("build_site")).toContain(`tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed`);
+    for (const tool of ["build_site", "change_site"] as const) expect(fields(tool)).toContain(`a class name has at most ${SITE_CLASS_TOKEN_MAX} characters`);
     for (const re of [/build_site's pages\[\]\.sections\[\]\.key/, /get_selection/, /any page/i]) expect(descriptions.rebuild_site_section).toMatch(re);
     expect(TOOL_DESCRIPTIONS.get_selection).toMatch(/site frame[^.]*pages/i);
 
