@@ -1387,7 +1387,16 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   set_board_prefs: "Set a board's sort order (custom, newest, oldest, random) and optional shuffle seed.",
   reorder_boards: "Persist a custom display order for boards (optionally within a parentId).",
   manage_saves: "Add, remove, move, copy or reorder saved items on user boards.",
-  create_item: "Create a new user library item (image, video, link, palette, note, etc.) and optionally save it to a board.",
+  create_item: `Create a new user library item and optionally save it to a board. sourceUrl is for an image only. payload depends on kind; one accepted example of each:
+link {"url":"https://example.com"}
+prompt {"text":"the prompt"}
+palette {"swatches":[{"name":"Ink","hex":"#101014"}]}
+image {"media":{"root":"remote","url":"https://example.com/a.jpg"},"width":1600,"height":900}
+video {"media":{"root":"remote","url":"https://example.com/a.mp4"}}
+recipe {"domain":"photo","goal":"what it makes","steps":[{"title":"first step"}]}
+editing-tactic {"domain":"video","when":"when to use it","how":["what to do"]}
+site-template {"demoUrl":"https://example.com","pages":[{"name":"Home","media":{"media":{"root":"remote","url":"https://example.com/home.jpg"}}}]}
+For a file already uploaded here, media is {"root":"store","path":...} with the exact uploads/ path the upload returned.`,
   update_item: "Patch a user item's title, summary, tags, referenceType, colors, owned flag or payload.",
   delete_item: "Delete a user item from the library and remove its board saves.",
   crop_item: "Create a cropped image item from an existing local still image, optionally saving it to a board.",
