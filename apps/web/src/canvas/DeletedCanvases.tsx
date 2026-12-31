@@ -12,7 +12,7 @@ import { canvasApiPath, type CanvasAuthority } from "./sync-grant";
 
 const summary = z.object({ id: z.string(), title: z.string(), createdAt: z.string(), makes: z.number() });
 const deletedSummary = summary.extend({ deletedAt: z.string() });
-export type CanvasSummary = z.infer<typeof summary>;
+export type CanvasSummary = z.infer<typeof summary> & { covers?: string[] };
 type DeletedCanvas = z.infer<typeof deletedSummary>;
 // Shown only after a press, never by the server, so the time can be the reader's own. It tells canvases of one name apart.
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });

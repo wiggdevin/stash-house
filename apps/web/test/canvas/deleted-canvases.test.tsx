@@ -38,7 +38,7 @@ afterEach(() => { act(() => hideToast()); cleanup(); vi.unstubAllGlobals(); vi.c
 
 const page = (canRestore = true, mode: "open" | "google" = "open") => (
   <QueryClientProvider client={new QueryClient()}>
-    <CanvasList initial={live()} authority={{ mode, workspaceId: "test", userId: "test" }} canRestore={canRestore} /><Toaster />
+    <CanvasList initial={live().map((c) => ({ ...c, covers: [`/media/store/${c.id}.jpg`] }))} authority={{ mode, workspaceId: "test", userId: "test" }} canRestore={canRestore} /><Toaster />
   </QueryClientProvider>
 );
 const titles = () => screen.queryAllByRole("link").map((a) => a.getAttribute("aria-label"));
@@ -76,6 +76,7 @@ it("Undo right after a delete brings the same canvas back to its place, from its
     await waitFor(() => expect(screen.getByTestId("toast").textContent).toBe("Restored Night Drive"));
     expect(titles()).toEqual(["Night Drive", "Field Notes", "Poster ideas"]);
     expect([focused(), focused().getAttribute("href")]).toEqual([screen.getByRole("link", { name: "Night Drive" }), "/canvas/night"]);
+    expect(focused().querySelector("img")?.dataset.original).toBe("/media/store/night.jpg");
   }
   expect(calls.mock.calls.flat()).toEqual(["DELETE /api/canvases/night", "POST /api/canvases/night/restore", "DELETE /api/canvases/night", "POST /api/canvases/night/restore"]);
   expect(router.refresh).toHaveBeenCalledTimes(4);
