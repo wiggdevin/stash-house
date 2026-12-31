@@ -5,6 +5,7 @@ import {
   PAID_RUN_OFF_MESSAGE, StashItemSchema, type GenApproval, type GenCanvasTarget, type GenErrorCode, type GenEstimate,
   type GenEstimateRequest, type GenerateRequest, type GenJob, type GenKeyStatus, type StashItem, type StoreScope,
 } from "@stash/schema";
+import { findSummary } from "@/library/server/catalog";
 import { openCanvasPeerGrant, openJobCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
 import { agentServerConfig, paidRunAllowed } from "./config";
 import { choiceFor, estimateWithSources, localDay } from "./costs";
@@ -61,12 +62,16 @@ export const checkRunSources = (run: LiveRun, sources: readonly { itemId: string
 
 /**
  * What the makers may draw from on this machine (layers, clips, kits, sites): the generation sources, plus what the run
- * or an earlier agent run put on the canvas, made or saved from it. None of this makes an item a generation source.
+ * or an earlier agent run put on the canvas, made or saved from it, and any font of the built-in library: a search would
+ * allow it anyway, and agents know font ids from earlier chats. None of this makes an item a generation source.
  */
 export const checkLocalUse = (run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> =>
   checkSources(run, sources, (id) => {
     if (run.sourceItemIds.has(id) || run.siteSourceItemIds?.has(id) || run.localItemIds?.has(id)) return true;
-    const made = run.storeScope ? getStore(run.storeScope).getItem(id)?.provenance.sourceMeta : undefined;
+    if (!run.storeScope) return false;
+    const store = getStore(run.storeScope), known = findSummary(id, store);
+    if (known?.kind === "font-family" && known.origin === "library") return true;
+    const made = store.getItem(id)?.provenance.sourceMeta;
     return typeof made?.makeId === "string" && run.scope === `canvas:${made.canvasId}`;
   });
 
