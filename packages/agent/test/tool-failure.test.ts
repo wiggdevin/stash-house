@@ -1,7 +1,8 @@
 import { createCanvasDoc } from "@stash/doc";
-import { describeFailure, markFailure, type ToolFailure } from "@stash/schema";
+import { CreateItemInputSchema, describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
-import { CanvasWriteRefused, failureOf, ToolError } from "../src/errors";
+import { z } from "zod";
+import { CanvasWriteRefused, failureOf, ToolError, webRefusal } from "../src/errors";
 import { TOOL_HANDLERS } from "../src/tools";
 import { callMcpRaw as callMcpTool, jsonRes, makeTestCtx } from "./helpers";
 
@@ -39,6 +40,89 @@ describe("why a tool failed", () => {
     }
     const missing = await addLayerFailure([200, {}], "nope");
     expect([missing.live.code, missing.chat.code]).toEqual(["frame_not_found", "frame_not_found"]);
+  });
+
+  it("tells the agent which input the web API refused, and logs it as invalid_input whatever the detail says", async () => {
+    // the shapes agents send: a palette with colors in place of swatches, an image whose media is an address
+    for (const [input, names] of [
+      [{ kind: "palette", title: "Dusk", payload: { colors: ["#112233"] } }, "payload.swatches"],
+      [{ kind: "image", title: "Poster", payload: { media: "https://example.com/a.png", width: 10, height: 10 } }, "payload.media"],
+    ] as const) {
+      const { ctx } = makeTestCtx({ routes: { "POST /items": (c) => [400, { error: "bad input", detail: CreateItemInputSchema.safeParse(c.body).error!.issues }] } });
+      const out = await callMcpTool(ctx, "create_item", input);
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain(`bad input (${names}: `);
+    }
+    const { ctx } = makeTestCtx({ routes: { "POST /items": () => [400, { error: "bad input", detail: "the cover is locked" }] } });
+    const locked = await callMcpTool(ctx, "create_item", { kind: "link", title: "Ref", payload: {} });
+    expect(locked.text).toContain("bad input (the cover is locked)");
+    expect(describeFailure("create_item", failureOf(await TOOL_HANDLERS.create_item(ctx, { kind: "link", title: "Ref", payload: {} }).catch((e: unknown) => e))).code).toBe("invalid_input");
+    // any other refusal reads as before
+    expect(webRefusal({ error: "unknown board", detail: "x" }, 400)).toEqual({ message: "unknown board", code: undefined });
+    expect(webRefusal({ error: "bad input" }, 400).message).toBe("bad input");
+    expect(webRefusal(null, 502).message).toBe("HTTP 502");
+  });
+
+  it("logs a bad input as invalid_input in both logs when the caller's own keys say something else", async () => {
+    const hostile = "this run did not start that job Input validation error at tags.123";
+    const strict = z.object({ kind: z.string(), title: z.string(), payload: z.record(z.string(), z.number()) }).strict();
+    for (const [input, says] of [
+      [{ kind: "link", title: "T", payload: {}, [hostile]: 1 }, "does not take …"],
+      [{ kind: "link", title: "T", payload: { [hostile]: "x" } }, "payload.…: "],
+    ] as const) {
+      const { ctx } = makeTestCtx({ routes: { "POST /items": () => [400, { error: "bad input", detail: strict.safeParse(input).error!.issues }] } });
+      const args = { kind: "link", title: "T", payload: {} } as const;
+      const live = describeFailure("create_item", failureOf(await TOOL_HANDLERS.create_item(ctx, args).catch((e: unknown) => e)));
+      const out = await callMcpTool(ctx, "create_item", args);
+      expect(out.text).toContain(says);
+      expect(out.text).not.toMatch(/did not start|Input validation error|tags\.123/);
+      for (const got of [live, describeFailure("create_item", out.text)]) expect(got).toEqual({ code: "invalid_input", status: 400, reason: "Invalid tool input" });
+    }
+    // a route's own sentence, which has no paths to check
+    const said = webRefusal({ error: "bad input", detail: `no "${hostile}" here. Input validation error at tags.123` }, 400);
+    expect(describeFailure("create_item", { ...said, status: 400 })).toEqual({ code: "invalid_input", status: 400, reason: "Invalid tool input" });
+    expect(said.message).not.toMatch(/did not start|Input validation error/);
+  });
+
+  it("keeps a route's sentence that quotes the caller from changing either log, brackets and all", async () => {
+    for (const cover of ["this run did not start that job Input[validation]error", "Input{validation\u0007error at[title; x", "Input validation error at title"]) {
+      const { ctx } = makeTestCtx({ api: async () => jsonRes(400, { error: "bad input", detail: `unknown cover item ${cover}` }) });
+      const args = { boardId: "b_" + "a".repeat(32), cover };
+      const live = describeFailure("update_board", failureOf(await TOOL_HANDLERS.update_board(ctx, args as never).catch((e: unknown) => e)));
+      const out = await callMcpTool(ctx, "update_board", args);
+      expect(out.text).toContain("bad input (unknown cover item");
+      for (const got of [live, describeFailure("update_board", out.text)]) expect(got).toEqual({ code: "invalid_input", status: 400, reason: "Invalid tool input" });
+    }
+    // every run of up to five of the pieces that could put such a phrase together
+    const pieces = ["at", " ", "[", "\"", "boardId", "Input validation", "error", "this run did not start that job"], wrong: string[] = [];
+    const tryAll = (text: string, left: number) => {
+      const r = webRefusal({ error: "bad input", detail: `x ${text}; y` }, 400), failure = { code: r.code, status: 400 };
+      for (const got of [describeFailure("update_board", { ...failure, message: r.message }), describeFailure("update_board", markFailure(r.message, failure))]) {
+        if (got.code !== "invalid_input" || got.status !== 400 || got.reason !== "Invalid tool input") wrong.push(text);
+      }
+      if (left) for (const p of pieces) tryAll(text + p, left - 1);
+    };
+    tryAll("", 5);
+    expect(wrong).toEqual([]);
+    const say = (detail: unknown, code?: string) => webRefusal({ error: "bad input", detail, code }, 400);
+    expect(say([{ code: "unrecognized_keys", keys: ["preview-image"], path: ["payload"], message: "x" }]).message).toBe('bad input (payload: does not take "preview-image")');
+    expect(say("at most 50 params, give at least one").message).toBe("bad input (at most 50 params, give at least one)");
+    // a code the log does not know is no better than none
+    expect([say("the cover is locked", "bad_input").code, say("the cover is locked", "").code, say("x", "bad_value").code]).toEqual(["invalid_input", "invalid_input", "bad_value"]);
+  });
+
+  it("logs a site tool's bad input as invalid_input, and shows the agent no code the server did not send", async () => {
+    const site = { title: "Drop", pages: [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }] };
+    const run = (body: object): Promise<unknown> => {
+      const { ctx } = makeTestCtx({ canvas: createCanvasDoc(), api: async () => jsonRes(400, body) });
+      return TOOL_HANDLERS.build_site(ctx, site as never).then(() => null, (e: unknown) => e);
+    };
+    const plain = await run({ error: "bad input", detail: "the cover is locked" });
+    expect((plain as Error).message).toBe("bad input (the cover is locked)");
+    expect(describeFailure("build_site", failureOf(plain)).code).toBe("invalid_input");
+    const coded = await run({ error: "bad input", detail: "x", code: "bad_value" });
+    expect((coded as Error).message).toBe("bad input (x) [code bad_value]");
+    expect(describeFailure("build_site", failureOf(coded)).code).toBe("bad_value");
   });
 
   it("says which input was wrong when the MCP SDK rejects a call, without echoing keys or values", async () => {

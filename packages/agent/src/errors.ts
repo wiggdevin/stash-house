@@ -1,4 +1,4 @@
-import type { ToolFailure } from "@stash/schema";
+import { TOOL_FAILURE_REASONS, type ToolFailure } from "@stash/schema";
 
 type FailureTag = { code?: string; status?: number };
 /** A tool error whose message is ours (safe to show the model). `failure` is what the agent log keeps of why. */
@@ -28,4 +28,31 @@ export function failureOf(error: unknown): ToolFailure {
     }
     return { ...tag, errorClass, ...(error instanceof ToolError ? { message: error.message } : {}) };
   } catch { return {}; }
+}
+
+/** A key plain enough to repeat: other keys and quoted words are the caller's own text, which a log must not read as ours. */
+const PLAIN_KEY = /^[A-Za-z_][\w-]{0,39}$/;
+/** Which inputs a bad-input `detail` names: the route's text, or its first issues as `path: reason`. Empty when it names none. */
+function badInputDetail(detail: unknown): string {
+  const issue = (i: any): string => {
+    const at = (Array.isArray(i?.path) ? i.path : []).map((k: unknown) => (typeof k === "number" || (typeof k === "string" && PLAIN_KEY.test(k)) ? k : "…")).join(".");
+    const keys: unknown[] = i?.code === "unrecognized_keys" && Array.isArray(i.keys) ? i.keys : [];
+    const why = keys.length ? `does not take ${keys.slice(0, 5).map((k) => (typeof k === "string" && PLAIN_KEY.test(k) ? `"${k}"` : "…")).join(", ")}` : typeof i?.message === "string" ? i.message : "";
+    return at && why ? `${at}: ${why}` : why;
+  };
+  const text = typeof detail === "string" ? detail : (Array.isArray(detail) ? detail : []).slice(0, 3).map(issue).filter(Boolean).join("; ");
+  // brackets and control characters go first, so taking them out cannot put together a phrase the later steps look for.
+  // Quoted words stay when they are one plain word; the last two keep a detail from reading as the MCP SDK's own refusal in the log.
+  return text.replace(/[{}[\]\u0000-\u001f\u007f]+/g, " ").replace(/"([^"]*)"/g, (all, word: string) => (/^[\w./-]{1,60}$/.test(word) ? all : '"…"'))
+    .replace(/input validation error/gi, "invalid input").replace(/ at(?= (?!(?:most|least)\b)[\w.])/g, " at:").trim().slice(0, 200);
+}
+/**
+ * What a refused web API call says: the route's own message, and for a "bad input" which input it was, so the next
+ * call can put it right. That answer is logged as invalid_input, whatever words its detail happens to hold.
+ */
+export function webRefusal(body: unknown, status: number): { message: string; code?: string } {
+  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const message = typeof b.error === "string" ? b.error.slice(0, 2000) : `HTTP ${status}`, code = typeof b.code === "string" ? b.code : undefined;
+  const why = status === 400 && /^bad input\b/.test(message) ? badInputDetail(b.detail) : "";
+  return why ? { message: `${message} (${why})`, code: code && Object.hasOwn(TOOL_FAILURE_REASONS, code) ? code : "invalid_input" } : { message, code };
 }

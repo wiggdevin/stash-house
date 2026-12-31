@@ -1,7 +1,7 @@
 import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
-import { CanvasWriteRefused, ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError, webRefusal } from "../errors";
 import { forgetAddedFrame } from "../edit-record";
 import { bandOf } from "../placement";
 import type { Doc } from "yjs";
@@ -27,8 +27,8 @@ type Reference = { id: string; kind: string; colors: string[] };
 const siteReview = (ctx: ToolContext, frameId: string, makeId: string) => ((ctx.budget.reviewSites ??= new Map()).set(frameId, makeId), viewBalance(ctx));
 export const viewBalance = (ctx: ToolContext) => ({ viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0), siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0 });
 class SiteRefusal extends ToolError {
-  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number) {
-    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status } });
+  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number, failureCode?: string) {
+    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status, code: failureCode } });
   }
 }
 /** How a picture or film a site was refused becomes one it may use, said wherever a site is written. */
@@ -45,9 +45,9 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   const res = await apiFetch(ctx, path, body === undefined ? undefined : post(body)), json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
-    const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
+    const refusal = webRefusal(o, res.status), msg = typeof o.error === "string" && o.error ? refusal.message : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
     if (o.code === "source_not_found" && msg.includes("not allowed:")) throw new SiteRefusal(`${msg}. ${SOURCES_HINT}`, o.code, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, refusal.code);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");

@@ -89,6 +89,13 @@ describe("targeted style writes", () => {
       expect(await writeSiteChange({ ...at, encodePlay: async () => play })).toMatchObject({ unchanged: false });
     }, undefined, ["film"], [], { mode: "scroll" });
   });
+  it("swaps one list of classes for another that shares some, and counts a repeated name once", async () => {
+    await withFixture('<section><h1 class="absolute left-0 p-4">Hello</h1></section>', async (f) => {
+      const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["left-0", "p-6", "p-6"], remove: ["left-0", "p-4", "p-4"] }]);
+      expect(r.html).toContain('class="absolute left-0 p-6">Hello');
+      expect([r.css.includes(".left-0"), r.css.includes(".p-6"), r.css.includes(".p-4")]).toEqual([true, true, false]);
+    });
+  });
   it("replaces decoded classes, refuses ineffective/conflicting/bad/no-op/cap/duplicate ops, allows distinct variants", async () => {
     await withFixture('<section><h1 class="text-5xl &#108;eading-[1.05] url(bad)">Hello</h1><p class="text-5xl">Other</p></section>', async (f) => {
       const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["text-6xl"], remove: ["text-5xl"] }]);
@@ -104,9 +111,10 @@ describe("targeted style writes", () => {
       const op = (add: string[] = [], remove: string[] = []): SiteWriteOp => ({ op: "class", page: "index", stashId: f.id("h1"), add, remove });
       for (const [add, remove] of [[["text-5xl"], []], [[], ["text-6xl"]], [[], ["text-bogus"]]]) await f.refuse([op(add, remove)], "no_effect");
       for (const t of ["url(bad)", 'bad"', "bad//x", "bad\\x", "x".repeat(161), "sc-new"]) await f.refuse([op([t])], "bad_value");
-      for (const ops of [[op([], ["sc-stage"])], [op(["p-4", "p-4"])], [op(["text-5xl"], ["text-5xl"])]]) await f.refuse(ops, "bad_value");
+      for (const ops of [[op([], ["sc-stage"])], [op(["sc-stage"], ["sc-stage"])]]) await f.refuse(ops, "bad_value");
+      await f.refuse([op(["text-5xl"], ["text-5xl"])], "no_effect");
+      await f.refuse([op(["p-4"], ["p-4"])], "no_effect");
       await expect(f.change([op(["x".repeat(161)])])).rejects.toThrow(/161 characters, over the limit of 160/);
-      await expect(f.change([op(["p-4", "p-4"])])).rejects.toThrow(/"p-4" is listed twice/);
       await f.refuse([op(["p-4"]), op(["p-6"])], "collision", 1);
       expect((await f.change([{ op: "class", page: "index", stashId: f.id("p"), add: ["group", "group/name", "peer/name"] }])).html).toContain('class="group group/name peer/name"');
     });

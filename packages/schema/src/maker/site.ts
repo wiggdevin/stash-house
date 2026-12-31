@@ -56,21 +56,20 @@ export const SCROLL_ALLOWED_ATTRS = {
   "data-sc-in": { kind: "flag" },
   "data-sc-stagger": { kind: "number", min: 0, max: 2000 },
   "data-sc-drift": { kind: "hex" },
-} as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
-export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
-
-/**
- * Movement that follows the pointer. The engine can do it, and no page is built with it yet. A page a newer version
- * stored with it can still be read and changed here, so that version can be taken back without locking its pages.
- */
-export const SCROLL_POINTER_ATTRS = {
   "data-sc-tilt": { kind: "number", min: -45, max: 45 },
   "data-sc-magnet": { kind: "number", min: -1, max: 1 },
   "data-sc-spotlight": { kind: "flag" },
 } as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
+export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
 
-export function scrollAttrOk(name: string, value: string, pointer = false): boolean {
-  const rules: Readonly<Record<string, ScrollAttrRule>> = pointer ? { ...SCROLL_ALLOWED_ATTRS, ...SCROLL_POINTER_ATTRS } : SCROLL_ALLOWED_ATTRS;
+/**
+ * Movement that follows the pointer, or the way a phone is turned. Pages were first stored without it, whatever their
+ * description said, so a stored element keeps exactly what its page has until an edit sets it.
+ */
+export const SCROLL_POINTER_ATTRS = ["data-sc-tilt", "data-sc-magnet", "data-sc-spotlight"] as const satisfies readonly ScrollAttrName[];
+
+export function scrollAttrOk(name: string, value: string): boolean {
+  const rules: Readonly<Record<string, ScrollAttrRule>> = SCROLL_ALLOWED_ATTRS;
   if (!Object.hasOwn(rules, name)) return false;
   const rule = rules[name]!;
   const v = value.trim();

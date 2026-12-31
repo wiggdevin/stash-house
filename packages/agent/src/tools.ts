@@ -7,7 +7,7 @@ import { inCanvasOrder } from "./canvas-order";
 import { recordedEdit } from "./edit-record";
 import type { ResearchMemory } from "./research-provenance";
 import type { AgentMcpConfig } from "./config";
-import { CanvasWriteRefused, ToolError } from "./errors";
+import { CanvasWriteRefused, ToolError, webRefusal } from "./errors";
 import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
@@ -117,7 +117,10 @@ function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): 
 }
 async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status, typeof body?.code === "string" ? body.code : undefined);
+  if (!res.ok) {
+    const { message, code } = webRefusal(body, res.status);
+    throw new HttpToolError(`${message}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status, code);
+  }
   return body as T;
 }
 /** A read by board id. When no board has that id, the refusal says so, and gives the id when a board has it as its name. */
