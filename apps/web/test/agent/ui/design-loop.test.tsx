@@ -42,6 +42,7 @@ async function setup(options: { unavailable?: string; reply?: (body: ReadableStr
   const { unmount } = renderLayer({ focusNodes, doc, ...(options.selectedImage ? { nodes: [node("pic")], selectedNodeIds: ["pic"] } : {}) });
   fireEvent.click(screen.getByTestId("agent-dock-toggle"));
   type("Build a gallery");
+  fireEvent.click(screen.getByTestId("agent-tools-toggle"));
   click("Design loop");
   await screen.findAllByText(/unavailable/);
   const push = (event: object) => stream.push(JSON.stringify(event));
@@ -127,7 +128,7 @@ it("streams tools, keeps sites across rounds, jumps to results/notes, handles re
   push({ type: "loop_done", status: "partial", notesCardId: notes });
   stream.close();
   await screen.findByText("Partial · Round 2 of 2");
-  expect(screen.getByTestId("agent-image-toggle").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("prompt-bar")).toBeNull();
   click("Seat 1 site 2");
   expect(focusNodes).toHaveBeenCalledWith([site]);
   fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
