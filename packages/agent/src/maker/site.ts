@@ -161,8 +161,10 @@ type DirectionItems = { ids: string[]; refs: Reference[]; fromCanvas: boolean };
 /** The items direction may name. With nothing selected the chat calls every item on the canvas a reference, so the ones named count when they are there and this run may build from them. */
 async function directionItems(ctx: ToolContext, input: AgentToolInput<"build_site">): Promise<DirectionItems> {
   if (!nothingSelected(ctx)) return { ...(await selectedReferences(ctx)), fromCanvas: false };
-  const refs = input.direction?.refs ?? [], here = canvasItemIds(canvasOf(ctx).doc);
-  const named = refs.length > SITE_DIRECTION_REFS_MAX ? [] : [...new Set(refs.flatMap(membersOf))].filter((id) => here.has(id));
+  const refs = input.direction?.refs ?? [];
+  // A list that is too long is refused for its length alone, so its items are not read.
+  if (!refs.length || refs.length > SITE_DIRECTION_REFS_MAX) return { ids: [], refs: [], fromCanvas: true };
+  const here = canvasItemIds(canvasOf(ctx).doc), named = [...new Set(refs.flatMap(membersOf))].filter((id) => here.has(id));
   const usable = await readReferences(ctx, named, true);
   return { ids: usable.map((r) => r.id), refs: usable.filter(isReference), fromCanvas: true };
 }
@@ -179,7 +181,7 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: DirectionItems
   for (const id of members) (seen.has(id) ? dupRefs : seen).add(id);
   if (dupRefs.size) problems.push(`direction.refs names ${[...dupRefs].join(", ")} more than once; every refs[].itemId and sequence member must be unique`);
   const selected = new Set(sel.ids), outside = [...new Set(members.filter((id) => !selected.has(id)))];
-  if (outside.length && sel.fromCanvas) problems.push(`direction.refs names ${outside.join(", ")}, not usable here: nothing is selected, so direction may name only finished items on this canvas that this run may use. Leave out the others`);
+  if (sel.fromCanvas) { if (outside.length && d.refs.length <= SITE_DIRECTION_REFS_MAX) problems.push(`direction.refs names ${outside.join(", ")}, not usable here: nothing is selected, so direction may name only finished items on this canvas that this run may use. Leave out the others`); }
   else if (outside.length) problems.push(`direction.refs names ${outside.join(", ")}, not in the selection; only items from get_selection count for direction. The selection was fixed when the message was sent. Ask the person to select the item and send again, or build without it and say so`);
   const stills = new Set(sel.refs.filter((r) => r.kind === "image").map((r) => r.id));
   for (const r of d.refs) {

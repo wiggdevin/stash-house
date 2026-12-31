@@ -94,6 +94,13 @@ describe("direction with nothing selected", () => {
     expect(parse(await H.build_site(c.ctx, buildIn(dir())))).toMatchObject({ rev: 1 });
   });
 
+  it("refuses a list that is too long for its length alone", async () => {
+    const doc = canvasWith("it_a"), c = makeDirCtx({ canvas: doc, itemIds: [] });
+    const refs = [...dir().refs.slice(0, 1), ...Array.from({ length: SITE_DIRECTION_REFS_MAX }, (_, i) => ({ itemId: `more_${i}`, takes: ["mood"] }))];
+    const why = await H.build_site(c.ctx, buildIn(dir({ refs }))).then(() => "built", (e: Error) => e.message);
+    expect(why).toMatch(/at most/); expect(why).not.toMatch(/not usable here/); expect(c.calls).toEqual([]);
+  });
+
   it("checks a sequence and a copied palette as it does for a selection", async () => {
     const doc = canvasWith("it_a", "it_0", "it_1"), refs = [{ itemId: "it_a", sequence: ["it_a", "it_0", "it_1"], takes: ["palette"] }];
     const c = makeDirCtx({ canvas: doc, itemIds: [], theme: { colors: A } });
