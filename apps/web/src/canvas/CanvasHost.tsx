@@ -66,6 +66,7 @@ import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
 import { CanvasCardNode } from "./cards/CanvasCardNode";
+import { canScrollBy, guardSwipeBack } from "./back-swipe";
 import { FLOAT } from "./chrome";
 import { CLIENT_COMMAND_EVENT, matchesToolShortcut, normalizeBuiltInRef, useCanvasChrome, type ClientCommandEventDetail, type ClientCommandResponse } from "./chrome-config";
 import { interactWithPreview } from "./client-command";
@@ -659,14 +660,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const sideways = (e: WheelEvent) => Math.abs(e.deltaX) > Math.abs(e.deltaY);
     const onSideways = (e: WheelEvent) => {
       const t = e.target;
-      if (!sideways(e) || !(t instanceof Element) || (!el.contains(t) && !t.closest("[data-agent-dock-root]"))) return;
-      const panel = t.closest('[data-hotkey-boundary], [data-testid="canvas-rail"], [data-testid="canvas-tray"], [data-panel-scroll], [data-agent-dock-root]'), strips = panel ?? t.closest('[data-lod="sheet"]');
-      if (strips) {
-        for (let n: Element | null = t; n && n !== strips.parentElement; n = n.parentElement) {
-          const max = n.scrollWidth - n.clientWidth;
-          if (max > 0 && (e.deltaX > 0 ? n.scrollLeft < max - 0.5 : n.scrollLeft > 0) && ["auto", "scroll"].includes(getComputedStyle(n).overflowX)) return;
-        }
+      if (!(t instanceof Element)) return;
+      // Menus, dialogs and the dock are drawn outside the canvas; a slide that starts on one must not leave the page either.
+      const outside = !el.contains(t);
+      if (!sideways(e)) {
+        if (e.deltaX && !e.ctrlKey && !e.metaKey && !canScrollBy(t, "y", e.deltaY) && !canScrollBy(t, "x", e.deltaX)) e.preventDefault();
+        return;
       }
+      if (outside) { if (!canScrollBy(t, "x", e.deltaX)) e.preventDefault(); return; }
+      const panel = t.closest('[data-hotkey-boundary], [data-testid="canvas-rail"], [data-testid="canvas-tray"], [data-panel-scroll], [data-agent-dock-root]'), strips = panel ?? t.closest('[data-lod="sheet"]');
+      if (strips && canScrollBy(t, "x", e.deltaX, strips)) return;
       e.preventDefault();
       if (!panel || (panel.hasAttribute("data-panel-scroll") && panel.closest(PANNABLE))) setVp((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
     };
@@ -682,7 +685,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const r = el.getBoundingClientRect();
       setVp((v) => (e.ctrlKey || e.metaKey ? zoomAt(v, v.zoom * Math.exp(-e.deltaY * 0.01), { x: e.clientX - r.left, y: e.clientY - r.top }) : { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
     };
-    return on([document, "wheel", onSideways as EventListener, { capture: true, passive: false }], [el, "wheel", onWheel as EventListener, { passive: false }]);
+    const offWheel = on([document, "wheel", onSideways as EventListener, { capture: true, passive: false }], [el, "wheel", onWheel as EventListener, { passive: false }]), offGuard = guardSwipeBack();
+    return () => { offWheel(); offGuard(); };
   }, []);
 
   useEffect(() => cbRef.current.resnap(), [snapOn]);

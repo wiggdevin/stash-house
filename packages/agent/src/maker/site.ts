@@ -193,6 +193,26 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   const visual = d.refs.filter((r) => membersOf(r).some((id) => sel.refs.some((s) => s.id === id)));
   return visual.length && visual.every((r) => r.skip !== undefined) ? [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
 }
+const CANVAS_REFS_MIN = 4, CANVAS_REFS_VIEWED = 6, CANVAS_REFS_CALLS_LEFT = 6;
+/**
+ * A new page made without looking at the canvas references this run was given (config.references, set by the chat only for
+ * such a page), or mostly from other pictures, is refused once, with what is missing. The next call goes through: the user
+ * may have asked for other pictures. Too few calls left to act on it, and it is not refused at all.
+ */
+function checkCanvasReferences(ctx: ToolContext, input: AgentToolInput<"build_site">): void {
+  const refs = new Set(ctx.config.references ?? []);
+  if (ctx.budget.referencesChecked || refs.size < CANVAS_REFS_MIN || (ctx.budget.callsLeft ?? Infinity) < CANVAS_REFS_CALLS_LEFT) return;
+  ctx.budget.referencesChecked = true;
+  const html = [...input.pages.flatMap((p) => p.sections.map((s) => s.html)), input.header?.html ?? "", input.footer?.html ?? ""].join("\n");
+  const used = new Set(Array.from(html.matchAll(/=\s*["']?\s*stash:([A-Za-z0-9_:.-]{1,200})/g), (m) => m[1]!)), others = [...used].filter((id) => !refs.has(id)).length;
+  const canView = (!ctx.config.tools || ctx.config.tools.has("view_items")) && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS, viewed = [...refs].filter((id) => ctx.budget.seen?.has(id)).length;
+  const problems = [
+    ...(canView && viewed < Math.min(CANVAS_REFS_VIEWED, refs.size) ? [`you looked at ${viewed} of them`] : []),
+    ...(others * 2 > used.size ? [`${others} of the ${used.size} library items on this page are not among them`] : []),
+  ];
+  if (!problems.length) return;
+  throw new ToolError(`the user's canvas gives ${refs.size} references for this page, and ${problems.join(", and ")}. ${canView ? "Look at a spread of them with view_items (inspiration `items` and `more` list them), take" : "Take"} the look and pictures from them, then build. If the user asked for something else, call again and say in your reply what you used instead of their references. Nothing was built.`);
+}
 async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs: readonly Reference[]): Promise<string[]> {
   const candidates = refs.filter((r) => !EXACT_PALETTE_KINDS.includes(r.kind) && paletteCopies(r.colors, r.colors).length);
   if (!candidates.length) return [];
@@ -208,6 +228,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
   async build_site(ctx, input) {
     canvasOf(ctx);
     const sel = await selectedReferences(ctx), directionWarnings = checkDirection(input, sel);
+    checkCanvasReferences(ctx, input);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined, makeId: string, makeCreated = false, expectRev: number | undefined;
     // Each write goes to the copy current at that moment, taken after every wait (retake): another call's refused write

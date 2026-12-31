@@ -6,6 +6,8 @@ export interface AgentMcpConfig {
   allowGeneration: boolean; maxGenerations: number; maxRemovals: number;
   tools?: ReadonlySet<string> | null; maxCalls?: number; mode?: "open" | "google"; credential?: string;
   grantFrameIds?: readonly string[]; fenceFrameId?: string; maxCardCanvasBytes?: number; outsideAgent?: boolean; ownerAutonomy?: boolean; seat?: LoopSeatSetting;
+  /** The canvas references this run was told to build a new site from; absent when it was not. */
+  references?: readonly string[];
 }
 
 const LOOPBACK_URL = /^(https?|wss?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+(\/.*)?$/;
@@ -45,18 +47,19 @@ export function readConfig(settings: Record<string, string | undefined> = proces
     runId: need("STASH_AGENT_RUN"), allowGeneration: settings.STASH_AGENT_ALLOW_GENERATE === "1",
     maxGenerations: num("STASH_AGENT_MAX_GENERATE", 4), maxRemovals: num("STASH_AGENT_MAX_REMOVE", 20),
     tools: settings.STASH_AGENT_TOOLS === undefined ? null : new Set(settings.STASH_AGENT_TOOLS.split(",").filter(Boolean)),
-    maxCalls: num("STASH_AGENT_MAX_CALLS", 60), grantFrameIds: mode === "google" || seat ? [] : frameGrants(settings.STASH_AGENT_FRAME_GRANTS),
+    maxCalls: num("STASH_AGENT_MAX_CALLS", 60), grantFrameIds: mode === "google" || seat ? [] : idList(settings.STASH_AGENT_FRAME_GRANTS, 200),
+    references: seat ? [] : idList(settings.STASH_AGENT_REFERENCES, 500),
     ownerAutonomy: settings.STASH_AGENT_OWNER_AUTONOMY === "1" && !outsideAgent,
     ...(outsideAgent ? { outsideAgent: true } : {}),
     ...(fenceRaw !== undefined ? { fenceFrameId: fenceRaw } : {}), ...(seat ? { seat } : {}),
   };
 }
 
-function frameGrants(raw: string | undefined): string[] {
+function idList(raw: string | undefined, max: number): string[] {
   if (!raw) return [];
   try {
     const v: unknown = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 100).slice(0, 200) : [];
+    return Array.isArray(v) ? v.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200).slice(0, max) : [];
   } catch { return []; }
 }
 

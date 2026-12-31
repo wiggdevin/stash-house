@@ -6,7 +6,7 @@ import { findBoard, findSummary, listItems } from "@/library/server/catalog";
 import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
 import { realItems, realSourceSet } from "./placeholders";
 
-export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS = 24, DIGEST_MAX_FRAME_CHARS = 6000;
+export const DIGEST_MAX_CHARS = 6000, DIGEST_NOTE_MAX = 200, DIGEST_MAX_LAYERS = 24, DIGEST_MAX_FRAME_CHARS = 6000, DIGEST_MORE_MAX_CHARS = 14_000;
 const DIGEST_MAX_ROWS = 40, DIGEST_MAX_FRAMES = 8, BOARD_ALLOWED_MAX = 1000, CANVAS_READ_DEFAULT = 200, CANVAS_READ_MAX = 500;
 const FRAME_CHILDREN_READ_MAX = 40, CANVAS_FRAMES_READ_MAX = 50, SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NAMED_ITEM = /\bu_[0-9a-f]{32}\b/g, NAMED_MAX = 40;
@@ -23,9 +23,11 @@ interface CanvasFocus { scope: AgentFocusScope; frames: DigestFrame[]; layerIds:
 interface CanvasRead { entries: CanvasEntry[]; focus: CanvasFocus | null; }
 type CanvasReader = (canvasId: string, selectedNodeIds?: readonly string[]) => Promise<CanvasEntry[] | CanvasRead>;
 interface DigestRow { id: string; kind: string; title: string; colors: string[]; typefaces: string[]; tags: string[]; role?: string; note?: string; group?: string; }
+/** A reference past the detailed rows: enough to know it is there and to look at it. */
+interface DigestMore { id: string; title: string; group?: string; }
 export interface Inspiration {
   chip: AgentInspiration;
-  digest: { source: AgentInspiration["source"]; total: number; shown: number; note: string; board?: { id: string; title: string }; frames?: DigestFrame[]; framesOmitted?: number; items: DigestRow[] } | null;
+  digest: { source: AgentInspiration["source"]; total: number; shown: number; note: string; board?: { id: string; title: string }; frames?: DigestFrame[]; framesOmitted?: number; items: DigestRow[]; more?: DigestMore[] } | null;
   grantFrameIds: string[]; allowed: Set<string>;
   /** Every item on the canvas, whoever placed it: for local use only, never a generation source. */
   onCanvas?: Set<string>; refresh: ((allowed: Set<string>, onCanvas?: Set<string>) => Promise<void>) | null;
@@ -117,6 +119,22 @@ export function digestRows(storeScope: StoreScope, ids: readonly string[], refs?
   return rows;
 }
 
+/** The references the detailed rows had no room for, by id, title and group, so that none is hidden from the agent. */
+export function digestMore(storeScope: StoreScope, ids: readonly string[], refs?: ReadonlyMap<string, DigestReference>): DigestMore[] {
+  const rows: DigestMore[] = [], store = scopedStore(storeScope);
+  let chars = 0;
+  for (const id of ids) {
+    const s = findSummary(id, store), group = refs?.get(id)?.group;
+    if (!s) continue;
+    const r: DigestMore = { id, title: clip(s.title, 40), ...(group ? { group: clip(group, 40) } : {}) };
+    chars += JSON.stringify(JSON.stringify(r).replace(/</g, "\\u003c")).length - 1;
+    if (chars > DIGEST_MORE_MAX_CHARS) break;
+    rows.push(r);
+  }
+  return rows;
+}
+const moreNote = (shown: number, more: number) => (more ? ` \`items\` describes ${shown}; \`more\` names ${more} more by id, title and group, and they are references just the same: view_items shows them.` : "");
+
 export function digestReferences(entries: readonly CanvasEntry[]): Map<string, DigestReference> {
   const out = new Map<string, DigestReference>();
   for (const e of entries) if (!out.has(e.itemId) && (e.role || e.note || e.groupName))
@@ -190,9 +208,10 @@ function inspirationOf(
   refs?: ReadonlyMap<string, DigestReference>, resolveHint?: (shownIds: ReadonlySet<string>, focusIds: readonly string[]) => DigestCutHint | undefined,
 ): Pick<Inspiration, "chip" | "digest"> & { cutHint?: DigestCutHint } {
   const focus = realItems(storeScope, all), items = digestRows(storeScope, focus, refs);
-  const cutHint = items.length && focus.length > items.length ? resolveHint?.(new Set(items.map((x) => x.id)), focus) : undefined;
-  const chip: AgentInspiration = { source: items.length ? source : "none", count: items.length, total: items.length ? focus.length : 0, ...extra };
-  const digest = items.length ? { source, total: focus.length, shown: items.length, note: `${NOTES[source]}${digestCutNote(source, items.length, focus.length, cutHint)}`, items } : null;
+  const detailed = new Set(items.map((x) => x.id)), more = items.length && focus.length > items.length ? digestMore(storeScope, focus.filter((id) => !detailed.has(id)), refs) : [];
+  const named = items.length + more.length, cutHint = items.length && focus.length > named ? resolveHint?.(new Set([...detailed, ...more.map((x) => x.id)]), focus) : undefined;
+  const chip: AgentInspiration = { source: items.length ? source : "none", count: named, total: items.length ? focus.length : 0, ...extra };
+  const digest = items.length ? { source, total: focus.length, shown: items.length, note: `${NOTES[source]}${moreNote(items.length, more.length)}${digestCutNote(source, named, focus.length, cutHint)}`, items, ...(more.length ? { more } : {}) } : null;
   return { chip, digest, cutHint };
 }
 
@@ -259,7 +278,7 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     const frameEdits = o.frameEdits ?? process.env.STASH_AUTH_MODE !== "google";
     const frames = frameEdits ? focus.frames : focus.frames.map((f) => ({ ...f, makeId: null, layersEditable: false })), framesOmitted = focus.scope.frameCount - frames.length;
     const note = focusNote(focus.scope, { items: r.digest?.source === "selection" ? r.digest.items.length : 0, canvasItems: r.digest?.source === "canvas" ? r.digest.items.length : 0, editable: frames.filter((f) => f.layersEditable).length, viewFrame: o.viewFrame ?? false, listed: frames.length });
-    const digest = { ...(r.digest ?? { source: "selection" as const, total: 0, shown: 0, items: [] }), note: `${note}${r.digest ? digestCutNote(r.digest.source, r.digest.shown, r.digest.total, r.cutHint) : ""}`, ...(frames.length ? { frames } : {}), ...(framesOmitted > 0 ? { framesOmitted } : {}) };
+    const digest = { ...(r.digest ?? { source: "selection" as const, total: 0, shown: 0, items: [] }), note: `${note}${r.digest ? `${moreNote(r.digest.shown, r.digest.more?.length ?? 0)}${digestCutNote(r.digest.source, r.digest.shown + (r.digest.more?.length ?? 0), r.digest.total, r.cutHint)}` : ""}`, ...(frames.length ? { frames } : {}), ...(framesOmitted > 0 ? { framesOmitted } : {}) };
     return withRule({ chip: { ...r.chip, scope: focus.scope }, digest, allowed, onCanvas, refresh, grantFrameIds: frameEdits ? focus.grantFrameIds : none });
   }
 
@@ -272,7 +291,7 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     const title = clip(board.title, 80), r = inspirationOf(storeScope, "board", boardIds, { boardId: board.id, boardTitle: title });
     const total = realItems(storeScope, boardIds).length + Math.max(0, listed.total - boardIds.length);
     r.chip.total = r.chip.count ? total : 0;
-    if (r.digest) { r.digest.total = total; r.digest.note = `${NOTES.board}${digestCutNote("board", r.digest.shown, total)}`; r.digest.board = { id: board.id, title }; }
+    if (r.digest) { r.digest.total = total; r.digest.note = `${NOTES.board}${moreNote(r.digest.shown, r.digest.more?.length ?? 0)}${digestCutNote("board", r.digest.shown + (r.digest.more?.length ?? 0), total)}`; r.digest.board = { id: board.id, title }; }
     return { chip: r.chip, digest: r.digest, allowed, refresh: null, grantFrameIds: none };
   }
   return { chip: { source: "none", count: 0, total: 0 }, digest: null, allowed, refresh: null, grantFrameIds: none };
