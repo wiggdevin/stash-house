@@ -51,6 +51,33 @@ async function expectRefused(ctx: ToolContext, calls: ApiCall[], doc: Doc, arg: 
   expect([ctx.budget.maker?.siteBuilds ?? 0, ctx.budget.maker?.nodes ?? 0, listFrames(doc).length, calls.filter((c) => c.method !== "GET"), calls.every((c) => c.path.startsWith("/items/"))]).toEqual([0, 0, frames, [], true]);
 }
 
+describe("direction with nothing selected", () => {
+  const canvasWith = (...ids: string[]) => { const doc = createCanvasDoc(); ids.forEach((itemId, i) => ops.placeItem(doc, { itemId, itemKind: "image", x: i * 300, y: 0 }, LOCAL)); return doc; };
+
+  it("takes the canvas items the chat calls references, and only those", async () => {
+    const doc = canvasWith("it_a", "it_b", "it_0"), ok = makeDirCtx({ canvas: doc, itemIds: [] });
+    expect(parse(await H.build_site(ok.ctx, buildIn(dir())))).toMatchObject({ rev: 1, direction: dir() });
+    // the ones named are read, not the whole canvas, and one left out is no fault
+    expect(ok.calls.filter((c) => c.path.startsWith("/items/")).map((c) => c.path)).toEqual(["/items/it_a", "/items/it_b"]);
+
+    const off = makeDirCtx({ canvas: doc, itemIds: [] });
+    await expectRefused(off.ctx, off.calls, doc, buildIn(dir({ refs: [...dir().refs, { itemId: "it_1", takes: ["mood"] }] })), /names it_1, not on this canvas; nothing is selected/);
+    const bare = makeDirCtx({ canvas: doc, itemIds: [] });
+    expect(parse(await H.build_site(bare.ctx, buildIn()))).toMatchObject({ rev: 1 });
+  });
+
+  it("does not widen a real selection to the canvas", async () => {
+    const doc = canvasWith("it_a", "it_b"), c = makeDirCtx({ canvas: doc, itemIds: ["it_a"] });
+    await expectRefused(c.ctx, c.calls, doc, buildIn(dir()), /names it_b, not in the selection/);
+  });
+
+  it("checks a sequence and a copied palette as it does for a selection", async () => {
+    const doc = canvasWith("it_a", "it_0", "it_1"), refs = [{ itemId: "it_a", sequence: ["it_a", "it_0", "it_1"], takes: ["palette"] }];
+    const c = makeDirCtx({ canvas: doc, itemIds: [], theme: { colors: A } });
+    expect(parse(await H.build_site(c.ctx, buildIn(dir({ refs })))).warnings.join()).toMatch(/closely matches reference it_a/);
+  });
+});
+
 describe("paletteCopy & direction rules", () => {
   const ref = (id: string, colors: string[], kind = "image") => ({ id, kind, colors });
   const shift = (hex: string, d: number) => `#${(parseInt(hex.slice(1, 3), 16) - d).toString(16).padStart(2, "0")}${hex.slice(3)}`;
