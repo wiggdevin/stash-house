@@ -284,3 +284,11 @@ describe("M15: >20 refs, shared selection resolver, combined errors and sequence
     expect(TOOL_DESCRIPTIONS.get_selection).toContain(String(SELECTION_PAGE));
   }, 20_000);
 });
+
+it("build_site says, before the page is sent, that a font has to be looked up in this chat first", async () => {
+  const tool = await withMcpClient(makeTestCtx({ canvas: createCanvasDoc() }).ctx, async (cl) => (await cl.listTools()).tools.find((t) => t.name === "build_site")!);
+  const fonts = (tool.inputSchema as { properties: Record<string, { description?: string; maxItems?: number }> }).properties.fontItemIds!;
+  expect(fonts.maxItems).toBe(3);
+  expect(fonts.description).toMatch(/shown in this chat by a lookup such as search_library \(kind font-family\)/);
+  expect(fonts.description).toMatch(/Search for a font you know by name first.*refuses the whole build/);
+});
