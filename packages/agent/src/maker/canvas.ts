@@ -61,7 +61,7 @@ const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e insta
 /** Said after a refused item: what makes it usable, so the call is not sent again unchanged. */
 function lookUpFirst(ctx: ToolContext): string {
   const has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
-  const by = [has("search_library") && "search_library", has("view_items") && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS && "view_items"].filter(Boolean);
+  const by = (ctx.budget.callsLeft ?? Infinity) < 2 ? [] : [has("search_library") && "search_library", has("view_items") && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS && "view_items"].filter(Boolean);
   const ask = "ask the person to select the item and send another message, or go on without it and say so";
   return by.length ? `Look it up with ${by.join(" or ")}, then send this again; the same call without that is refused again. If that does not work, ${ask}` : `The same call is refused again: ${ask}`;
 }

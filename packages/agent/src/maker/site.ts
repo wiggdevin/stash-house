@@ -1,5 +1,5 @@
 import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
-import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
+import { MAKER_RUN_CAPS, SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError, webRefusal } from "../errors";
 import { forgetAddedFrame } from "../edit-record";
@@ -50,7 +50,7 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
     throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, refusal.code);
   }
   const parsed = schema.safeParse(json);
-  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
+  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read", { failure: { code: "malformed_response" } });
   return { data: parsed.data, status: res.status };
 }
 const api = async <T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown) => (await apiWithStatus(ctx, path, schema, body)).data;
@@ -453,16 +453,18 @@ function expandRowOps(ops: readonly SiteAgentWriteOp[], pages: ReadonlySet<strin
  * its own code and status. Only an ownership refusal speaks of ownership, and only where the call needs it.
  */
 function siteRefusal(ctx: ToolContext, frameId: string, nothing: string, checkEdit: boolean, cause?: unknown): ToolError {
-  const frame = /^[\w-]{1,64}$/.test(frameId) ? `frame ${frameId}` : "that frame", has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
+  const has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
   const refuse = (why: string, code?: string) => new ToolError(`${why}. ${nothing}.`, { failure: { code } });
-  if (cause !== undefined) return new ToolError(`the site of ${frame} could not be read. ${nothing}.`, { cause });
+  if (cause !== undefined) return new ToolError(`the site of ${ctx.canvas && getFrame(ctx.canvas, frameId) ? `frame ${frameId}` : "that frame"} could not be read. ${nothing}.`, { cause });
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return refuse("this run has no canvas whose sites it can use", "refused");
   const f = getFrame(ctx.canvas, frameId);
-  if (!f || f.id !== frameId) return refuse(`${frame} is not on this canvas${has("get_canvas") ? "; get_canvas lists the frames" : ""}`, "frame_not_found");
+  if (!f || f.id !== frameId) return refuse(`that frame is not on this canvas${has("get_canvas") ? "; get_canvas lists the frames" : ""}`, "frame_not_found"); // the id is the caller's text, so it is not repeated
+  const frame = `frame ${frameId}`;
   if (isSitePageView(f)) return refuse(`${frame} is a page view; use the site's own frame`, "wrong_node_type");
   if (f.makeType !== "site") return refuse(`${frame} is not a site frame`, "wrong_node_type");
   const noEdit = siteEditRefusal(ctx, ctx.canvas, frameId), why = checkEdit ? noEdit : null;
-  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`${frame} has no site yet${noEdit ? `, and you cannot build one there: ${noEdit}` : has("build_site") ? "; build_site makes one" : ""}`, "not_built");
+  if (!f.makeId) return refuse(`${frame} has no site yet${noEdit ? `, and you cannot build one there: ${noEdit}` : has("build_site") && (ctx.budget.maker?.siteBuilds ?? 0) < MAKER_RUN_CAPS.siteBuilds ? "; build_site makes one" : ""}`, "not_built");
+  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`the site link of ${frame} is broken; use another frame, or tell the person`, "refused");
   if (why) return refuse(`${frame} is not the unlocked own frame of a built site you made or the user selected: ${why}`);
   return refuse(`${frame} and its site do not match, or the link between them changed during this call`, "stale_read");
 }

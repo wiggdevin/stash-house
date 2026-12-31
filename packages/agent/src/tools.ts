@@ -131,10 +131,10 @@ async function boardCall<T>(ctx: ToolContext, board: string, path: string): Prom
   try { return await call<T>(ctx, path); } catch (e) {
     if (!(e instanceof HttpToolError) || e.status !== 404 || !e.message.startsWith("unknown board")) throw e;
     const refuse = (next: string) => new ToolError(`unknown board: no board has the id you gave. ${next}.`, { cause: e, failure: { code: "not_found", status: 404 } });
-    if (ctx.config.tools && !ctx.config.tools.has("list_boards")) throw refuse("Use a board id from the results you have, or leave the board out and say so");
+    if (ctx.config.tools && !ctx.config.tools.has("list_boards")) throw refuse("Use a board id from the results you have, or go on without that board and say so");
     const key = (v: unknown) => (typeof v === "string" ? v.normalize("NFC").trim().toLowerCase() : ""), all = await call<{ boards: Json[] }>(ctx, "/boards").catch(() => null);
-    const ids = (Array.isArray(all?.boards) ? all.boards : []).flatMap((b) => (b && key(b.title) && key(b.title) === key(board) && typeof b.id === "string" && /^[\w.:-]{1,200}$/.test(b.id) ? [b.id] : []));
-    throw refuse(!ids.length ? "Call list_boards for the ids"
+    const ids = (Array.isArray(all?.boards) ? all.boards : []).flatMap((b) => (b && key(b.title) && key(b.title) === key(board) ? [String(b.id)] : []));
+    throw refuse(!ids.length || !ids.every((id) => /^[\w.:-]{1,200}$/.test(id)) ? "Call list_boards for the ids"
       : ids.length === 1 ? `That is a board's name; its id is ${ids[0]}. Call again with that id`
       : `That is the name of ${ids.length} boards, with ids ${ids.slice(0, 5).join(", ")}${ids.length > 5 ? " and more" : ""}. Call again with the id you mean; list_boards tells them apart`);
   }

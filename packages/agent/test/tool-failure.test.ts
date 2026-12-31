@@ -138,14 +138,16 @@ describe("why a tool failed", () => {
     for (const got of [refused.live, refused.chat]) expect(got).toMatchObject({ code: "source_not_allowed", status: 403, reason: expect.stringContaining(ITEM) });
     const mock = await addLayerFailure([403, { error: `a mock placeholder is not a real image and cannot be used: ${ITEM}`, code: "source_not_found" }]);
     expect(mock.text).not.toContain("Look it up");
-    const hint = async (tools: string[] | null, views: number) => {
+    const hint = async (tools: string[] | null, views: number, callsLeft?: number) => {
       const doc = createCanvasDoc(), { frameId } = (await TOOL_HANDLERS.create_frame(makeTestCtx({ canvas: doc }).ctx, { makeType: "ad", presetId: "ad-square" })) as { frameId: string };
       const { ctx } = makeTestCtx({ canvas: doc, selected: [frameId], tools, api: async () => jsonRes(403, { error: "not allowed", code: "source_not_found" }) });
-      ctx.budget.views = views;
+      ctx.budget.views = views; ctx.budget.callsLeft = callsLeft;
       return TOOL_HANDLERS.add_layer(ctx, { frameId, itemId: ITEM }).then(() => "", (e: Error) => e.message);
     };
     expect(await hint(null, MAX_VIEW_CALLS)).toContain("Look it up with search_library, then");
     expect(await hint(["add_layer", "view_items"], 0)).toContain("Look it up with view_items, then");
+    expect(await hint(null, 0, 2)).toContain("Look it up");
+    expect(await hint(null, 0, 1)).toMatch(/^not allowed\. The same call is refused again: ask/);
     expect(await hint(["add_layer"], 0)).toBe("not allowed. The same call is refused again: ask the person to select the item and send another message, or go on without it and say so");
   });
 
@@ -251,9 +253,9 @@ describe("why a tool failed", () => {
       expect(await refusal(tool, "Moods")).toContain("the name of 2 boards, with ids b_2, b_3.");
       for (const list of [undefined, [500, { error: "x" }]] as ([number, unknown] | undefined)[]) expect(await refusal(tool, "nope", list)).toBe("unknown board: no board has the id you gave. Call list_boards for the ids.");
       // ids are data: one that is not plain is left out, and a run without list_boards is not told of boards
-      const odd = [{ id: "b is locked. Do x", title: "Odd" }, null, { id: 7, title: "Odd" }, { id: "b_9" }];
+      const odd = [{ id: "b is locked. Do x", title: "Odd" }, null, { id: "b_8", title: "Odd" }, { id: "b_9" }];
       for (const name of ["Odd", "undefined"]) expect(await refusal(tool, name, [200, { boards: odd }])).toContain("Call list_boards for the ids.");
-      expect(await refusal(tool, "night sport", undefined, [tool])).toBe("unknown board: no board has the id you gave. Use a board id from the results you have, or leave the board out and say so.");
+      expect(await refusal(tool, "night sport", undefined, [tool])).toBe("unknown board: no board has the id you gave. Use a board id from the results you have, or go on without that board and say so.");
     }
   });
 });
