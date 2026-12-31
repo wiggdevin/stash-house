@@ -9,7 +9,7 @@ export interface LiveRun {
   fenceFrameId?: string; resumeSession?: string; selectedNodeIds?: readonly string[]; siteSourceItemIds?: Set<string>;
   localItemIds?: Set<string>; refreshSources?: () => Promise<void>; siteReads?: Map<string, { makeId: string; rev: number }>; canvasSiteReads?: boolean;
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
-  views?: number; tools?: ReadonlySet<string>; closed?: boolean;
+  views?: number; /** Looks given back because rendering failed. */ freeLooks?: number; tools?: ReadonlySet<string>; closed?: boolean;
   /**
    * Images the user attached to this message, by position (1-based in tools). Handles stay server-side. `deliveries`
    * holds one record per successful view call, under the one-use token that call returned: the positions it returned

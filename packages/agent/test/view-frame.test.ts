@@ -54,6 +54,14 @@ describe("view_frame & framesInView", () => {
     expect(rSite.images).toEqual([]);
     expect(rSite.meta).toMatchObject({ viewsLeft: 7, skipped: [{ frameId: a, reason: expect.stringContaining("position") }] });
 
+    // A look the server did not count is not counted here either, and the agent is told.
+    let lost = true;
+    const cLost = viewCtx(doc, [], { "POST /agent/view": () => [200, { images: [], skipped: [{ frameId: a, reason: "timed out" }], ...(lost ? { notCounted: true } : {}) }] });
+    const askLost = async () => ((await H.view_frame(cLost.ctx, { frameIds: [a] })) as ImageResult).meta;
+    expect(await askLost()).toMatchObject({ viewsLeft: MAX_VIEW_CALLS, note: expect.stringContaining("so it was not counted") });
+    lost = false;
+    expect(await askLost()).toMatchObject({ viewsLeft: MAX_VIEW_CALLS - 1, note: expect.not.stringContaining("not counted") });
+
     const cMot = viewCtx(doc), timesMs = [0, 500, 1000], inp = AGENT_TOOL_INPUTS.view_frame;
     const rMot = (await H.view_frame(cMot.ctx, inp.parse({ frameIds: [a], timesMs }))) as ImageResult;
     expect(cMot.calls[0]!.body).toEqual({ frames: [a], timesMs });
