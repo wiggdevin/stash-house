@@ -43,6 +43,10 @@ export async function fetchPlaceableItem(ctx: ToolContext, id: string): Promise<
   return failure("invalid_item", msg);
 }
 
+/** What a frame holds instead of cards. add_layer says itself which items it can draw, so nothing is promised for this one. */
+export const framesTakeLayers = (ctx: ToolContext): string =>
+  !ctx.config.tools || ctx.config.tools.has("add_layer") ? "A frame holds layers; add_layer makes one from an item" : "A frame holds layers, not cards";
+
 /**
  * The parent checks place_assets always made, now reported per entry, plus the refusals placement itself would hit
  * (a frame parent, a parent that is neither a section nor an item, a locked section) and the one the sync server
@@ -59,7 +63,7 @@ export function parentProblem(ctx: ToolContext, doc: Doc, parentId: string, entr
   }
   if (section) return section.locked === true ? failure("parent_not_allowed", `group ${parentId} is locked`) : null;
   const type = get<Json>(doc, "artboards", parentId)?.type;
-  if (type === "frame") return failure("parent_not_allowed", `parent ${parentId} is a frame; an item cannot go inside a frame, add a layer instead`);
+  if (type === "frame") return failure("parent_not_allowed", `parent ${parentId} is a frame; an item cannot go inside a frame. ${framesTakeLayers(ctx)}`);
   if (type !== "item") return failure("parent_not_allowed", `parent ${parentId} is not a section or an item`);
   if (entry.part && get<Json>(doc, "artboards", parentId)?.itemId !== entry.itemId) {
     return failure("parent_not_allowed", `part ${entry.part} of item ${entry.itemId} can attach only to a card of that item, and ${parentId} shows another one`);
