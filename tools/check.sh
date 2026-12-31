@@ -144,11 +144,22 @@ for p in "${port_packages[@]}"; do
     pnpm --filter "$p" test
   fi
 done
+# Without the reference library the run above leaves out the web files that load it. Those that only need some library
+# run here, in both CI and check-public.sh, on an invented one with databases of its own.
+if [ "${STASH_CI_NO_LIBRARY:-}" = 1 ]; then
+  echo "check: test @stash/web (on the stand-in library)"
+  stand_in="$(mktemp -d)"
+  trap 'rm -rf "$stand_in"' EXIT
+  mkdir "$stand_in/store"
+  node tools/ci/stand-in-library.mjs "$stand_in/home"
+  STASH_CI_STAND_IN=1 STASH_DATA_HOME="$stand_in/home" STASH_DB="$stand_in/stash.db" \
+    STASH_CANVAS_DB="$stand_in/canvas.db" STASH_STORE_MEDIA="$stand_in/store" pnpm --filter @stash/web test
+fi
 
 if command -v gitleaks >/dev/null 2>&1; then
   # Scan a copy of the tracked files only: the checkout also holds data/, capture/ and .tmp/ (never read them).
   scan="$(mktemp -d)"
-  trap 'rm -rf "$scan"' EXIT
+  trap 'rm -rf "$scan" "${stand_in:-}"' EXIT
   git ls-files -z | while IFS= read -r -d '' f; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi
   done | rsync -a --from0 --files-from=- ./ "$scan/"
