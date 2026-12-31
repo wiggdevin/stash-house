@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
+import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, USER_SOURCE, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
@@ -203,7 +203,7 @@ function listMade(query: ListItemsQuery, store: Store): Page {
 }
 
 const baseRows = (query: ListItemsQuery, store: Store, view = insightView(store)): ItemSummary[] =>
-  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
+  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, work: query.work, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
 
 function distance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -287,8 +287,9 @@ function listCanonical(query: ListItemsQuery, store: Store): Page {
     if (prefs?.sort === "random") return slicePage(seededShuffle(lib.list({ ...query, cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items, prefs.seed), query);
     return prefs && prefs.sort !== "custom" ? lib.list({ ...query, sort: prefs.sort }) : lib.list(query);
   }
-  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query));
+  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query) && !(query.work === "hide" && s.source === USER_SOURCE));
   if (ownNewest.length === 0) return lib.list(query);
+  // The reference library holds none of our own work, so only the stored items are filtered.
   const offset = parseOffset(query.cursor), limit = query.limit ?? PAGE_SIZE_DEFAULT;
   const own = query.sort === "oldest" ? [...ownNewest].reverse() : ownNewest;
   const ownSlice = (from: number, n: number) => (n > 0 ? own.slice(from, from + n) : []);
@@ -362,10 +363,24 @@ export const madeBoard = (store: Store): Board => ({
   cover: null, origin: "library", parentId: null, isPrivate: true, itemCount: listMade({ board: MADE_BOARD_ID, limit: 1 }, store).total, createdAt: null, updatedAt: null,
 });
 
-export function boardCard(board: Board, store: Store): BoardCard {
-  const smart = board.origin === "user" && !board.cover ? smartContents(store, board.id, smartDeps(store)) : null;
-  const coverId = board.cover ?? (smart ? smart[0]?.id : board.origin === "user"
-    ? store.listSaves(board.id)[0]?.itemId
+const ownWorkIds = (store: Store): Set<string> => new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
+
+/** Ids of the workspace's boards that hold nothing but our own work. A board with any reference on it stays. */
+export function ownWorkBoardIds(store: Store): Set<string> {
+  const own = ownWorkIds(store), smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
+  const held = new Map<string, string[]>();
+  for (const { board_id, item_id } of store.saveBoardPairs()) if (!smart.has(board_id)) (held.get(board_id) ?? held.set(board_id, []).get(board_id)!).push(item_id);
+  if (deps) for (const [boardId, rows] of allSmartContents(store, deps)) held.set(boardId, rows.map((s) => s.id));
+  return new Set([...held].filter(([, ids]) => ids.length > 0 && ids.every((id) => own.has(id))).map(([id]) => id));
+}
+
+/** `hideOwnWork` keeps our own work off the cover of a user board that also holds references. */
+export function boardCard(board: Board, store: Store, { hideOwnWork = false } = {}): BoardCard {
+  const smart = board.origin === "user" && (!board.cover || hideOwnWork) ? smartContents(store, board.id, smartDeps(store)) : null;
+  const own = hideOwnWork && board.origin === "user" ? ownWorkIds(store) : null;
+  const chosen = board.cover && !own?.has(board.cover) ? board.cover : null;
+  const coverId = chosen ?? (smart ? smart.find((s) => !own?.has(s.id))?.id : board.origin === "user"
+    ? store.listSaves(board.id).find((s) => !own?.has(s.itemId))?.itemId
     : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id : getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id) ?? null;
   const cover = coverId ? findSummary(coverId, store)?.cover : null;
   return { ...board, coverUrl: cover ? mediaUrl(cover.media, store.scope) : null };
