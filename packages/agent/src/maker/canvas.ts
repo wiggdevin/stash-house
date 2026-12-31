@@ -9,7 +9,7 @@ import { bandOf } from "../placement";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { allowNonGrow, apiFetch, assertEditableIds, currentCanvas, editRefusal, flushed, needCanvas, origin } from "./http";
+import { allowNonGrow, apiFetch, assertEditableIds, currentCanvas, editRefusal, flushed, MAX_VIEW_CALLS, needCanvas, origin } from "./http";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "add_elements" | "reorder_layers" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
 const r = Math.round, CLIP = 200;
@@ -59,7 +59,12 @@ function whyOf(e: unknown): string {
 }
 const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(whyOf(e)); } };
 /** Said after a refused item: what makes it usable, so the call is not sent again unchanged. */
-const LOOK_UP_FIRST = "Look it up with search_library or view_items, then send this again; the same call without that is refused again. If that does not work, ask the person to select the item, or go on without it and say so";
+function lookUpFirst(ctx: ToolContext): string {
+  const has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
+  const by = [has("search_library") && "search_library", has("view_items") && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS && "view_items"].filter(Boolean);
+  const ask = "ask the person to select the item and send another message, or go on without it and say so";
+  return by.length ? `Look it up with ${by.join(" or ")}, then send this again; the same call without that is refused again. If that does not work, ${ask}` : `The same call is refused again: ${ask}`;
+}
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
   const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
   if (res.status === 404) throw new ToolError(`item ${itemId} not found`, { failure: { code: "item_not_found", status: 404 } });
@@ -67,7 +72,7 @@ async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceI
     const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null, why = body?.error;
     const code = typeof why === "string" && /mock placeholder/i.test(why) ? "placeholder_item" : typeof body?.code === "string" ? body.code : undefined;
     const said = typeof why === "string" && why ? why.slice(0, 300) : `item ${itemId} is not in the items this run may use`;
-    throw new ToolError(code === "source_not_found" ? `${said}. ${LOOK_UP_FIRST}` : said, { failure: { code, status: 403 } });
+    throw new ToolError(code === "source_not_found" ? `${said}. ${lookUpFirst(ctx)}` : said, { failure: { code, status: 403 } });
   }
   if (!res.ok) throw new ToolError(`could not read item ${itemId} (HTTP ${res.status})`, { failure: { status: res.status } });
   const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;

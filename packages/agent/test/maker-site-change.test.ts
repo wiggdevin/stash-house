@@ -1,6 +1,7 @@
 import { createCanvasDoc, createFrame, LOCAL, setFrameMake, setLocked, showSitePages } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_READ_THEME_MAX_BYTES, describeFailure, type SiteReadThemed as SiteRead } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, SITE_READ_THEME_MAX_BYTES, describeFailure, markFailure, type SiteReadThemed as SiteRead } from "@stash/schema";
 import { describe, expect, it } from "vitest";
+import { teach } from "../src/connect-guide";
 import { failureOf } from "../src/errors";
 import { cappedRead, descriptions, handlers as H, SITE_CHANGE_BODY_MAX } from "../src/maker/site";
 import { registeredTools } from "../src/mcp-main";
@@ -21,6 +22,7 @@ const okRoutes = (frame: string, r: SiteRead = read()): Record<string, RouteFn> 
   [`POST /makes/${MAKE}/site/edit`]: (c) => [200, { state: siteState({ rev: c.body.rev + 1, frameId: frame }), version: siteVersion(c.body.rev + 1) }],
   [`POST /makes/${MAKE}/site/section`]: (c) => [200, { state: siteState({ rev: c.body.rev + 1, frameId: frame }), version: siteVersion(c.body.rev + 1) }],
 });
+const okPeer = (p: { doc: ReturnType<typeof createCanvasDoc> }) => ({ canvas: p.doc, routes: { [`GET /makes/${MAKE}/site`]: (): [number, unknown] => [200, siteState({ rev: 3, frameId: "elsewhere" })] } });
 const OPS = [{ op: "remove_section" as const, key: "hero" }];
 const STYLE_OPS = [
   { op: "class" as const, page: "index", stashId: "s0001", remove: ["text-5xl", "md:text-7xl"], add: ["text-6xl", "md:text-8xl"] },
@@ -112,9 +114,9 @@ describe("read_site and change_site", () => {
       const [view] = showSitePages(doc, frame, [{ path: "about", title: "About" }], LOCAL);
       const run = (ctx: any, frameId: string) => (tool === "read_site" ? H.read_site(ctx, { frameId }) : H.change_site(ctx, { frameId, expectRev: 3, ops: OPS }));
       const codeOf = (p: Promise<unknown>) => p.then(() => "ok", (e) => describeFailure(tool, failureOf(e)).code);
-      for (const [fid, sel, why, code] of [[frame, [], `node ${frame} was not made by this agent and is not selected`, "not_editable"], [bare, [bare], "it has no site yet; build_site makes one", "not_built"], [view!, [view!], "it is a page view; use the site's own frame", "wrong_node_type"], ["gone", [], "it is not on this canvas; get_canvas lists the frames", "frame_not_found"]] as [string, string[], string, string][]) {
+      for (const [fid, sel, why, code] of [[frame, [], `frame ${frame} is not the unlocked own frame of a built site you made or the user selected: node ${frame} was not made by this agent and is not selected`, "not_editable"], [bare, [bare], `frame ${bare} has no site yet; build_site makes one`, "not_built"], [view!, [view!], `frame ${view} is a page view; use the site's own frame`, "wrong_node_type"], ["gone", [], "frame gone is not on this canvas; get_canvas lists the frames", "frame_not_found"]] as [string, string[], string, string][]) {
         const c = makeTestCtx({ canvas: doc, selected: sel, routes: okRoutes(frame) });
-        await expect(run(c.ctx, fid)).rejects.toThrow(`or the user selected: ${why}. Nothing was `);
+        await expect(run(c.ctx, fid)).rejects.toThrow(`${why}. Nothing was `);
         expect(await codeOf(run(c.ctx, fid))).toBe(code);
         expect(c.calls).toEqual([]);
       }
@@ -124,6 +126,22 @@ describe("read_site and change_site", () => {
       expect(await codeOf(run(lk.ctx, frame))).toBe("locked");
       expect(lk.calls).toEqual([]);
     }
+
+    // the failed read keeps its status, a peer read is never called an edit refusal, and a canvas-less run is told so
+    const peer = makeSiteFrame(), why = async (ctx: any, frameId = peer.frame) => {
+      const e = await H.read_site(ctx, { frameId }).then(() => null, (x: unknown) => x);
+      const f = failureOf(e), text = (e as Error).message, live = describeFailure("read_site", f);
+      expect(describeFailure("read_site", markFailure(text, f))).toEqual(live);
+      return [live.code, live.status, text];
+    };
+    const down = (status: number, during?: () => void) => ({ canvas: peer.doc, routes: { [`GET /makes/${MAKE}/site`]: (): [number, unknown] => { during?.(); return [status, { error: "x" }]; } } });
+    expect(await why(makeTestCtx({ ...down(404), outsideAgent: true }).ctx)).toEqual(["not_found", 404, `the site of frame ${peer.frame} could not be read. Nothing was read.`]);
+    expect(await why(makeTestCtx({ ...okPeer(peer), outsideAgent: true }).ctx)).toEqual(["stale_read", null, expect.stringContaining("do not match")]);
+    expect(await why(makeTestCtx({ canvas: null }).ctx)).toEqual(["refused", null, expect.stringContaining("no canvas")]);
+    expect(await why(makeTestCtx({ canvas: peer.doc, mode: "google" }).ctx)).toEqual(["refused", null, expect.stringContaining("no canvas")]);
+    expect(await why(makeTestCtx({ canvas: peer.doc, tools: ["read_site"] }).ctx, `x ${MAKE}`)).toEqual(["frame_not_found", null, "that frame is not on this canvas. Nothing was read."]);
+    expect(await why(makeTestCtx({ ...down(503, () => void peer.doc.getMap("artboards").delete(peer.frame)), selected: [peer.frame] }).ctx)).toEqual(["unavailable", 503, expect.stringContaining("could not be read")]);
+    expect(teach(`frame ${peer.frame} is not on this canvas; get_canvas lists the frames. Nothing was read.`, [], true, true)).toContain("is not on this canvas");
 
     const dOther = createCanvasDoc(), otherOrigin = `agent:chat.c_${"1".repeat(32)}` as const;
     const fOther = createFrame(dOther, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, otherOrigin);
@@ -140,7 +158,7 @@ describe("read_site and change_site", () => {
     expect(exp.calls.find((c) => c.method === "POST")).toMatchObject({ path: `/makes/${MAKE}/site/change`, body: { expectRev: 4, ops: OPS } });
 
     const wrong = makeTestCtx({ canvas: doc, selected: [frame], routes: { ...okRoutes(frame), [`GET /makes/${MAKE}/site`]: () => [200, siteState({ rev: 3, frameId: "elsewhere" })] } });
-    await expect(H.change_site(wrong.ctx, { frameId: frame, expectRev: 3, ops: OPS })).rejects.toThrow(/not the unlocked own frame/);
+    await expect(H.change_site(wrong.ctx, { frameId: frame, expectRev: 3, ops: OPS })).rejects.toThrow(/and its site do not match, or the link between them changed/);
     expect(wrong.calls.some((c) => c.method === "POST")).toBe(false);
     const rebind = makeTestCtx({ canvas: doc, selected: [frame], routes: okRoutes(frame), during: (c) => void (c.method === "GET" && setFrameMake(doc, frame, OTHER, LOCAL)) });
     await expect(H.change_site(rebind.ctx, { frameId: frame, expectRev: 3, ops: OPS })).rejects.toThrow(/Nothing was changed/);
