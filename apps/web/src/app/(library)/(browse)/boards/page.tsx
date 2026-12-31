@@ -18,13 +18,13 @@ export default async function BoardsPage() {
   const activity = auth.mode === "open" && (!auth.remote?.host || (await headers()).get("host") !== auth.remote.host);
   const shown = (await cookies()).get(MY_WORK_COOKIE)?.value === MY_WORK_SHOWN;
   const hidden = shown ? new Set<string>() : ownWorkBoardIds(store);
-  const mine = userBoards(store).filter((b) => !b.parentId && !hidden.has(b.id)).map((b) => boardCard(b, store));
+  const mine = userBoards(store).filter((b) => !b.parentId && !hidden.has(b.id)).map((b) => boardCard(b, store, { hideOwnWork: !shown }));
   // "Made" holds only what was made here.
   const library = [...(shown ? [madeBoard(store)] : []), ...getLibrary().boards()].map((b) => boardCard(b, store));
   return (
     <div className="space-y-12 pt-6">
       <section aria-labelledby="my-boards" className="space-y-5">
-        <BoardManager canDelete={scope.role === "owner"} activity={activity} boards={mine} label="Your boards"
+        <BoardManager key={String(shown)} canDelete={scope.role === "owner"} activity={activity} boards={mine} label="Your boards"
           heading={<div className="flex flex-wrap items-center gap-stack"><h1 id="my-boards" className="text-3xl text-white">Your boards</h1><MyWorkToggle shown={shown} /></div>} />
       </section>
       <section aria-labelledby="library-boards" className="space-y-5">

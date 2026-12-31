@@ -363,22 +363,24 @@ export const madeBoard = (store: Store): Board => ({
   cover: null, origin: "library", parentId: null, isPrivate: true, itemCount: listMade({ board: MADE_BOARD_ID, limit: 1 }, store).total, createdAt: null, updatedAt: null,
 });
 
-/** Ids of the workspace's boards that are mostly our own work: more than half of their saves were made or uploaded here. */
+const ownWorkIds = (store: Store): Set<string> => new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
+
+/** Ids of the workspace's boards that hold nothing but our own work. A board with any reference on it stays. */
 export function ownWorkBoardIds(store: Store): Set<string> {
-  const own = new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
-  const counts = new Map<string, { own: number; total: number }>();
-  for (const { board_id, item_id } of store.saveBoardPairs()) {
-    const c = counts.get(board_id) ?? counts.set(board_id, { own: 0, total: 0 }).get(board_id)!;
-    c.total++;
-    if (own.has(item_id)) c.own++;
-  }
-  return new Set([...counts].filter(([, c]) => c.own * 2 > c.total).map(([id]) => id));
+  const own = ownWorkIds(store), smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
+  const held = new Map<string, string[]>();
+  for (const { board_id, item_id } of store.saveBoardPairs()) if (!smart.has(board_id)) (held.get(board_id) ?? held.set(board_id, []).get(board_id)!).push(item_id);
+  if (deps) for (const [boardId, rows] of allSmartContents(store, deps)) held.set(boardId, rows.map((s) => s.id));
+  return new Set([...held].filter(([, ids]) => ids.length > 0 && ids.every((id) => own.has(id))).map(([id]) => id));
 }
 
-export function boardCard(board: Board, store: Store): BoardCard {
-  const smart = board.origin === "user" && !board.cover ? smartContents(store, board.id, smartDeps(store)) : null;
-  const coverId = board.cover ?? (smart ? smart[0]?.id : board.origin === "user"
-    ? store.listSaves(board.id)[0]?.itemId
+/** `hideOwnWork` keeps our own work off the cover of a user board that also holds references. */
+export function boardCard(board: Board, store: Store, { hideOwnWork = false } = {}): BoardCard {
+  const smart = board.origin === "user" && (!board.cover || hideOwnWork) ? smartContents(store, board.id, smartDeps(store)) : null;
+  const own = hideOwnWork && board.origin === "user" ? ownWorkIds(store) : null;
+  const chosen = board.cover && !own?.has(board.cover) ? board.cover : null;
+  const coverId = chosen ?? (smart ? smart.find((s) => !own?.has(s.id))?.id : board.origin === "user"
+    ? store.listSaves(board.id).find((s) => !own?.has(s.itemId))?.itemId
     : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id : getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id) ?? null;
   const cover = coverId ? findSummary(coverId, store)?.cover : null;
   return { ...board, coverUrl: cover ? mediaUrl(cover.media, store.scope) : null };

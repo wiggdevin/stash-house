@@ -22,7 +22,7 @@ export async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestI
 
 export interface ItemsQuery {
   board?: string; q?: string; kind?: ItemKind; type?: ReferenceType; sort?: SortMethod; limit?: number;
-  tab?: string; kinds?: string; sources?: string; colors?: string; favorite?: "1"; similarTo?: string;
+  tab?: string; kinds?: string; sources?: string; colors?: string; favorite?: "1"; similarTo?: string; work?: "hide";
   /** Rank by closeness to a colour (bare lowercase hex) or to an uploaded image query; later pages take `r1.` cursors. */
   nearColor?: string; imageQueryId?: string;
 }

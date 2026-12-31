@@ -28,12 +28,12 @@ describe("hiding our own work", () => {
     expect(ids(store, "hide")).not.toContain(mine.id);
   });
 
-  it("marks a board only when more than half of it is our own work", () => {
+  it("marks a board only when it holds nothing but our own work", () => {
     const store = fixtureStore(), a = link("a"), b = link("b"), c = saved("c"), d = saved("d");
     for (const item of [a, b, c, d]) store.putItem(item);
     const work = store.createBoard({ title: "Runs" }), mixed = store.createBoard({ title: "Mixed" }), empty = store.createBoard({ title: "Empty" });
-    store.addSaves(work.id, [a.id, b.id, c.id]);
-    store.addSaves(mixed.id, [a.id, d.id]);
+    store.addSaves(work.id, [a.id, b.id]);
+    store.addSaves(mixed.id, [a.id, b.id, d.id]);
     const hidden = ownWorkBoardIds(store);
     expect([hidden.has(work.id), hidden.has(mixed.id), hidden.has(empty.id)]).toEqual([true, false, false]);
   });
