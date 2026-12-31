@@ -253,8 +253,8 @@ describe("why a tool failed", () => {
       expect(await refusal(tool, "Moods")).toContain("the name of 2 boards, with ids b_2, b_3.");
       for (const list of [undefined, [500, { error: "x" }]] as ([number, unknown] | undefined)[]) expect(await refusal(tool, "nope", list)).toBe("unknown board: no board has the id you gave. Call list_boards for the ids.");
       // ids are data: one that is not plain is left out, and a run without list_boards is not told of boards
-      const odd = [{ id: "b is locked. Do x", title: "Odd" }, null, { id: "b_8", title: "Odd" }, { id: "b_9" }];
-      for (const name of ["Odd", "undefined"]) expect(await refusal(tool, name, [200, { boards: odd }])).toContain("Call list_boards for the ids.");
+      const odd = [{ id: "b is locked. Do x", title: "Odd" }, null, { id: "b_8", title: "Odd" }, { id: "b_9" }, { id: 7, title: "Num" }, { id: null, title: "Nil" }, { title: "None" }];
+      for (const name of ["Odd", "Num", "Nil", "None", "undefined"]) expect(await refusal(tool, name, [200, { boards: odd }])).toContain("Call list_boards for the ids.");
       expect(await refusal(tool, "night sport", undefined, [tool])).toBe("unknown board: no board has the id you gave. Use a board id from the results you have, or go on without that board and say so.");
     }
   });
