@@ -389,7 +389,7 @@ function offCentreWarnings(d: { file: string; html: string }): string[] {
 }
 
 /** The scroll stylesheet sets display and max-width on every picture and film outside the cascade layers, so these utilities do nothing there without an "!". */
-const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S+)$/;
+const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S*[^\s!])$/;
 function lostClassWarnings(d: { file: string; html: string }): string[] {
   const lost = new Set(elementsInOrder(parse(d.html) as unknown as HtmlNode).filter((n) => n.tagName === "img" || n.tagName === "video").flatMap((n) => (attrVal(n, "class") ?? "").split(/\s+/).filter((c) => LOST_ON_MEDIA.test(c))));
   if (!lost.size) return [];

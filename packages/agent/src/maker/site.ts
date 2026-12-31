@@ -31,6 +31,8 @@ class SiteRefusal extends ToolError {
     super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status } });
   }
 }
+/** How a picture or film a site was refused becomes one it may use, said wherever a site is written. */
+const SOURCES_HINT = "A site may also use what this chat's search_library, get_board or view_items showed, and what it generated. Look the item up with one of those, or put it on the canvas with place_assets, then send this again; or leave it out and say so";
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
 class LinkTooLarge extends Error {}
 /** The frame a build is for became a page view of a site while the call waited, so it takes no site link. */
@@ -44,6 +46,7 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
     const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
+    if (o.code === "source_not_found" && msg.includes("not allowed:")) throw new SiteRefusal(`${msg}. ${SOURCES_HINT}`, o.code, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
     throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
   }
   const parsed = schema.safeParse(json);
@@ -319,8 +322,6 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try { out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) }); }
     catch (e) {
       if (!(e instanceof SiteRefusal)) throw await unknownBuild(e);
-      if (e.code === "source_not_found" && e.message.includes("not allowed:"))
-        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.", { cause: e }));
       return fail(e);
     }
     try { await link(); } catch (e) {

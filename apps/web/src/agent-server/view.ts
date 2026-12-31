@@ -31,6 +31,8 @@ export const VIEW_MAX_ITEMS = 6, VIEW_MAX_SIDE = 1024, VIEW_MAX_BYTES = 1_500_00
 /** Attachment views a run may make; separate from VIEW_MAX_CALLS so attached images never use up the item budget. */
 export const VIEW_MAX_ATTACHMENT_CALLS = 8;
 export const VIEW_FRAME_MAX_CHILDREN = 400, VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
+/** Kept back from a render's time to lay a whole page's pictures on their sheet, and to look at the page with motion off. */
+const SHEET_RESERVE_MS = 5000;
 export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTimeoutMs: 12_000, maxBytes: 8 * 1024 * 1024 };
 
 const VIEW_MAX_INPUT_BYTES = 60 * 1024 * 1024, VIEW_FRAME_CALL_MS = 40_000, SIPS = "/usr/bin/sips", SIPS_TIMEOUT_MS = 15_000;
@@ -445,11 +447,12 @@ export async function viewFrames(
     const height = sheet?.height ?? (siteView?.whole ? (width === 390 ? 844 : 900) : Math.round(snap.frame.height)), scale = siteView?.whole ? sheetScale(width, siteView.stops) : Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
     let facts: SiteFacts | undefined, jpeg: Uint8Array, whole: PageSheet | undefined;
     try {
+      const started = performance.now();
       const render = (url: string) => (deps.render ?? renderPage)({
         url, width, height, format: "jpg", scale, quality: 70, javaScript: !!preview,
         // Every picture of a site is taken once the page has come to rest, also when no site options were given.
         ...(preview ? { positionSite: async (page: import("@stash/maker/export").PageLike) => {
-          if (siteView?.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops)).facts;
+          if (siteView?.whole) facts = (whole = await pageSheet(page, { width, height }, siteView.stops, started + VIEW_FRAME_LIMITS.timeoutMs - SHEET_RESERVE_MS)).facts;
           else { const seen = await positionSite(page, siteView ?? {}); if (siteView) facts = seen; }
         } } : {}),
         settleVideo: !!sheet && snap.children.some((n) => n.type === "layer" && n.mediaKind === "video"),

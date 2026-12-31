@@ -52,7 +52,7 @@ async function checkSources(run: LiveRun, sources: readonly { itemId: string }[]
   if (!outsideOf().length) return;
   if (run.refreshSources) try { await run.refreshSources(); } catch {}
   const outside = outsideOf();
-  if (outside.length) throw err(403, `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`, "source_not_found");
+  if (outside.length) throw err(403, `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 12).join(", ")}${outside.length > 12 ? ` and ${outside.length - 12} more` : ""}`, "source_not_found");
 }
 
 /** What may be sent to an image provider (generation and its estimate). Stricter than local use: see checkLocalUse. */
