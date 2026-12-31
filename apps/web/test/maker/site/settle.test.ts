@@ -58,8 +58,10 @@ describe.skipIf(!resolveChromium())("a site is pictured once it has come to rest
 
   it("scrolls to where a scene is once an entrance above it has grown to its full height, and says the scene is out of step", async () => {
     const places: number[] = [];
-    const f = setup({ atShot: async (tab) => places.push(await tab.evaluate(() => scrollY)) });
-    await f.write(`<div class="h-[1000px] starting:h-0 transition-[height] duration-[20000ms]"></div>${pin("<p>Scene</p>")}`);
+    // Keyframes, not a starting style: in about one load in eighty on Linux the starting style did not play, so the
+    // entrance was full height from the start and nothing was out of step.
+    const f = setup({ atShot: async (tab) => places.push(await tab.evaluate(() => scrollY)), css: "@keyframes grow { from { height: 0 } }" });
+    await f.write(`<div class="h-[1000px] animate-[grow_20s]"></div>${pin("<p>Scene</p>")}`);
     const { site } = await look(f, { act: 0, progress: 0.5, width: 1440 });
     // 1000 px above the scene, then half of the two screens it travels
     expect(places).toEqual([1900]);
