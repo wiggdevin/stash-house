@@ -593,3 +593,13 @@ describe("medianVitals", () => {
     assert.equal(medianVitals([load(90), load(1, { error: "boom" }), load(60)]).error, "boom");
   });
 });
+
+it("medianVitals keeps a failed status wherever it falls, and averages an even count", () => {
+  const load = (status, lcp) => ({ status, lcp });
+  for (let at = 0; at < 3; at++) {
+    const loads = [load(200, 1), load(200, 2), load(200, 3)];
+    loads[at] = load(500, 9);
+    assert.equal(medianVitals(loads).status, 500, `failure at load ${at}`);
+  }
+  assert.equal(medianVitals([load(200, 100), load(200, 200), load(200, 400), load(200, 500)]).lcp, 300);
+});

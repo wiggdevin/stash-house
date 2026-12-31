@@ -42,7 +42,10 @@ function Queue({ first, hidden, switched, switchView, history, remember }: { fir
   const [marked, select] = useState<string[]>([]), [choosing, choose] = useState<string[]>([]);
   const [working, setWorking] = useState<string[]>([]), [notice, inform] = useState(""), [error, fail] = useState("");
   const root = useRef<HTMLDivElement>(null), next = useRef<number | null>(null), all = useRef<HTMLButtonElement>(null);
-  const entries = (q.data?.entries ?? []).filter(e => !working.includes(e.item.id));
+  const denied = q.error instanceof ApiError && [401,403].includes(q.error.status);
+  // Access taken away since the queue was read: show none of what was held.
+  const data = denied ? undefined : q.data;
+  const entries = (data?.entries ?? []).filter(e => !working.includes(e.item.id));
   const selected = marked.filter(id => entries.some(e => e.item.id === id));
   const actions = history.at(-1);
   useEffect(() => {
@@ -110,12 +113,11 @@ function Queue({ first, hidden, switched, switchView, history, remember }: { fir
     }
     e.preventDefault();
   };
-  const denied = q.error instanceof ApiError && [401,403].includes(q.error.status);
   const offline = q.isPaused || q.isError, verb = verbFor(hidden);
   return <div ref={root} tabIndex={-1} className="mx-auto max-w-5xl space-y-stack pt-7 pb-32 text-sm text-white outline-none" data-hotkey-boundary onKeyDown={shortcuts}>
     <header className="flex flex-wrap items-center justify-between gap-float">
-      <h1 className="text-3xl">{hidden ? "Dismissed" : "Inbox"}{!!q.data?.pageInfo.total && <span className="text-muted-foreground"> {q.data.pageInfo.total}</span>}</h1>
-      <Button variant="quiet" className="-mr-4" autoFocus={switched} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${q.data?.dismissed ?? "…"}`}</Button>
+      <h1 className="text-3xl">{hidden ? "Dismissed" : "Inbox"}{!!data?.pageInfo.total && <span className="text-muted-foreground"> {data.pageInfo.total}</span>}</h1>
+      <Button variant="quiet" className="-mr-4" autoFocus={switched} onClick={switchView}>{hidden ? "Back to Inbox" : `Dismissed · ${data?.dismissed ?? "…"}`}</Button>
     </header>
     <div className="inbox-actions sticky z-10 flex flex-wrap items-center gap-float bg-page/95 py-1 backdrop-blur">
       {!!entries.length && <Tooltip label="Clear selection" shortcut={selected.length ? "Escape" : undefined} muted={!selected.length}>
@@ -138,7 +140,7 @@ function Queue({ first, hidden, switched, switchView, history, remember }: { fir
         : <>Can’t reach Inbox.<Button variant="secondary" onClick={() => { next.current = 0; void q.refetch(); }}>Retry</Button></>}
     </div> : !entries.length && <p className="py-16 text-center text-sm2 text-muted-foreground" role="status">{q.isFetching || working.length ? "Updating Inbox…" : hidden ? "No dismissed saves." : "No saves to sort."}</p>}
     {entries.map(e => <Entry key={e.item.id} item={e.item} suggestions={e.suggestions} unsaved={e.unsaved} on={selected.includes(e.item.id)} hidden={hidden} run={run} />)}
-    {q.data?.pageInfo.nextCursor && <p className="text-muted-foreground">Showing the first 100. More appear as you sort.</p>}
+    {data?.pageInfo.nextCursor && <p className="text-muted-foreground">Showing the first 100. More appear as you sort.</p>}
     {!!choosing.length && <Choose suggested={choosing.length === 1 ? entries.find(e => e.item.id === choosing[0])?.suggestions.map(b => b.boardId) : undefined}
       close={() => choose([])} file={board => void act(choosing, board)} />}
   </div>;

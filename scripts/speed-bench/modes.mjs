@@ -23,6 +23,8 @@ export function pageTargets(pages, ids, warn = () => {}) {
     if (p === "/b/[boardId]") { add("/b/[library board]", ids.libBoard && `/b/${encodeURIComponent(ids.libBoard)}`); add("/b/[user board]", ids.userBoard && `/b/${encodeURIComponent(ids.userBoard)}`); }
     else if (p === "/i/[itemId]") { add("/i/[library item]", ids.libItem && `/i/${encodeURIComponent(ids.libItem)}`); add("/i/[user item]", ids.userItem && `/i/${encodeURIComponent(ids.userItem)}`); }
     else if (p === "/canvas/[canvasId]") add(p, ids.canvas && `/canvas/${encodeURIComponent(ids.canvas)}`);
+    else if (p === "/inspiration/[id]") add(p, ids.inspiration && `/inspiration/${encodeURIComponent(ids.inspiration)}`);
+    else if (p === "/motion/[id]") add(p, ids.motion && `/motion/${encodeURIComponent(ids.motion)}`);
     else if (p === "/makes/site/[makeId]") add(p, ids.siteMake && `/makes/site/${encodeURIComponent(ids.siteMake)}`);
     else if (p === "/search") { add("/search", "/search"); add("/search?q=[top tag]", ids.tag && `/search?q=${encodeURIComponent(ids.tag)}`); }
     else if (p.includes("[")) warn(`no ID rule for ${p}; skipped`);

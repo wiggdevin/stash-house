@@ -94,18 +94,22 @@ function readIds(dbDir) {
   const lib = JSON.parse(readFileSync(join(home, "library.json"), "utf8"));
   const db = new DatabaseSync(join(dbDir, "stash.db"), { readOnly: true });
   const one = (sql) => db.prepare(sql).get();
-  let userBoard, userItem, canvas, siteMake;
+  let userBoard, userItem, canvas, siteMake, inspiration, motion;
+  // A feature whose table this database does not hold yet has no page to time.
+  const optional = (sql) => { try { return one(sql)?.id; } catch (e) { if (/no such table/.test(String(e?.message))) return undefined; throw e; } };
   try {
     userBoard = one("select board_id id from saves group by board_id order by count(*) desc limit 1")?.id;
     userItem = one("select id from items order by rowid desc limit 1")?.id;
     canvas = one("select c.id from canvases c left join makes m on m.canvas_id=c.id where c.deleted_at is null group by c.id order by count(m.id) desc limit 1")?.id;
     siteMake = one("select id from makes where make_type='site' order by rev desc limit 1")?.id;
+    inspiration = optional("select id from inspiration_collections order by updated_at desc limit 1");
+    motion = optional("select id from motion_projects order by updated_at desc limit 1");
   } finally { db.close(); }
   const libBoard = [...lib.boards].sort((a, b) => lib.items.filter((i) => i.boards?.includes(b.id)).length - lib.items.filter((i) => i.boards?.includes(a.id)).length)[0]?.id;
   const tags = new Map();
   for (const it of lib.items) for (const t of it.tags ?? []) tags.set(t, (tags.get(t) ?? 0) + 1);
   const tag = [...tags].sort((a, b) => b[1] - a[1])[0]?.[0];
-  return { libBoard, userBoard, libItem: lib.items[0]?.id, userItem, canvas, siteMake, tag };
+  return { libBoard, userBoard, libItem: lib.items[0]?.id, userItem, canvas, siteMake, inspiration, motion, tag };
 }
 
 /* ---------------- servers ---------------- */

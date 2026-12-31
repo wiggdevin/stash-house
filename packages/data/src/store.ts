@@ -272,7 +272,8 @@ export function openIdentityStore(path: string): IdentityStore {
       if (!["workspace_id", actor].every((name) => cols.some((c) => c.name === name && c.notnull === 1)))
         throw new Error("unmigrated or incomplete stash.db; run tools/workspaces/migrate.mjs --apply before starting");
     }
-    db.exec(ITEM_LOOKUP_INDEXES);
+    // Both or neither: a disk that fills between them leaves the database as it was.
+    db.exec(`BEGIN IMMEDIATE; ${ITEM_LOOKUP_INDEXES} COMMIT;`);
     db.exec("PRAGMA journal_mode=WAL;");
     return { db };
   } catch (error) { db.close(); throw error; }

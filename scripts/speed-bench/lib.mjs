@@ -577,14 +577,17 @@ export const formatFailures = (failures) => failures.map((f) => `  [${f.kind}] $
  * (an error, an extra document, a route change) is returned as it is, so it is judged, not averaged away.
  */
 export function medianVitals(loads, base) {
-  const bad = loads.find((v) => v.error || v.landed || (v.docs && v.docs.length !== 1) || v.status !== loads[0].status);
-  if (bad) return bad;
+  const broken = loads.find((v) => v.error || v.landed || (v.docs && v.docs.length !== 1));
+  if (broken) return broken;
+  // Loads that disagree on status: report one that is not a 2xx, whichever load it was.
+  if (loads.some((v) => v.status !== loads[0].status)) return loads.find((v) => !(v.status >= 200 && v.status < 300)) ?? loads.find((v) => v.status !== loads[0].status);
   const out = { ...loads[0] };
   for (const [k, v] of Object.entries(out)) {
     if (k === "status" || typeof v !== "number") continue;
     const xs = loads.map((r) => r[k]).filter((x) => typeof x === "number").sort((a, b) => a - b);
     // A number missing from any load stays missing.
-    out[k] = xs.length === loads.length ? xs[Math.floor((xs.length - 1) / 2)] : null;
+    const mid = xs.length >> 1;
+    out[k] = xs.length === loads.length ? (xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2) : null;
   }
   return out;
 }
