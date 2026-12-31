@@ -1,8 +1,8 @@
 "use client";
 import { appPath, unscopedPath } from "@stash/schema";
 import { Compass, Equal, Inbox, LayoutDashboard, LayoutGrid, SquarePlay, SquarePlus, X } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useState } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
@@ -10,11 +10,13 @@ import { Button, Row, Tooltip } from "@/ui";
 import { InboxCount } from "./Inbox";
 import { useHotkey } from "./hotkeys";
 import { Popover } from "./Popover";
+import { useNavScroll } from "./use-nav-scroll";
 
 export function Nav() {
-  const router = useRouter(), pathname = unscopedPath(usePathname() ?? "/");
+  const router = useRouter(), path = usePathname() ?? "/", pathname = unscopedPath(path);
+  const route = `${path}?${useSearchParams()}`;
   const [menu, setMenu] = useState(false), closeMenu = useCallback(() => setMenu(false), []);
-  useEffect(() => setMenu(false), [pathname]);
+  const header = useNavScroll(route, menu, closeMenu);
   useHotkey("h", () => router.push(appPath("/")));
   useHotkey("b", () => router.push(appPath("/boards")));
   const link = (active: boolean) => cn("hidden md:inline-flex h-11 items-center gap-2 rounded-control px-3 text-sm2 font-medium transition-colors duration-over", active ? "text-white" : "text-gray-400 hover:text-white");
@@ -34,7 +36,7 @@ export function Nav() {
   ];
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-center px-(--bar-edge) pt-[18px]">
+    <header ref={header} className="browse-nav sticky top-0 z-30 flex items-center justify-center px-(--bar-edge) pt-[18px]">
       <nav aria-label="Main" data-testid="nav-pill" className="browse-bar flex h-16 w-full items-center gap-2 pr-2 pl-5">
         <Link href="/" data-testid="nav-home" aria-label="Stash House home (H)" className="mr-auto shrink-0 text-xl font-semibold tracking-tight text-white min-[600px]:text-2xl">Stash<span> House</span></Link>
         <Link href="/inbox" aria-current={current(navItems[3]!.on)} className={link(navItems[3]!.on)}>Inbox <InboxCount /></Link>
