@@ -8,6 +8,7 @@ import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
 import { PreviewImg } from "@/lib/preview-img";
 import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
+import { Collage } from "@/library/Collage";
 import { hasOpenTrap } from "@/library/focus-trap";
 import { useHotkey } from "@/library/hotkeys";
 import { showToast } from "@/library/Toast";
@@ -28,29 +29,6 @@ function pictureSizes(share: number) {
     `(min-width: 600px) calc((100vw - 44px) * ${share})`,
     `calc((100vw - 32px) * ${share})`,
   ].join(", ");
-}
-
-function CanvasCollage({ covers }: { covers: string[] }) {
-  const [failed, setFailed] = useState<string[]>([]);
-  const available = covers.filter((url) => !failed.includes(url));
-  const count = available.length >= 6 ? 6 : Math.min(available.length, 3);
-  return (
-    <span className={cn("grid aspect-[4/3] gap-0.5 overflow-hidden rounded-grid bg-placeholder",
-      count === 6 ? "grid-cols-3 grid-rows-3" : count === 3 ? "grid-cols-3 grid-rows-2" :
-      count === 2 ? "grid-cols-2 grid-rows-1" : "grid-cols-1 grid-rows-1")}>
-      {available.slice(0, count).map((url, index) => {
-        const large = count >= 3 && index === 0;
-        const share = count >= 3 ? (large ? 2 / 3 : 1 / 3) : 1 / count;
-        return (
-          <span key={url} className={cn("overflow-hidden", large && "col-span-2 row-span-2")}>
-            <PreviewImg src={url} still sizes={pictureSizes(share)} fallbackWidth={share > 0.5 ? 640 : 320}
-              alt="" loading="lazy" decoding="async" onFail={() => setFailed((prev) => [...prev, url])}
-              className="size-full object-cover transition-transform duration-over-long ease-out motion-safe:group-hover:scale-[1.02]" />
-          </span>
-        );
-      })}
-    </span>
-  );
 }
 
 export function CanvasList({ initial, authority, canRestore }: { initial: CanvasSummary[]; authority: CanvasAuthority; canRestore?: boolean }) {
@@ -147,7 +125,11 @@ export function CanvasList({ initial, authority, canRestore }: { initial: Canvas
           {canvases.map((c) => (
             <li key={c.id} className="relative min-w-0">
               <Link id={`canvas-${c.id}`} href={`/canvas/${encodeURIComponent(c.id)}`} aria-label={c.title} aria-describedby={`meta-${c.id}`} className={cn("group block rounded-grid", focusRing)}>
-                <CanvasCollage key={JSON.stringify(c.covers)} covers={c.covers ?? []} />
+                <Collage key={JSON.stringify(c.covers)} pictures={c.covers ?? []} max={6}
+                  renderPicture={(url, onFail, share) => (
+                    <PreviewImg src={url} still sizes={pictureSizes(share)} fallbackWidth={share > 0.5 ? 640 : 320}
+                      alt="" loading="lazy" decoding="async" onFail={onFail} className="size-full object-cover" />
+                  )} />
                 <span className="mt-2 mr-12 block h-lh truncate text-sm2 text-white" title={c.title}>{c.title}</span>
                 <span id={`meta-${c.id}`} className="mt-1 mr-12 block truncate text-xs text-muted-foreground">
                   <time dateTime={c.createdAt}><span className="sr-only">Created </span>{date.format(new Date(c.createdAt))}</time>

@@ -178,27 +178,42 @@ describe("CanvasList", () => {
     const images = [...grid.querySelectorAll("img")];
     expect(images.map((img) => img.dataset.original)).toEqual(pictures.slice(0, shown));
     images.forEach((img, i) => {
-      expect(img.parentElement?.classList.contains("col-span-2")).toBe(i === 0 && shown >= 3);
-      expect(img.parentElement?.classList.contains("row-span-2")).toBe(i === 0 && shown >= 3);
+      const cell = grid.children[i];
+      if (!cell) throw new Error("Missing picture cell");
+      const large = i === 0 && shown >= 3;
+      expect(cell.contains(img)).toBe(true);
+      expect(cell.classList.contains("col-span-2")).toBe(large);
+      expect(cell.classList.contains("row-span-2")).toBe(large);
+      const scaled = cell.querySelectorAll('[class*="group-hover:scale-"]');
+      expect(scaled).toHaveLength(1);
+      expect(scaled[0]?.classList).toContain("motion-safe:group-hover:scale-[1.02]");
       expect([img.getAttribute("loading"), img.getAttribute("alt"), img.classList.contains("object-cover")]).toEqual(["lazy", "", true]);
-      expect(img.sizes).toMatch(/^auto, /);
-      expect(img.src).toContain("?w=");
+      const share = large ? 2 / 3 : 1 / cols;
+      expect(img.sizes).toBe([
+        "auto",
+        `(min-width: 1220px) ${large ? 249 : cols === 3 ? 125 : cols === 2 ? 187 : 374}px`,
+        `(min-width: 1024px) calc((100vw - 100px) / 3 * ${share})`,
+        `(min-width: 640px) calc((100vw - 60px) / 2 * ${share})`,
+        `(min-width: 600px) calc((100vw - 44px) * ${share})`,
+        `calc((100vw - 32px) * ${share})`,
+      ].join(", "));
+      expect(new URL(img.src).searchParams.get("w")).toBe(large || shown === 1 ? "640" : "320");
       expect(img.srcset).toContain("?w=");
     });
     if (shown >= 3) expect(images[0]?.sizes).not.toBe(images[1]?.sizes);
   });
 
-  it("keeps the layout while trying the original and reflows only if that also fails", () => {
+  it("tries the original, promotes spares and resizes the remaining previews after failures", () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
-    render(<CanvasList initial={[{ ...recent, covers: pictures.slice(0, 6) }]} authority={authority} />);
+    render(<CanvasList initial={[{ ...recent, covers: pictures }]} authority={authority} />);
     const link = screen.getByRole("link", { name: recent.title });
     const images = () => [...link.querySelectorAll("img")];
     expect(images()[0]?.src).toContain("&still=1");
-    for (const next of [3, 3, 3, 2, 1, 0]) {
+    for (const [index, next] of [6, 3, 3, 3, 2, 1, 0].entries()) {
       const before = images();
       const first = before[0];
       if (!first) throw new Error("Collage emptied too early");
-      expect(first.src).toContain("?w=");
+      expect(new URL(first.src).searchParams.get("w")).toBe(before.length === 2 ? "320" : "640");
       fireEvent.error(first);
       expect(images()).toEqual(before);
       expect(first.getAttribute("src")).toBe(first.dataset.original);
@@ -206,6 +221,8 @@ describe("CanvasList", () => {
       fireEvent.error(first);
       expect(images()).toHaveLength(next);
       expect(images()).not.toContain(first);
+      expect(images().map((img) => img.dataset.original)).toEqual(pictures.slice(index + 1, index + 1 + next));
+      if (next) expect(images()[0]).toBe(before[1]);
     }
   });
 

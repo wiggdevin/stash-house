@@ -1,12 +1,12 @@
 import { appPath, type InspirationResult } from "@stash/schema";
-import { ArrowUpRight, Check } from "lucide-react";
+import { ArrowUpRight, BookmarkPlus, Check, CircleAlert } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
-import { gridMetrics, layoutMasonry } from "@/library/masonry";
-import { Badge, Button, control, focusRing, MediaFrame, Tooltip } from "@/ui";
+import { layoutMasonry } from "@/library/masonry";
+import { Badge, Button, control, IconButton, MediaFrame, Tooltip } from "@/ui";
 import { transitions } from "@/ui/motion";
 
 type Controls = {
@@ -18,20 +18,13 @@ type GridProps = Controls & {
   selected: Set<number>; saving: Set<number>; failed?: InspirationResult[];
 };
 
-// No intrinsic dimensions come back from the galleries. Reserve a crop and a fixed caption
+// No intrinsic dimensions come back from the galleries. Reserve a crop
 // before fetching anything, including for images that never load.
 const aspect = (r: InspirationResult) => r.tags.some((tag) => ["navigation", "footer", "call to action"].includes(tag)) ? 16 / 9
   : r.tags.includes("brand identity") ? 1 : r.tags.includes("landing page") ? 4 / 5 : 4 / 3;
 
-const footerHeight = 56;
-const cardHeight = (width: number, row: InspirationResult) => width / aspect(row) + footerHeight;
-
-// Short grid tracks let phone cards fill the next free column in reading order.
-// Newspaper-style columns would put the 61st result next to the first on a full page.
-function phoneTracks(container: number, row: InspirationResult) {
-  const width = (container - 12) / 2;
-  return `span ${Math.ceil((cardHeight(width, row) + 16) / 4)}`;
-}
+const reveal = "opacity-0 transition-opacity duration-over ease-out group-hover:opacity-100 group-has-focus-visible:opacity-100";
+const corner = "inline-flex size-8 items-center justify-center rounded-control bg-[rgb(var(--base-black)/0.8)] text-paper";
 
 export function FindGrid({ gridRef, rows, near, selected, saving, failed, ...controls }: GridProps) {
   const reduced = useReducedMotion();
@@ -47,19 +40,19 @@ export function FindGrid({ gridRef, rows, near, selected, saving, failed, ...con
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [gridRef]);
   const layout = useMemo(() => {
-    // The library's four phone columns are too narrow for a title and a touch target.
-    if (!box.container || box.width < 600) return null;
-    const { columnWidth: width } = gridMetrics(box, undefined, box.container);
-    return layoutMasonry(rows.map((r) => ({ id: String(r.index), aspect: width / cardHeight(width, r) })), box, undefined, box.container);
+    if (!box.container) return null;
+    const columns = Math.max(2, Math.round(box.container / 320));
+    const gapPx = box.width < 600 ? 4 : 6;
+    return layoutMasonry(rows.map((r) => ({ id: String(r.index), aspect: aspect(r) })), box, { columns, gapPx }, box.container);
   }, [box, rows]);
   return (
-    <ul ref={gridRef} aria-label="Finds" className={layout ? "relative" : "grid auto-rows-[4px] grid-cols-2 gap-x-3"} style={{ height: layout?.height }}>
+    <ul ref={gridRef} aria-label="Finds" className={layout ? "relative" : "grid grid-cols-2 gap-1"} style={{ height: layout?.height }}>
       {rows.map((r) => {
         const rect = layout?.rects.get(String(r.index));
         return (
           <motion.li key={r.index} data-index={r.index} layout={reduced ? false : "position"} layoutDependency={near} transition={transitions.open}
             className={rect ? "absolute" : "min-w-0"}
-            style={rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : { gridRow: phoneTracks(box.container, r) }}>
+            style={rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined}>
             <Find {...controls} row={r} near={near.get(r.index)} selected={selected.has(r.index)} saving={saving.has(r.index)}
               failed={failed?.some((f) => f.index === r.index)} broken={broken.has(r.index)} onError={() => setBroken((prev) => new Set(prev).add(r.index))} />
           </motion.li>
@@ -74,7 +67,14 @@ function Find({ collectionId, row, near, selected, selecting, toggle, save, busy
 }) {
   const { savedItemId, title, source } = row;
   const reason = near ? `Close to ${near}` : undefined;
-  const tooltip = [reason, row.note].filter(Boolean).join(" · ") || title;
+  const titleText = useRef<HTMLSpanElement>(null);
+  const [showFullTitle, setShowFullTitle] = useState(false);
+  // Only the title itself may need more room. A clipped source alone doesn't warrant a repeat.
+  function titleIsClipped() {
+    const text = titleText.current;
+    return !!text?.parentElement && text.offsetWidth > text.parentElement.clientWidth;
+  }
+  const tooltip = [showFullTitle && title, reason, row.note].filter(Boolean).join(" · ");
   const credit = row.foundBy === "agent" ? "added by an agent" : "";
   const actionSlot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -84,45 +84,60 @@ function Find({ collectionId, row, near, selected, selecting, toggle, save, busy
     }
   }, [busy, saving, savedItemId, failed]);
   return (
-    // Reserve the crop above the flex row. The thumbnail stays inside the same source
-    // link as its caption, positioned against the card so the action never narrows it.
-    <div className="relative flex items-center gap-2" style={{ paddingTop: `${100 / aspect(row)}%` }}>
-      <Tooltip label={tooltip} muted={selecting}>
+    <div className="group relative">
+      <Tooltip label={tooltip} muted={selecting || !tooltip}>
         <ScopedAnchor href={selecting ? undefined : row.pageUrl} target="_blank" rel="noopener noreferrer"
+          // Don't arm an empty hint that could pop open later when taste results arrive.
+          onPointerMove={(event) => { if (!tooltip) event.preventDefault(); }}
+          onFocus={(event) => {
+            const clipped = event.currentTarget.matches(":focus-visible") && titleIsClipped();
+            setShowFullTitle(clipped);
+            if (!clipped && !tooltip) event.preventDefault();
+          }}
+          onBlur={() => setShowFullTitle(false)}
           aria-hidden={selecting || undefined} aria-label={selecting ? undefined : `Open ${title} on ${source}${credit ? `, ${credit}` : ""} in a new tab`}
-          className={cn(focusRing, "group flex min-w-0 flex-1 flex-col justify-center rounded-media text-left", !selecting && "hover:underline")}
-          style={{ height: footerHeight }} aria-description={reason}>
-          <MediaFrame style={{ aspectRatio: aspect(row) }}
-            className={cn("@container absolute top-0 left-0 rounded-media transition-transform duration-over motion-safe:group-active:scale-[0.97]", selected && "ring-2 ring-brand")}>
-            {broken ? <span className={cn("flex size-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-foreground", credit && "pb-7", selecting && "pl-9")}>
+          className="block rounded-grid outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-description={reason}>
+          <MediaFrame style={{ aspectRatio: aspect(row) }} className="relative rounded-grid">
+            {broken ? <span className="flex size-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-foreground">
               <span className="max-w-full truncate">Preview unavailable</span>
-              {!credit && <span className="max-w-full truncate text-xs text-muted-foreground">{title}</span>}
+              <span className="max-w-full truncate text-xs text-muted-foreground">{title}</span>
             </span> : <ScopedImg src={appPath(`/api/inspiration/${collectionId}/${row.index}/thumb`)} alt="" loading="lazy" decoding="async" onError={onError} className="size-full object-cover object-top" />}
-            {credit && <Badge className="absolute bottom-1 left-1 py-0.5 text-white">
-              <span className="@max-[144px]:sr-only">{credit}</span>
-              <span aria-hidden className="@min-[144px]:hidden">Agent</span>
-            </Badge>}
-            {selecting && <span aria-hidden className={cn("absolute top-2 left-2 grid size-6 place-items-center rounded-control border text-paper",
-              selected ? "border-brand bg-brand" : "border-current bg-[rgb(var(--base-black)/0.65)] ring-1 ring-[rgb(var(--base-black)/0.5)]")}>{selected && <Check className="size-4" />}</span>}
+            {!selecting && <span aria-hidden className={cn("pointer-events-none absolute inset-0 pointer-coarse:hidden", reveal)}>
+              <span className="absolute inset-x-0 bottom-0 flex flex-col items-start gap-1 bg-linear-to-t from-[rgb(var(--base-black)/0.95)] via-[rgb(var(--base-black)/0.7)] to-transparent px-3 pt-10 pb-2 text-paper">
+                {credit && <Badge className="py-0.5">{credit}</Badge>}
+                <span className="flex w-full items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:pointer-events-auto"
+                    onPointerEnter={() => setShowFullTitle(titleIsClipped())} onPointerLeave={() => setShowFullTitle(false)}>
+                    <span ref={titleText}>{title}</span> · {source}
+                  </span>
+                  <ArrowUpRight aria-hidden className="size-4 shrink-0" />
+                </span>
+              </span>
+            </span>}
           </MediaFrame>
-          <span className="truncate text-sm font-medium text-gray-200">{title}</span>
-          <span className="flex items-center gap-1 overflow-hidden text-xs text-muted-foreground"><span className="truncate">{source}</span>{!selecting && <ArrowUpRight aria-hidden className="size-3 shrink-0" />}</span>
         </ScopedAnchor>
       </Tooltip>
-      {selecting ? <Button variant="quiet" className="absolute inset-0 w-full select-none rounded-media active:bg-brand/10 actionable:hover:bg-transparent"
-        aria-label={`Select ${title}`} aria-description={reason} aria-pressed={selected} disabled={busy || saving} onClick={(e) => toggle(row, e.shiftKey)} />
-        : <div ref={actionSlot} tabIndex={-1} className="flex shrink-0">
-          {savedItemId ? <Link href={`/i/${encodeURIComponent(savedItemId)}`} prefetch={false} aria-label={`Saved · Open ${title} in the library`} className={cn(control("quiet", "sm"), "bg-raised")}>
-            <Check aria-hidden className="size-3" />Saved
-          </Link> : <Button variant="secondary" size="sm" aria-label={`Save ${title} to library`} disabled={busy || saving} busy={saving} className="min-w-16"
-            onClick={(e) => {
-              // Keep focus on this card while the disabled button is replaced, unless the user moves on.
-              if (document.activeElement === e.currentTarget) actionSlot.current?.focus({ preventScroll: true });
-              save(row);
-            }}>
-            {!saving && "Save"}
-          </Button>}
-        </div>}
+      {selecting ? <Button variant="quiet" className={cn("absolute inset-0 w-full select-none rounded-grid focus-visible:outline-offset-0 active:bg-brand/10 actionable:hover:bg-transparent", selected && "inset-ring-2 inset-ring-brand")}
+        aria-label={`Select ${title}`} aria-description={reason} aria-pressed={selected} disabled={busy || saving} onClick={(e) => toggle(row, e.shiftKey)}>
+        <span aria-hidden className={cn("absolute top-2 left-2 grid size-6 place-items-center rounded-control border text-paper",
+          selected ? "border-brand bg-brand" : "border-current bg-[rgb(var(--base-black)/0.65)] ring-1 ring-[rgb(var(--base-black)/0.5)]")}>{selected && <Check className="size-4" />}</span>
+      </Button> : <div ref={actionSlot} tabIndex={-1} className={cn("absolute top-1 right-1 flex rounded-control pointer-coarse:top-0 pointer-coarse:right-0",
+        (savedItemId || (!saving && !failed)) && [reveal, "pointer-events-none group-hover:pointer-events-auto group-has-focus-visible:pointer-events-auto",
+          !savedItemId && "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100"])}>
+        {savedItemId ? <Tooltip label="Saved · Open in library">
+          <Link href={`/i/${encodeURIComponent(savedItemId)}`} prefetch={false} aria-label={`Saved · Open ${title} in the library`}
+            className={cn(control("quiet", "sm", true), corner, "actionable:hover:bg-pressed actionable:hover:text-paper")}>
+            <Check aria-hidden className="size-4" />
+          </Link>
+        </Tooltip> : <IconButton icon={failed ? CircleAlert : BookmarkPlus} label={`Save ${title} to library`} disabled={busy || saving} busy={saving}
+          aria-description={failed ? "Save failed. Try again." : undefined}
+          className={cn(corner, "actionable:hover:bg-pressed actionable:hover:text-paper pointer-coarse:size-11 pointer-coarse:border-8 pointer-coarse:border-transparent pointer-coarse:bg-clip-padding")}
+          onClick={(e) => {
+            // Keep focus on this card while the disabled button is replaced, unless the user moves on.
+            if (document.activeElement === e.currentTarget) actionSlot.current?.focus({ preventScroll: true });
+            save(row);
+          }} />}
+      </div>}
     </div>
   );
 }
