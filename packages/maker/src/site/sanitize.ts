@@ -22,7 +22,7 @@ const ruleText = (r: ScrollAttrRule) =>
 
 export const STAGGER_NEEDS_IN = 'removed data-sc-stagger: it needs data-sc-in on the same element, e.g. <ul data-sc-in data-sc-stagger="60">; its children need nothing';
 /** Each of these writes the element's transform, so the engine can run only one of them on an element. */
-const MOVES = ["data-sc-cue", "data-sc-parallax", "data-sc-pan", "data-sc-tilt", "data-sc-magnet"];
+export const MOVES: readonly string[] = ["data-sc-cue", "data-sc-parallax", "data-sc-pan", "data-sc-tilt", "data-sc-magnet"];
 export const moveClash = (has: (name: string) => boolean): boolean => MOVES.filter(has).length > 1 && (has("data-sc-tilt") || has("data-sc-magnet"));
 export const scrollAttrStatic = (name: string): string => `removed ${name.slice(0, 40)}: scroll attributes work only in a scroll site; build with mode "scroll"`;
 export function scrollAttrRefusal(name: string, value: string): string {

@@ -231,7 +231,7 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
   });
 
   describe("patch 6: tilt and magnet lean with a phone", () => {
-    const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><style>a,i{display:block;height:40px}</style><section data-sc-act="flow" style="height:600px"><div id="t" data-sc-tilt="6" style="height:100px"></div><div id="m" data-sc-magnet="0.05" style="height:200px;width:390px"></div><div id="z" data-sc-tilt="0" style="height:20px"></div><a id="a" href="#x">Buy</a><i id="r" role="link">Go</i><p id="p">Scene</p></section><section id="other">Still</section>`;
+    const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><style>a,i{display:block;height:40px}</style><section data-sc-act="flow" style="height:600px"><div id="t" data-sc-tilt="6" style="height:100px"></div><div id="m" data-sc-magnet="0.05" style="height:200px;width:390px"></div><div id="z" data-sc-tilt="0" style="height:20px"></div><a id="a" href="#x">Buy</a><i id="r" role="link">Go</i><p id="p">Scene</p></section><section id="other" style="height:240px">Still</section>`;
     const open = async (o: { ask?: "granted" | "denied"; reduce?: boolean; mouse?: boolean; body?: string } = {}) => {
       const context = await browser!.newContext({ viewport: { width: 390, height: 844 }, ...(o.mouse ? {} : { hasTouch: true, isMobile: true }), reducedMotion: o.reduce ? "reduce" : "no-preference" });
       const tab = await context.newPage(), files = readScrollRuntime();
@@ -240,7 +240,7 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
       await tab.goto("https://phone.test/");
       await tab.evaluate(`window.asked = 0; ${o.ask ? `DeviceOrientationEvent.requestPermission = () => { window.asked++; return Promise.resolve("${o.ask}"); };` : "delete DeviceOrientationEvent.requestPermission;"}
         window.send = (b, g) => dispatchEvent(new DeviceOrientationEvent("deviceorientation", { alpha: 0, beta: b, gamma: g }));
-        window.writes = 0; new MutationObserver((l) => { window.writes += l.length; }).observe(document, { subtree: true, attributes: true, attributeFilter: ["style"] });
+        window.sensors = 0; const add = window.addEventListener.bind(window); window.addEventListener = (t, ...r) => { if (t === "deviceorientation") window.sensors++; return add(t, ...r); };
         const raf = window.requestAnimationFrame.bind(window); window.leanFrames = 0;
         window.requestAnimationFrame = (f) => { if (f.name === "step" || f.name === "pointerTick") window.leanFrames++; return raf(f); };`);
       for (const name of ["scrollcraft.js", "boot.js"] as const) await tab.addScriptTag({ content: files.get(name)!.toString() });
@@ -261,7 +261,7 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
       expect(right.m[0]).toBeGreaterThan(2); expect(right.m[0]).toBeLessThanOrEqual(9.75);
       expect(right.z).toEqual([]);
       await using({}, async (p) => { const left = await p.turn([45, 0], [45, -15]); expect(left.t[1]).toBeLessThan(-1); expect(left.m[0]).toBeLessThan(-2); });
-      await using({}, async (p) => { const up = await p.turn([45, 0], [60, 0]); expect(Math.abs(up.t[0]!)).toBeGreaterThan(1); expect(Math.abs(up.t[1]!)).toBeLessThan(0.1); });
+      await using({}, async (p) => { const up = await p.turn([45, 0], [60, 0]); expect(up.t[0]).toBeLessThan(-1); expect(up.m[1]).toBeGreaterThan(1); expect(Math.abs(up.t[1]!)).toBeLessThan(0.1); });
     }));
     it.each([
       ["upright, where gamma flips by 180", [89.99, -90], [89.99, 90]],
@@ -274,7 +274,7 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
     it("keeps a lean when beta wraps", () => using({}, async ({ tab, turn }) => {
       const before = await turn([170, 0], [179.99, 0]);
       expect(Math.abs(before.t[0]!)).toBeGreaterThan(0.5);
-      const after = Number(await tab.evaluate(`(async () => { send(-179.99, 0); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return document.getElementById("t").style.transform.match(/rotateX\\((-?[\\d.]+)/)[1]; })()`));
+      const after = Number(await tab.evaluate(`(async () => { for (let i = 0; i < 25; i++) { send(-179.99, 0); await new Promise(requestAnimationFrame); } return document.getElementById("t").style.transform.match(/rotateX\\((-?[\\d.]+)/)[1]; })()`));
       expect(Math.abs(after - before.t[0]!)).toBeLessThan(0.5);
     }));
     it("draws only while something moves", () => using({}, async ({ tab, turn, frames }) => {
@@ -296,7 +296,11 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
     }));
     it("asks for a section that itself moves, and for nothing on a spotlight-only page", async () => {
       await using({ ask: "granted", body: `<!doctype html><section id="s" data-sc-tilt="4" style="height:300px">Scene</section>` }, async ({ asked }) => expect(await asked("s")).toBe(1));
-      await using({ ask: "granted", body: `<!doctype html><section id="s" data-sc-spotlight style="height:300px">Scene</section>` }, async ({ asked }) => expect(await asked("s")).toBe(0));
+      await using({ ask: "granted", body: `<!doctype html><header id="s" data-stash-section="top" style="height:300px"><p data-sc-tilt="4">Scene</p></header><section id="o" style="height:200px"><p data-sc-tilt="0">Still</p></section>` }, async ({ asked }) => expect([await asked("o"), await asked("s")]).toEqual([0, 1]));
+      const spot = `<!doctype html><section id="s" data-sc-spotlight style="height:300px">Scene</section>`;
+      await using({ ask: "granted", body: spot }, async ({ asked }) => expect(await asked("s")).toBe(0));
+      await using({ body: spot }, async ({ tab }) => expect(await tab.evaluate("window.sensors")).toBe(0));
+      await using({}, async ({ tab }) => expect(await tab.evaluate("window.sensors")).toBe(1));
     });
     it("stays still when refused, with reduced motion, or with a mouse and no phone", async () => {
       await using({ ask: "denied" }, async ({ turn, asked, frames }) => { expect(await asked("p")).toBe(1); expect([await turn([45, 0], [45, 15]), await frames()]).toEqual([NONE, 0]); });
@@ -306,12 +310,38 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
     it("goes level when reduced motion is turned on later", () => using({}, async ({ tab, turn }) => {
       expect((await turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
       await tab.emulateMedia({ reducedMotion: "reduce" });
+      await expect.poll(() => tab.evaluate(`document.getElementById("t").style.transform`), { message: "with no further sensor event" }).toBe("");
       expect(await turn([45, 0], [45, 15])).toEqual(NONE);
     }));
     it("still follows a mouse", () => using({ mouse: true }, async ({ tab }) => {
       await tab.mouse.move(100, 50); await tab.mouse.move(350, 60);
       await expect.poll(async () => Number(((await tab.locator("#t").getAttribute("style")) ?? "").match(/rotateY\((-?[\d.]+)/)?.[1] ?? 0)).toBeGreaterThan(1);
+      await tab.locator("#z").hover(); await tab.waitForTimeout(150);
       expect((await tab.locator("#z").getAttribute("style")) ?? "").not.toContain("rotate");
+    }));
+    it("leaves an element with a magnet of 0 its own transform", () => using({ mouse: true, body: `<!doctype html><section><p id="z" data-sc-magnet="0" style="transform:skewX(3deg)">a</p></section>` }, async ({ tab, frames }) => {
+      await tab.mouse.move(50, 20); await tab.waitForTimeout(100);
+      expect([await tab.locator("#z").getAttribute("style"), await frames()]).toEqual(["transform:skewX(3deg)", 0]);
+    }));
+    it.each([[0, [45, 0], [45, 15]], [90, [0, -45], [15, -45]], [180, [-45, 0], [-45, -15]], [270, [0, 45], [-15, 45]]] as const)("leans the same way with the screen turned %i degrees", (angle, from, to) => using({}, async ({ tab, turn }) => {
+      await tab.evaluate(`Object.defineProperty(screen.orientation, "angle", { get: () => ${angle} })`);
+      const r = await turn([...from], [...to]);
+      expect(r.t[1]).toBeGreaterThan(1); expect(r.m[0]).toBeGreaterThan(2);
+    }));
+    it("leans fully sideways when held upright", () => using({}, async ({ turn }) => {
+      // The right edge drops 15 degrees with the glass facing you: gravity stays in the plane of the screen.
+      expect((await turn([89.9, 0], [75, 89.9])).t[1]).toBeGreaterThan(3);
+    }));
+    it("does not draw for sensor noise, and comes back to nothing", () => using({}, async ({ tab, frames }) => {
+      await tab.evaluate(`(async () => { for (let i = 0; i < 60; i++) { send(45, i % 2 ? 0.01 : -0.01); await new Promise(requestAnimationFrame); } })()`);
+      expect(await frames()).toBe(0);
+      const end = await tab.evaluate(`(async () => { const go = async (n, g) => { for (let i = 0; i < n; i++) { send(45, g); await new Promise(requestAnimationFrame); } }; await go(20, 10); await go(150, 0); return new Promise((ok) => { let n = 0; const real = Date.now; Date.now = () => real() + n * 200; const id = setInterval(() => { send(45, 0); if (++n > 250) { clearInterval(id); ok(document.getElementById("t").style.transform); } }, 4); }); })()`);
+      expect(end).toBe("");
+    }));
+    it("puts everything back when the page is taken down", () => using({}, async ({ tab, turn }) => {
+      expect((await turn([45, 0], [45, 15])).t[1]).toBeGreaterThan(1);
+      await tab.evaluate("[...ScrollCraft.instances].forEach((i) => i.destroy())");
+      expect(await turn([45, 0], [45, 15])).toEqual(NONE);
     }));
   });
 });

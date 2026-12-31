@@ -21,8 +21,11 @@ const UPSTREAM_HUNKS: readonly [number, number, string][] = [
   [1008, 1016, "          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n"],
   [1028, 1029, "          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n"],
   [1042, 1043, "          driftB = drifts[d - 1] || D;\n"], [1049, 1051, ""],
-  [1167, 1168, ""], [1170, 1171, "        tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });\n"],
-  [1173, 1174, "        magnets.push({ el: el, k: parseFloat(el.getAttribute('data-sc-magnet')) || 0.3, x: 0, y: 0, tx: 0, ty: 0 });\n"], [1227, 1308, ""],
+  [1167, 1168, ""],
+  [1170, 1171, "        tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });\n"],
+  [1173, 1174, "        magnets.push({ el: el, k: parseFloat(el.getAttribute('data-sc-magnet')) || 0.3, x: 0, y: 0, tx: 0, ty: 0 });\n"],
+  [1225, 1326, ""],
+  [1384, 1385, ""],
 ];
 
 function unpatchScrollcraft(served: Buffer): Buffer {
