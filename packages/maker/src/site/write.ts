@@ -31,6 +31,20 @@ export const NEVER_TEXT: ReadonlySet<string> = new Set(["html", "head", "body", 
 
 const PLACEHOLDER = /^media\/ref-(\d+)$/, LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
 function fail(msg: string, code: SiteWriteErrorCode, i: number | null = null): never { throw new SiteWriteError(msg, code, i); }
+const LISTED_MAX = 30;
+const quotedList = (names: readonly string[]) => names.map((n) => `"${n}"`).join(", ");
+/** For a refusal: the page paths this site has. */
+export const pagesListed = (spec: SiteSpec) => `the site has ${quotedList(spec.pages.map((p) => p.path))}`;
+/** For a refusal: the section keys these pages have, so the caller can pick the right one instead of guessing again. 30 at most in all; past that a page gives its count. */
+export function sectionsListed(pages: SiteSpec["pages"], extra: readonly string[] = []): string {
+  let left = LISTED_MAX;
+  return pages.map((p) => {
+    const keys = [...extra, ...p.sections.flatMap((s) => (s.key ? [s.key] : []))], shown = keys.slice(0, left), more = keys.length - shown.length;
+    left -= shown.length;
+    if (!keys.length) return `page "${p.path}" has no section keys`;
+    return `page "${p.path}" has ${shown.length ? quotedList(shown) + (more ? ` and ${more} more` : "") : `${more} more`}`;
+  }).join("; ");
+}
 function tooBig(): never { throw new SiteBuildError("the site is larger than its byte limit"); }
 function tooManyMedia(): never { throw new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`); }
 const needsRebuild = (why: string) => new SiteWriteError(`${SITE_NEEDS_REBUILD.message}: ${why}. ${SITE_NEEDS_REBUILD.detail}`, "needs_rebuild");
@@ -321,10 +335,10 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
   const find = (key: string) => {
     const holders = [...fragments.values()].filter((f) => f.section?.key === key);
     if (holders.length > 1) fail(`key "${key}" is used by ${holders.length} sections (pages ${[...new Set(holders.map((h) => spec.pages[h.pi]!.path))].map((p) => `"${p}"`).join(", ")}); rebuild the whole site to give each section its own key`, "duplicate_key");
-    if (!holders.length) fail(`no section ${key} in this site; build the whole site with it first`, "no_section");
+    if (!holders.length) fail(usedKeys.size ? `no section "${key}" in this site: ${sectionsListed(spec.pages)}` : `no section "${key}": the sections of this site have no keys; build the whole site with keys first`, "no_section");
     return holders[0]!;
   };
-  const pageIndex = (path: string) => { const pi = spec.pages.findIndex((p) => p.path === path); if (pi < 0) fail(`no page ${path}`, "bad_page"); return pi; };
+  const pageIndex = (path: string) => { const pi = spec.pages.findIndex((p) => p.path === path); if (pi < 0) fail(`no page "${path}": ${pagesListed(spec)}`, "bad_page"); return pi; };
   const position = (p: SitePosition, pi: number): (() => CandidatePosition) => {
     if ("at" in p) return () => ({ at: p.at });
     const label = "afterLabel" in p ? p.afterLabel : "beforeLabel" in p ? p.beforeLabel : null;

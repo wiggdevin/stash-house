@@ -2,7 +2,7 @@ import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, isSiteP
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
-import { ToolError } from "../errors";
+import { ToolError, webRefusal } from "../errors";
 import { isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
 import { writeMark, writtenByOthers } from "../write-marks";
@@ -190,8 +190,8 @@ export async function apiFetch(ctx: ToolContext, path: string, init?: RequestIni
 async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code: typeof body?.code === "string" ? body.code : undefined, status: res.status } });
+    const { message: msg, code } = webRefusal(body, res.status);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code, status: res.status } });
   }
   return { body: body as T, status: res.status };
 }
