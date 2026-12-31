@@ -1261,13 +1261,19 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (groups.length) pad.top = Math.max(pad.top, 100);
     setVp(rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 });
   };
-  const focusNodes = (ids: readonly string[]) => {
-    const want = new Set(ids), found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? [])] as unknown as CanvasItemNode[];
-    if (!found.length) return;
-    setSelected(found.map((n) => n.id));
-    const frame = found.length === 1 ? frameOf([found[0]!.id]) : null;
-    setVp(fitViewport(contentRect(found), size, frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false)));
+  // A group is not a node: show its outline, and select what is in it.
+  const focusOn = (ids: readonly string[], select = true) => {
+    const want = new Set(ids), shown = groups.filter((g) => want.has(g.id));
+    const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? [])] as unknown as CanvasItemNode[];
+    if (!found.length && !shown.length) return null;
+    const picked = [...new Set([...found.map((n) => n.id), ...shown.flatMap((g) => g.memberIds)])];
+    if (select) setSelected(picked);
+    const frame = found.length === 1 && !shown.length ? frameOf([found[0]!.id]) : null, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
+    if (shown.length) pad.top = Math.max(pad.top, 100);
+    setVp(fitViewport(contentRect([...found, ...shown.map((g) => g.bounds)]), size, pad));
+    return { focused: [...found, ...shown].map((n) => n.id), selected: select ? picked : sel };
   };
+  const focusNodes = (ids: readonly string[]) => { focusOn(ids); };
   const focusNodesStable = useCallback((ids: readonly string[]) => cbRef.current.focusNodes(ids), []);
   const pickLayer = useCallback((id: string) => cbRef.current.pick(id), []);
   const cardEdit = useCallback((what: string, fn: () => void) => cbRef.current.step(what, fn), []);
@@ -1561,20 +1567,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (cmd.select === true) setSelected([]);
         return { ok: true, result: { focused: [], selected: cmd.select === true ? [] : sel } };
       }
-      const want = new Set(cmd.ids);
-      const found = [
-        ...nodes.filter((n) => want.has(n.id)),
-        ...cmd.ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? []),
-      ] as unknown as CanvasItemNode[];
-      if (!found.length) return { ok: false, error: "No matching nodes found on canvas" };
-      const foundIds = found.map((n) => n.id);
-      if (cmd.select === false) {
-        const frame = found.length === 1 ? frameOf([found[0]!.id]) : null;
-        setVp(fitViewport(contentRect(found), size, frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false)));
-      } else {
-        focusNodes(foundIds);
-      }
-      return { ok: true, result: { focused: foundIds, selected: cmd.select === false ? sel : foundIds } };
+      const result = focusOn(cmd.ids, cmd.select !== false);
+      return result ? { ok: true, result } : { ok: false, error: "No matching nodes or groups found on canvas" };
     }
 
     if (cmd.type === "set_viewport") {

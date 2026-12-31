@@ -20,6 +20,30 @@ beforeEach(() => { stubFetch(); });
 afterEach(() => { cleanup(); document.body.innerHTML = ""; vi.unstubAllGlobals(); delete window.stash; });
 
 describe("CanvasHost core, selection, focus, kits, and window.stash API", () => {
+  it("focus_nodes shows a group by its id and selects what is in it", () => {
+    const doc = createCanvasDoc(), a = placeCard(doc, 20_000, 20_000), b = placeCard(doc, 20_400, 20_000), alone = placeCard(doc, 0, 0);
+    const g = groupNodes(doc, [a, b], "Sources", LOCAL);
+    renderHost(doc);
+    const ask = (command: object) => {
+      const respond = vi.fn();
+      act(() => { window.dispatchEvent(new CustomEvent("stash:client-command", { detail: { command, commandId: "c", respond } })); });
+      return respond.mock.calls[0]![0];
+    };
+    pickNode(`canvas-node-${alone}`);
+    // Showing it moves the view and leaves the selection alone.
+    expect(ask({ type: "focus_nodes", ids: [g], select: false })).toEqual({ ok: true, result: { focused: [g], selected: [alone] } });
+    expect([a, b].map((id) => !!screen.queryByTestId(`canvas-node-${id}`))).toEqual([true, true]);
+    ask({ type: "set_viewport", x: 0, y: 0, zoom: 1 });
+    expect(screen.queryByTestId(`canvas-node-${a}`)).toBeNull();
+    const out = ask({ type: "focus_nodes", ids: [g] });
+    expect(out).toMatchObject({ ok: true, result: { focused: [g] } });
+    expect([...out.result.selected].sort()).toEqual([a, b].sort());
+    expect([a, b].map(isSelected)).toEqual([true, true]);
+    // A card and a group together, and an id that is on neither list.
+    expect(ask({ type: "focus_nodes", ids: [alone, g, "gone"] }).result.focused).toEqual([alone, g]);
+    expect(ask({ type: "focus_nodes", ids: ["gone"] })).toEqual({ ok: false, error: "No matching nodes or groups found on canvas" });
+  });
+
   it("renders/culls nodes, switches LOD, clips overflow, handles Delete/focus/hotkey-boundary/SelectAll, and drags", async () => {
     const doc = createCanvasDoc();
     const near = placeCard(doc, 0, 0), far = placeCard(doc, 50_000, 50_000);
