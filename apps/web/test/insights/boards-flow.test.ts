@@ -6,7 +6,7 @@ import { fixtureScope } from "../fixture-store";
 import { fakeOllama, syntheticImage } from "./fake-ollama";
 import { saver, URL_BASE, useInsightHome } from "./flow-kit";
 
-// The first test analyses fifteen pictures: about four seconds beside the other files. Past the default five it would be
+// The first test analyses seventeen pictures: about four seconds beside the other files. Past the default five it would be
 // cut off with its work still running, and that work then changes the counts in the tests after it.
 vi.setConfig({ testTimeout: 60_000 });
 useInsightHome("boards");

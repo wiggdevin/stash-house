@@ -11,7 +11,7 @@ const N = 3500, DIM = 768, RUNS = 25;
 // 50 ms is the promise on the Mac that runs the app. A shared CI machine is slower and unsteady, so there the same
 // checks only catch a listing that has become several times slower.
 const BUDGET_MS = process.env.CI ? 150 : 50;
-// Each test repeats its listings a few hundred times, and measures again for up to 15 s per listing that is over its limit.
+// Each test repeats its listings a few hundred times, and measures a listing that is over its limit again.
 const TEST_MS = 150_000;
 const home = mkdtempSync(join(dirname(process.env.STASH_DB!), "a7-library-"));
 const hex = (i: number) => ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, "0");
@@ -62,7 +62,8 @@ afterAll(() => vi.unstubAllEnvs());
 
 describe("A7: enriched listings cost at most 50 ms p95 more than plain ones", () => {
   it("measures plain, then enriched, in one process", async () => {
-    const plain = Object.fromEntries(Object.entries(scenarios).map(([k, f]) => [k, p95(f)]));
+    // The lowest of three: a busy moment here would raise the plain figure, and with it what the enriched one may cost.
+    const plain = Object.fromEntries(Object.entries(scenarios).map(([k, f]) => [k, Math.min(p95(f), p95(f), p95(f))]));
     seedInsights();
     const cold = performance.now(); scenarios.similar!(); const coldSimilar = performance.now() - cold;
     const enriched: Record<string, number> = {};

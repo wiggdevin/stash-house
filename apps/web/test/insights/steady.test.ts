@@ -1,20 +1,19 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { steadyWithin } from "./steady";
+import { IN_A_ROW, steadyWithin, TRIES } from "./steady";
 
-describe("steadyWithin: a speed limit that other work on the machine cannot fail", () => {
-  const from = (figures: number[]) => { let i = 0; return { measure: () => figures[Math.min(i++, figures.length - 1)]!, times: () => i }; };
+describe("steadyWithin: a speed limit on a busy machine", () => {
+  const run = async (figure: (i: number) => number) => { let i = 0; const ms = await steadyWithin(50, () => figure(i++), 0); return { ms, times: i }; };
   it("measures once when the first figure is within the limit", async () => {
-    const m = from([30, 10]);
-    expect([await steadyWithin(50, m.measure, { waitMs: 1 }), m.times()]).toEqual([30, 1]);
+    expect(await run(() => 30)).toEqual({ ms: 30, times: 1 });
   });
-  it("measures again after a busy moment", async () => {
-    const m = from([348, 90, 28]);
-    expect([await steadyWithin(50, m.measure, { waitMs: 1 }), m.times()]).toEqual([28, 3]);
+  it("passes once a busy moment is over, with the slowest of the figures it passed on", async () => {
+    expect(await run((i) => [348, 90, 28, 31, 29][i]!)).toEqual({ ms: 31, times: 2 + IN_A_ROW });
   });
-  it("still reports code that is over the limit every time", async () => {
-    const m = from([70, 64, 66]);
-    expect(await steadyWithin(50, m.measure, { forMs: 60, waitMs: 1 })).toBe(64);
-    expect(m.times()).toBeGreaterThan(2);
+  it("fails code that is over the limit every time", async () => {
+    expect(await run(() => 70)).toEqual({ ms: 70, times: 1 + TRIES });
+  });
+  it("fails a slowdown that comes and goes", async () => {
+    expect(await run((i) => (i % 3 === 0 ? 85 : 30))).toEqual({ ms: 85, times: 1 + TRIES });
   });
 });
