@@ -571,3 +571,20 @@ export function judgeDiff(a, b) {
 /** The single exit rule: any recorded failure is exit 1. (Setup errors, thrown as BenchError, are exit 2.) */
 export const exitFor = (failures) => (failures.length ? 1 : 0);
 export const formatFailures = (failures) => failures.map((f) => `  [${f.kind}] ${f.where}: ${f.detail}`).join("\n");
+
+/**
+ * One vitals record from several loads of a page: each number is the median. A load that did not pass
+ * (an error, an extra document, a route change) is returned as it is, so it is judged, not averaged away.
+ */
+export function medianVitals(loads, base) {
+  const bad = loads.find((v) => v.error || v.landed || (v.docs && v.docs.length !== 1) || v.status !== loads[0].status);
+  if (bad) return bad;
+  const out = { ...loads[0] };
+  for (const [k, v] of Object.entries(out)) {
+    if (k === "status" || typeof v !== "number") continue;
+    const xs = loads.map((r) => r[k]).filter((x) => typeof x === "number").sort((a, b) => a - b);
+    // A number missing from any load stays missing.
+    out[k] = xs.length === loads.length ? xs[Math.floor((xs.length - 1) / 2)] : null;
+  }
+  return out;
+}

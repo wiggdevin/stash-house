@@ -149,7 +149,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
     }
     let vitalsPages = null, vitals = null;
     if (wantVitals) {
-      const vt = pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"));
+      const vt = only ? pageT.filter((t) => targets.includes(t)) : pageT;
       vitalsPages = vt.map((t) => t.name);
       const ok = (path, code) => codeOk(code, allowedCodes(path, deps.env));
       // A load that failed keeps only its status and error: no timings from an error page or a redirect.
@@ -169,7 +169,7 @@ async function cmdRun(deps, { label, only, vitals: wantVitals }) {
   const md = table(report.results.map((r) => ({ ...r, route: r.name })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
   writeFileSync(join(dir, "table.md"), md);
   deps.out("\n" + md);
-  if (report.vitals) deps.out(table(report.vitals, ["name", "status", "ttfb", "fcp", "lcp", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes", "error"]));
+  if (report.vitals) deps.out(table(report.vitals, ["name", "status", "ttfb", "fcp", "lcp", "load", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes", "error"]));
   return finish(deps, "run", judge(report));
 }
 
