@@ -324,7 +324,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
     try {
       const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
       const current = { url: location.href, index: previous ? 1 : 0 };
-      vi.stubGlobal("navigation", { currentEntry: current, entries: () => (previous ? [{ url: new URL(previous, location.href).href }, current] : [current]) });
+      vi.stubGlobal("navigation", Object.assign(new EventTarget(), { currentEntry: current, entries: () => (previous ? [{ url: new URL(previous, location.href).href }, current] : [current]) }));
       mountMeasured();
       const back = screen.getByRole("link", { name: "Back to library" });
       expect([back.getAttribute("href"), screen.getByRole("link", { name: "Canvases" }).getAttribute("href")]).toEqual(["/w/team", "/w/team/canvas"]);

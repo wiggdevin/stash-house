@@ -37,6 +37,14 @@ async function readWithNamedTool(cut: string, doc: ReturnType<typeof createCanva
 }
 
 describe("reference fields & digest cut notes", () => {
+  it("names every canvas reference the detailed rows leave out, so none is hidden", async () => {
+    const all = ids(60), entries = all.map((itemId, i) => ({ nodeId: `syn-${i}`, itemId, createdBy: "local-user", groupId: "g", groupName: i < 30 ? "Phones" : "Cards" }));
+    const { digest, chip } = await buildInspiration(fixtureScope(), req([]), { agentOrigin: "agent:chat", readCanvas: async () => entries });
+    expect(digest!.items.length).toBeLessThan(all.length);
+    expect([...digest!.items, ...digest!.more!].map((x) => x.id).sort()).toEqual([...all].sort());
+    expect([chip.count, chip.total, digest!.more!.at(-1)!.group]).toEqual([all.length, all.length, "Cards"]);
+    expect(digest!.note).toContain("`more` names"); expect(digest!.note).not.toContain("The digest shows");
+  });
   it("carries role/note/group, focuses selected groups, drops notes before rows under escaped DIGEST_MAX_CHARS, and reads real doc refs", async () => {
     const [a, b, c] = ids(3);
     const entries = [

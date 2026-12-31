@@ -14,7 +14,7 @@ writeFileSync(join(library, "library.json"), JSON.stringify({ version: 1, genera
 process.env.STASH_DATA_HOME = library;
 
 const { buildUserItem, getIdentityStore, getStore, MakeStore } = await import("@stash/data");
-const { colorFamily, RECENT_LOOKS_RULE, recentLooks } = await import("@/agent-server/recent-looks");
+const { ASKS_NEW_SITE, colorFamily, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE } = await import("@/agent-server/recent-looks");
 const { settleJobs } = await import("@/agent-server/state");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
 const chat = await import("@/app/api/agent/chat/route");
@@ -37,7 +37,7 @@ const send = async (message: string) => {
   process.env.STASH_CLAUDE_BIN = FAKE("ok");
   await ndjson(await chat.POST(post("/api/agent/chat", { scope: { type: "library" }, message, context: { surface: "library", selectedNodeIds: [], itemIds: [] } }))).rest();
   const run = readRuns(dir).at(-1)!;
-  return { looks: parseBlock(run.stdin).recentLooks, system: systemArg(run.argv) };
+  return { looks: parseBlock(run.stdin).recentLooks, pictures: parseBlock(run.stdin).recentPictures, system: systemArg(run.argv) };
 };
 
 describe("the looks of the sites made last", () => {
@@ -99,6 +99,25 @@ describe("the looks of the sites made last", () => {
     expect(recentLooks(scope)?.shared).toEqual(["green in 3 of 6"]);
     for (const title of ["Mine 2", "Mine 3"]) site(title, ["#1F4FD8"]);
     expect(recentLooks(scope)?.sites.map((s) => s.name)).toEqual(["Mine 3", "Mine 2", "Mine", "Clock", "Pool", "New 3"]);
+  });
+});
+
+describe("the pictures of the sites made last", () => {
+  it("names them to a new site only, and asks for references only when there are some", async () => {
+    const used = makes.ensure({ canvasId: "looks", frameId: "f_pictures", makeType: "site", title: "Pictures" });
+    makes.update(used.id, { spec: { pages: [{ html: '<img src="stash:u_tiger#cover">' }] } }, { bumpRev: true });
+    expect(recentPictures(scope)).toEqual(["u_tiger"]);
+    const fresh = await send("design a website for a bakery");
+    expect(fresh.pictures).toEqual(["u_tiger"]);
+    expect(fresh.system).toContain(RECENT_PICTURES_RULE);
+    expect(fresh.system).not.toContain(REFERENCES_RULE);
+    const other = await send("how many images do I have?");
+    expect([other.pictures, other.system.includes(RECENT_PICTURES_RULE)]).toEqual([undefined, false]);
+  }, 20_000);
+
+  it("knows a request for a page of its own from a change to the one already built", () => {
+    for (const m of ["create a new and exciting landing page that is unique", "redesign it from the canvas", "start over"]) expect(ASKS_NEW_SITE.test(m), m).toBe(true);
+    for (const m of ["make the heading bigger", "the news section is too long"]) expect(ASKS_NEW_SITE.test(m), m).toBe(false);
   });
 });
 

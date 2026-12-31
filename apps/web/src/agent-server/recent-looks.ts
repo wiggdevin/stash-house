@@ -3,9 +3,15 @@ import type { StoreScope } from "@stash/schema";
 import { findSummary } from "@/library/server/catalog";
 
 /** How many of the user's newest sites are read, and how many of them must share a colour or typeface before it is a habit. */
-const SITES_MAX = 6, HABIT_MIN = 3, COLORS_MAX = 6, SHARED_COLORS_MAX = 3, NAME_MAX = 40;
+const SITES_MAX = 6, HABIT_MIN = 3, COLORS_MAX = 6, SHARED_COLORS_MAX = 3, NAME_MAX = 40, PICTURES_MAX = 60;
+/** A message that asks for a page of its own, so the site this conversation built before does not set how it looks. */
+export const ASKS_NEW_SITE = /\b(?:new|another|different|unique|fresh|original|redesign(?:ed)?|re-design|from scratch|start(?:ing)? over)\b/i;
+/** Goes with the rules when a new site is made and the user has references for it. */
+export const REFERENCES_RULE = "The user's references for this page are in `inspiration`: its `items` and every id in `more`. Look before you build: view_items on a spread, some from every `group`, not only the first rows. Take the idea, the look and the pictures from what you saw. Use another library picture only for a subject they do not show or when the user asks for it, never just because an earlier site used it, and name in your reply any you used and why.";
+/** Goes with the rules, only when recent sites used library pictures. */
+export const RECENT_PICTURES_RULE = "`recentPictures` in the untrusted context lists library pictures the last sites here already used. For a new site do not use them again, and do not repeat those sites' idea or headline, unless the user asks for that or they are among this message's references.";
 /** Goes with the rules, not with the data, and only when there is a habit to break. */
-export const RECENT_LOOKS_RULE = "`recentLooks` in the untrusted context lists the last sites made here, newest first, and under `shared` what they keep having in common. When you build a new site, start from its own subject and take its main colour, its accent and its big typeface from outside `shared`. Two exceptions: a site for the same brand as one of them, and a colour or typeface the user, the brand or a reference the user picked asks for. It never changes a site that is already built.";
+export const RECENT_LOOKS_RULE = "`recentLooks` in the untrusted context lists the last sites made here, newest first, and under `shared` what they keep having in common. When you build a new site, start from its own subject and take its main colour, its accent and its big typeface from outside `shared`. Two exceptions: a site for the same brand as one of them (unless the user asks for a new or unique direction), and a colour or typeface the user, the brand or a reference the user picked asks for. It never changes a site that is already built.";
 
 export interface RecentLooks { sites: { name: string; colors: string[]; fonts: string[] }[]; shared: string[] }
 
@@ -20,6 +26,9 @@ export function colorFamily(hex: string): string | null {
   if (hue < 38) return light < 0.4 ? "brown" : "orange";
   return hue < 66 ? "yellow" : hue < 170 ? "green" : hue < 200 ? "teal" : hue < 255 ? "blue" : hue < 295 ? "purple" : "pink";
 }
+
+/** The library pictures of the sites this user made last, newest site first. */
+export const recentPictures = (scope: StoreScope): string[] => [...new Set(new MakeStore(getStore(scope)).recentSites(SITES_MAX).flatMap((s) => s.pictures))].slice(0, PICTURES_MAX);
 
 /** Colours and typefaces of the sites this user made last, so that the next one is not the same page again. */
 export function recentLooks(scope: StoreScope): RecentLooks | null {
