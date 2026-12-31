@@ -42,7 +42,9 @@ const SITE_READ = "only if user selected the site frame or you built it; else as
 interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; /** The part to ask for with a motion window, on a still of an item that also has a film of it. */ recording?: string; longPage?: LongPage & { shownStops?: number[] }; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
 interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string; again?: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
-interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string; again?: string }[]; }
+interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string; again?: string }[]; /** Rendering failed and the look showed nothing, so it was given back. */ notCounted?: true; }
+/** Failed looks a run gets back. After these a page that never renders costs looks again, so a run cannot try it for ever. */
+const VIEW_FREE_RETRIES = 2;
 interface FrameViewDeps { read?: (canvasId: string, frameId: string) => Promise<FrameSnapshot | null>; render?: typeof renderPage; mediaBytes?: (run: LiveRun, snap: FrameSnapshot) => number; }
 
 const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -398,9 +400,10 @@ export async function viewFrames(
   const reviews = siteReviews(run), review = !timesMs && frameIds.length === 1 ? reviews.frames.get(frameIds[0]!) : undefined;
   // A closer look goes wherever the first screen may: a site this run wrote, or one it was given to read.
   if (siteView && !review && (timesMs || frameIds.length !== 1 || !(run.siteReads?.has(frameIds[0]!) || run.canvasSiteReads))) throw new AgentHttpError(400, "site requires one site without timesMs: a selected one, or one built or changed in this chat");
+  let reserved = false, failed = false;
   if (!timesMs && (run.views ?? 0) >= VIEW_MAX_CALLS && reviews.used < SITE_REVIEW_VIEWS && reviews.frames.size) {
-    reviews.used++;
-    if (!await builtThisRun(run, frameIds, canvasId, reviews.frames, deps.read ?? readFrame)) { reviews.used--; countView(run); }
+    reviews.used++; reserved = true;
+    if (!await builtThisRun(run, frameIds, canvasId, reviews.frames, deps.read ?? readFrame)) { reviews.used--; reserved = false; countView(run); }
     assertActive(run, signal);
   } else countView(run);
   const deadline = AbortSignal.timeout(VIEW_FRAME_CALL_MS), stop = stopSignal(deadline, run, signal);
@@ -468,6 +471,7 @@ export async function viewFrames(
     } catch (e) {
       assertActive(run, signal);
       if (e instanceof ExportUnavailableError) throw new AgentHttpError(503, "no headless browser on this machine to render frames");
+      failed = true;
       if (e instanceof ExportBusyError || e instanceof SnapshotLimitError) skip(`the renderer is busy, so ${NOT_SEEN}`, "Try again in a moment");
       else skip(deadline.aborted ? `the render ran out of time, so ${NOT_SEEN}`
         : e instanceof ExportLimitError ? `it could not be rendered (${e.message.slice(0, 120)}), so ${NOT_SEEN}` : `it could not be rendered, so ${NOT_SEEN}`);
@@ -475,10 +479,15 @@ export async function viewFrames(
     }
     assertActive(run, signal);
     const accepted = acceptJpeg(jpeg, bytes, (whole ? SHEET_SIDE : VIEW_MAX_SIDE) + 1);
-    if (accepted === "invalid") { skip(`the render came back empty or invalid, so ${NOT_SEEN}`); continue; }
+    if (accepted === "invalid") { failed = true; skip(`the render came back empty or invalid, so ${NOT_SEEN}`); continue; }
     if (accepted === "cap") { skip(`${FULL}, so ${NOT_SEEN}`, AGAIN); continue; }
     bytes = accepted.bytes;
     out.images.push({ frameId, ...(facts ? { site: facts } : {}), ...(timesMs ? { frameTimesMs: timesMs } : {}), name: snap.frame.name, width: accepted.width, height: accepted.height, mimeType: "image/jpeg", data: accepted.data });
+  }
+  if (failed && !out.images.length && (run.freeLooks ?? 0) < VIEW_FREE_RETRIES) {
+    run.freeLooks = (run.freeLooks ?? 0) + 1;
+    if (reserved) reviews.used--; else run.views = Math.max(0, (run.views ?? 1) - 1);
+    out.notCounted = true;
   }
   return out;
 }

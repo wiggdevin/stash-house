@@ -96,7 +96,7 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
     await expect(viewFrames(capRun, ["f1"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
     await expect(viewItems(scope, capRun, [{ itemId: "x" }], async () => new Uint8Array())).rejects.toMatchObject({ status: 429 });
 
-    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy"), again: "Try again in a moment" }] });
+    expect(await viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportBusyError("busy"); } })).toEqual({ images: [], skipped: [{ frameId: "f1", reason: expect.stringContaining("busy"), again: "Try again in a moment" }], notCounted: true });
     await expect(viewFrames(mkRun(), ["f1"], ORIGIN, { read: deps.read, render: async () => { throw new ExportUnavailableError("none"); } })).rejects.toMatchObject({ status: 503 });
 
     const snaps: Record<string, ReturnType<typeof frame>> = {
@@ -247,6 +247,25 @@ describe("POST /api/agent/view { frames }, site read grants & peer sites", () =>
     expect(siteReviews(run).used).toBe(0);
     for (let i = 0; i < SITE_REVIEW_VIEWS; i++) expect((await viewFrames(run, ["built", "scan", "more"], ORIGIN, deps)).images.map((x) => x.frameId)).toEqual(["built", "scan", "more"]);
     await expect(viewFrames(run, ["scan"], ORIGIN, deps)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it("gives back a look that failed to render, twice at most, and none that showed something or asked for nothing it can show", async () => {
+    const read = async (_c: string, id: string) => (id === "gone" ? null : frame(id)), crash = async () => { throw new ExportLimitError("export timed out"); };
+    const look = async (run: LiveRun, render: () => Promise<Awaited<ReturnType<typeof ok>>>, ids = ["f1"]) => [(await viewFrames(run, ids, ORIGIN, { read, render, mediaBytes: () => 0 })).notCounted, run.views, siteReviews(run).used];
+    const run = mkRun();
+    expect(await look(run, ok)).toEqual([undefined, 1, 0]);
+    expect(await look(run, crash, ["gone"])).toEqual([undefined, 2, 0]);
+    let n = 0;
+    expect(await look(run, async () => (n++ ? crash() : ok()), ["f1", "f2"])).toEqual([undefined, 3, 0]);
+    for (let i = 0; i < 2; i++) expect(await look(run, crash)).toEqual([true, 3, 0]);
+    expect(await look(run, crash)).toEqual([undefined, 4, 0]);
+    // One of the looks kept for the run's own site goes back to that count.
+    const makes = new MakeStore(getStore(scope)), id = makes.ensure({ canvasId: "c1", frameId: "kept", makeType: "site", title: "Kept" }).id;
+    makes.update(id, {}, { bumpRev: true });
+    const own = mkRun(); own.views = VIEW_MAX_CALLS; siteReviews(own).frames.set("kept", { makeId: id, rev: 1 });
+    const deps = { read: async () => frame("kept", { makeType: "site", makeId: id } as Partial<FrameNode>), render: crash, mediaBytes: () => 0 };
+    expect((await viewFrames(own, ["kept"], ORIGIN, deps)).notCounted).toBe(true);
+    expect([own.views, siteReviews(own).used]).toEqual([VIEW_MAX_CALLS, 0]);
   });
 
   it("renders live canvas frames, skips non-motion timed views, and enforces 403/400/429 denials before reading", async () => {
