@@ -297,6 +297,7 @@ describe.skipIf(!chromium)("scroll runtime patches 1-6 & effects (headless Chrom
     it("asks for a section that itself moves, and for nothing on a spotlight-only page", async () => {
       await using({ ask: "granted", body: `<!doctype html><section id="s" data-sc-tilt="4" style="height:300px">Scene</section>` }, async ({ asked }) => expect(await asked("s")).toBe(1));
       await using({ ask: "granted", body: `<!doctype html><header id="s" data-stash-section="top" style="height:300px"><p data-sc-tilt="4">Scene</p></header><section id="o" style="height:200px"><p data-sc-tilt="0">Still</p></section>` }, async ({ asked }) => expect([await asked("o"), await asked("s")]).toEqual([0, 1]));
+      await using({ ask: "granted", body: `<!doctype html><section><p id="s" data-sc-tilt="4" style="height:200px">Scene</p><section id="o" style="height:240px">Still</section></section>` }, async ({ asked }) => expect([await asked("o"), await asked("s")]).toEqual([0, 1]));
       const spot = `<!doctype html><section id="s" data-sc-spotlight style="height:300px">Scene</section>`;
       await using({ ask: "granted", body: spot }, async ({ asked }) => expect(await asked("s")).toBe(0));
       await using({ body: spot }, async ({ tab }) => expect(await tab.evaluate("window.sensors")).toBe(0));

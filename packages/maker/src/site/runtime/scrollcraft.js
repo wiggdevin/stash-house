@@ -1304,10 +1304,10 @@
       if (calm.addEventListener) calm.addEventListener('change', onCalm);
       // An iPhone asks its owner first, and only from a tap: one on a moving section, never on a control. The sections
       // listen themselves, because an iPhone sends no click to the window for a tap on plain text.
-      var sections = [];
+      var sections = [], SECTION = '[data-stash-section], [data-sc-act], section';
       function onTap(e) {
         var el = e.target;
-        if (!e.isTrusted || calm.matches || !el || !el.closest || el.closest('a,button,input,select,textarea,label,summary,video[controls],[role="button"],[role="link"]')) return;
+        if (!e.isTrusted || calm.matches || !el || !el.closest || (el.closest(SECTION) || this) !== this || el.closest('a,button,input,select,textarea,label,summary,video[controls],[role="button"],[role="link"]')) return;
         deaf();
         D.requestPermission().then(function (answer) { if (answer === 'granted') listen(); }, function () {});
       }
@@ -1318,7 +1318,7 @@
       stopLean = function () { deaf(); level(); if (calm.removeEventListener) calm.removeEventListener('change', onCalm); };
       if (typeof D.requestPermission !== 'function') { listen(); return; }
       for (var i = 0; i < parts.length; i++) {
-        var part = parts[i].el.closest('[data-stash-section], [data-sc-act], section') || parts[i].el;
+        var part = parts[i].el.closest(SECTION) || parts[i].el;
         if (sections.indexOf(part) !== -1) continue;
         sections.push(part);
         part.style.webkitTapHighlightColor = 'transparent';

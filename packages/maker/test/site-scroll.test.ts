@@ -181,6 +181,9 @@ describe("pages with movement that follows the pointer", () => {
     const b = await stored(() => true), edit = (tag: string, name: "data-sc-magnet" | "data-sc-cue", value: string) => b.change([{ op: "scroll", page: "index", stashId: b.id(0, tag), name, value }]);
     await expect(edit("h2", "data-sc-magnet", "0.3")).rejects.toThrow(/removed by the sanitizer/);
     await expect(edit("h2", "data-sc-cue", "0 0.5")).rejects.toThrow(/cannot share one element/);
+    const h2 = { op: "scroll" as const, page: "index", stashId: b.id(0, "h2") }, both = [{ ...h2, name: "data-sc-tilt" as const, value: "4" }, { ...h2, name: "data-sc-cue" as const, value: "0 0.5" }];
+    await expect(b.change(both)).rejects.toThrow(/cannot share one element/);
+    await expect(b.change([...both].reverse())).rejects.toThrow(/cannot share one element/);
     const clash = (page: string) => page.replace(' data-sc-tilt="5"', ' data-sc-tilt="5" data-sc-cue="0 0.5"');
     const old = { spec: { ...spec, pages: spec.pages.map((p) => ({ ...p, sections: p.sections.map((s) => ({ ...s, html: clash(s.html) })) })) }, bindings: b.out.bindings, current: b.current.map((p) => ({ ...p, html: clash(p.html) })) };
     verifySiteBase(old);
