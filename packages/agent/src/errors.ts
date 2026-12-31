@@ -44,7 +44,7 @@ function badInputDetail(detail: unknown): string {
   // brackets and control characters go first, so taking them out cannot put together a phrase the later steps look for.
   // Quoted words stay when they are one plain word; the last two keep a detail from reading as the MCP SDK's own refusal in the log.
   return text.replace(/[{}[\]\u0000-\u001f\u007f]+/g, " ").replace(/"([^"]*)"/g, (all, word: string) => (/^[\w./-]{1,60}$/.test(word) ? all : '"…"'))
-    .replace(/input validation error/gi, "invalid input").replace(/ at (?!(?:most|least)\b)(?=[\w.])/g, " at: ").trim().slice(0, 200);
+    .replace(/input validation error/gi, "invalid input").replace(/ at(?= (?!(?:most|least)\b)[\w.])/g, " at:").trim().slice(0, 200);
 }
 /**
  * What a refused web API call says: the route's own message, and for a "bad input" which input it was, so the next

@@ -93,6 +93,17 @@ describe("why a tool failed", () => {
       expect(out.text).toContain("bad input (unknown cover item");
       for (const got of [live, describeFailure("update_board", out.text)]) expect(got).toEqual({ code: "invalid_input", status: 400, reason: "Invalid tool input" });
     }
+    // every run of up to five of the pieces that could put such a phrase together
+    const pieces = ["at", " ", "[", "\"", "boardId", "Input validation", "error", "this run did not start that job"], wrong: string[] = [];
+    const tryAll = (text: string, left: number) => {
+      const r = webRefusal({ error: "bad input", detail: `x ${text}; y` }, 400), failure = { code: r.code, status: 400 };
+      for (const got of [describeFailure("update_board", { ...failure, message: r.message }), describeFailure("update_board", markFailure(r.message, failure))]) {
+        if (got.code !== "invalid_input" || got.status !== 400 || got.reason !== "Invalid tool input") wrong.push(text);
+      }
+      if (left) for (const p of pieces) tryAll(text + p, left - 1);
+    };
+    tryAll("", 5);
+    expect(wrong).toEqual([]);
     const say = (detail: unknown, code?: string) => webRefusal({ error: "bad input", detail, code }, 400);
     expect(say([{ code: "unrecognized_keys", keys: ["preview-image"], path: ["payload"], message: "x" }]).message).toBe('bad input (payload: does not take "preview-image")');
     expect(say("at most 50 params, give at least one").message).toBe("bad input (at most 50 params, give at least one)");
