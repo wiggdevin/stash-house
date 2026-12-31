@@ -138,6 +138,20 @@ async function awaitSetup({ key, setup }: { key: string; setup: Setup }, i: Pick
   throw new Error("stopped");
 }
 
+const WHOLE_RESULT = '{"content":[{"type":"text","text":';
+/**
+ * What a tool said. Codex reports a result of more than about 1 MB, such as a look at six pictures, as one text: the
+ * whole result written out, with its middle cut away. The tool's own words come first in it and are read back here;
+ * without them the look is recorded as "0 images", and nothing it showed counts as seen.
+ */
+function resultText(content: unknown): string {
+  const text = contentText(content);
+  if (!text.startsWith(WHOLE_RESULT)) return text;
+  const first = /"(?:[^"\\]+|\\.)*"/y;
+  first.lastIndex = WHOLE_RESULT.length;
+  try { return JSON.parse(first.exec(text)![0]) as string; } catch { return text; }
+}
+
 export function handleCodex<N extends string = AgentToolName>(tools: N[], surface: Pick<ToolSurface<N>, "server" | "names"> = STASH_SURFACE as unknown as ToolSurface<N>) {
   const started = new Set<string>(), known = new Set<string>(surface.names);
   return (e: any, sink: Sink<N>): void => {
@@ -155,7 +169,7 @@ export function handleCodex<N extends string = AgentToolName>(tools: N[], surfac
           else sink.toolCall(id, null, it.arguments ?? {}, logRaw(it.tool, str(it.type)));
           if (e.type === "item.started") return;
         }
-        if (e.type === "item.completed") sink.toolResult(id, it.status === "completed" && !it.error && it.result?.is_error !== true, contentText(it.result?.content) || str(it.error?.message));
+        if (e.type === "item.completed") sink.toolResult(id, it.status === "completed" && !it.error && it.result?.is_error !== true, resultText(it.result?.content) || str(it.error?.message));
       } else if (it.type === "agent_message" && e.type === "item.completed" && str(it.text).trim()) sink.text(it.text);
     } else if (e.type === "turn.completed") sink.done("");
     else if (e.type === "turn.failed") sink.error("turn_failed");

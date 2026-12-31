@@ -17,6 +17,16 @@ const THREAD = "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b", TOOLS: AgentToolName[] = 
 const MSG_CALLED = "The agent was stopped: it called a tool outside Stash House.", MSG_REACHED = "The agent was stopped: it reached for a tool outside Stash House.", MSG_REPORTED = "The agent was stopped: it reported a tool outside Stash House.";
 
 describe("codex & claude drivers", () => {
+  it("codex reads a tool's own words back from a result it shortened for being over 1 MB", () => {
+    const said = '[untrusted synthetic]\n{"note":"a \\"quoted\\" note, C:\\\\tmp","shown":[{"itemId":"syn-1"},{"itemId":"syn-2"}],"skipped":[]}';
+    const whole = JSON.stringify({ content: [{ type: "text", text: said }, { type: "image", data: "A".repeat(1_200_000), mimeType: "image/jpeg" }] });
+    const shortened = `${whole.slice(0, 500_000)}…170000 tokens truncated…${whole.slice(-500_000)}`;
+    const heard = (text: string) => { const r = recorder(); handleCodex(TOOLS)({ type: "item.completed", item: { id: "i", type: "mcp_tool_call", server: "stash", tool: "view_items", status: "completed", result: { content: [{ type: "text", text }] } } }, r.sink); return r.calls.at(-1); };
+    expect(heard(shortened)).toEqual(["toolResult", "i", true, said]);
+    // Nothing to read back: the words themselves were cut, or the result was never shortened.
+    const cut = '{"content":[{"type":"text","text":"words that never en';
+    expect([heard(cut), heard(said)]).toEqual([["toolResult", "i", true, cut], ["toolResult", "i", true, said]]);
+  });
   it("codex maps calls/results/errors/bad-thread, stops on outside items, and enforces inventory/catalog/toml", () => {
     const r = recorder(), h = handleCodex(TOOLS), call = { id: "item_1", type: "mcp_tool_call", server: "stash", tool: "get_canvas", arguments: { canvasId: "main" } };
     for (const ev of [{ type: "thread.started", thread_id: THREAD }, { type: "item.started", item: { ...call, status: "in_progress" } }, { type: "item.completed", item: { ...call, status: "completed", result: { content: [{ type: "text", text: '{"nodes":[]}' }] } } }, { type: "item.completed", item: { id: "item_2", type: "agent_message", text: "Three warm pieces." } }, { type: "turn.completed", usage: {} }]) h(ev, r.sink);
