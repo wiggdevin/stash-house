@@ -30,6 +30,7 @@ describe("site maker: build, edit and section rebuild", () => {
     for (const re of [/context\.siteStart[^.]*that frame/, /With neither it creates a site frame/, /data-sc-cue="from \[to \[rampIn \[rampOut\]\]\]" \(1-4 numbers 0\.\.1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window;/, /one page unless/i, /at most six/i, /home page is "index"/i, /short lower-case/i, /site-unique key/i, /header[^.]*links? (to )?every page/i, /footer/i, /#anchor-/, /stable section containers?/i, /pages\[\]\.sections\[\]\.key/]) expect(d).toMatch(re);
     expect(d).toContain('The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin).');
     expect(d).toContain("naming only items the person selected (fonts go in typePair, never in refs)");
+    expect(d).toContain("at most one entry takes palette, the one palette.from names");
     for (const re of [/build_site's pages\[\]\.sections\[\]\.key/, /get_selection/, /any page/i]) expect(descriptions.rebuild_site_section).toMatch(re);
     expect(TOOL_DESCRIPTIONS.get_selection).toMatch(/site frame[^.]*pages/i);
 
