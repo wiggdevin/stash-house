@@ -68,7 +68,8 @@ function bridge(onPost?: (n: number, init: RequestInit) => void, net: { lose?: (
   return { calls, starts, accepted: () => starts().filter((c) => c.status === 202) };
 }
 
-describe("W1-B2 Run all", () => {
+// five batches with their own waits in one test: past the default 5 s on a slow machine
+describe("W1-B2 Run all", { timeout: 20_000 }, () => {
   it("R1/R2: runs 8 shots under RUN_ALL_LIMIT concurrency and deduplicates concurrent/repeated Run all", async () => {
     const shots = await board("ra-r1"), set = await cards("ra-r1", shots), sum = set.reduce((n, c) => n + c.estimate.credits, 0), before = { spent: spent(), jobs: jobCount() };
     bridge();
