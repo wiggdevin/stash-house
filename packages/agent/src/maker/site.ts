@@ -461,8 +461,8 @@ function siteRefusal(ctx: ToolContext, frameId: string, nothing: string, checkEd
   if (!f || f.id !== frameId) return refuse(`${frame} is not on this canvas${has("get_canvas") ? "; get_canvas lists the frames" : ""}`, "frame_not_found");
   if (isSitePageView(f)) return refuse(`${frame} is a page view; use the site's own frame`, "wrong_node_type");
   if (f.makeType !== "site") return refuse(`${frame} is not a site frame`, "wrong_node_type");
-  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`${frame} has no site yet${has("build_site") ? "; build_site makes one" : ""}`, "not_built");
-  const why = checkEdit ? siteEditRefusal(ctx, ctx.canvas, frameId) : null;
+  const noEdit = siteEditRefusal(ctx, ctx.canvas, frameId), why = checkEdit ? noEdit : null;
+  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`${frame} has no site yet${noEdit ? `, and you cannot build one there: ${noEdit}` : has("build_site") ? "; build_site makes one" : ""}`, "not_built");
   if (why) return refuse(`${frame} is not the unlocked own frame of a built site you made or the user selected: ${why}`);
   return refuse(`${frame} and its site do not match, or the link between them changed during this call`, "stale_read");
 }
