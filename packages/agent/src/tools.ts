@@ -123,6 +123,22 @@ async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Prom
   }
   return body as T;
 }
+/**
+ * A read by board id. When no board has that id, the refusal says so. A run that has list_boards also gets the id when
+ * a board has it as its name. Ids are data, so only plain ones are repeated.
+ */
+async function boardCall<T>(ctx: ToolContext, board: string, path: string): Promise<T> {
+  try { return await call<T>(ctx, path); } catch (e) {
+    if (!(e instanceof HttpToolError) || e.status !== 404 || !e.message.startsWith("unknown board")) throw e;
+    const refuse = (next: string) => new ToolError(`unknown board: no board has the id you gave. ${next}.`, { cause: e, failure: { code: "not_found", status: 404 } });
+    if (ctx.config.tools && !ctx.config.tools.has("list_boards")) throw refuse("Use a board id from the results you have, or go on without that board and say so");
+    const key = (v: unknown) => (typeof v === "string" ? v.normalize("NFC").trim().toLowerCase() : ""), all = await call<{ boards: Json[] }>(ctx, "/boards").catch(() => null);
+    const ids = (Array.isArray(all?.boards) ? all.boards : []).flatMap((b) => (b && key(b.title) && key(b.title) === key(board) ? [b.id] : []));
+    throw refuse(!ids.length || !ids.every((id) => typeof id === "string" && /^[\w.:-]{1,200}$/.test(id)) ? "Call list_boards for the ids"
+      : ids.length === 1 ? `That is a board's name; its id is ${ids[0]}. Call again with that id`
+      : `That is the name of ${ids.length} boards, with ids ${ids.slice(0, 5).join(", ")}${ids.length > 5 ? " and more" : ""}. Call again with the id you mean; list_boards tells them apart`);
+  }
+}
 function fitRead(out: Json, keys: readonly string[]): Json {
   let over = quoted(`${UNTRUSTED_PREFIX}\n`) + quoted(out) - READ_RESPONSE_MAX;
   if (over <= 0) return out;
@@ -648,7 +664,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
       ...(input.favorite ? { favorite: "1" } : {}),
       ...(input.cursor ? { cursor: input.cursor } : {}),
     });
-    const page = await call<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null }; match: "all" | "any"; terms: Json[] }>(ctx, `/items?${q}`);
+    const page = await boardCall<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null }; match: "all" | "any"; terms: Json[] }>(ctx, input.board ?? "", `/items?${q}`);
     return untrusted({ total: page.pageInfo?.total ?? page.items.length, match: page.match, ...(page.match === "any" && { note: "Few or no items have every word; these have at least one, best matches first." }), terms: page.terms, items: page.items.map(searchRowOut), nextCursor: page.pageInfo?.nextCursor ?? null });
   },
   async get_item(ctx, input) {
@@ -1010,7 +1026,7 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     return new ImageResult(meta, images.map((i) => ({ data: i.data as string, mimeType: "image/jpeg" as const })));
   },
   async get_board(ctx, input) {
-    const boardRes = await call<{ board: Json; saves?: Json[] }>(ctx, `/boards/${encodeURIComponent(input.boardId)}`);
+    const boardRes = await boardCall<{ board: Json; saves?: Json[] }>(ctx, input.boardId, `/boards/${encodeURIComponent(input.boardId)}`);
     const { board } = boardRes;
     const limit = input.limit ?? 30;
     const page = await call<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null } }>(ctx, `/items?${new URLSearchParams({ board: input.boardId, limit: String(limit), ...(input.cursor ? { cursor: input.cursor } : {}) })}`);
