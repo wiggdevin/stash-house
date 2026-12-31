@@ -959,8 +959,8 @@ export const TOOL_HANDLERS: ToolHandlers = withWriteMarks(withTelemetry({
     const used = ctx.budget.views ?? 0;
     if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may call view_items at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
     ctx.viewSignal?.throwIfAborted();
-    // an empty selection is read again: what was still being made may be finished by now
-    if (!input.items && !resolvedSelection(ctx).ids.length) resolvedSelection(ctx, true);
+    // with nothing left to view the selection is read again: what was still being made may be finished by now
+    if (!input.items && !viewable(ctx).length) resolvedSelection(ctx, true);
     const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);

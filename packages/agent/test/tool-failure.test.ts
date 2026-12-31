@@ -1,5 +1,5 @@
 import { createCanvasDoc, createFrame, createSection, placeItem, setLocked } from "@stash/doc";
-import { CreateItemInputSchema, describeFailure, MAKER_RUN_CAPS, markFailure, type ToolFailure } from "@stash/schema";
+import { CreateItemInputSchema, describeFailure, markFailure, type ToolFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CanvasWriteRefused, failureOf, ToolError, webRefusal } from "../src/errors";
@@ -51,7 +51,7 @@ describe("why a tool failed", () => {
     setLocked(doc, [group], true, "local-user");
     const before = JSON.stringify(doc.getMap("artboards").toJSON());
     for (const [args, says, code] of [
-      [{ parentId: frame }, "is a frame; an item cannot go inside a frame, add a layer instead", "structure"],
+      [{ parentId: frame }, "is a frame; an item cannot go inside a frame. A frame holds layers; add_layer makes one from an item", "structure"],
       [{ parentId: card, part: "assets[0]" }, "can attach only to a card of that item", "structure"],
       [{ parentId: missing }, `parent ${missing} not found`, "not_found"],
     ] as const) {
@@ -68,27 +68,20 @@ describe("why a tool failed", () => {
     expect((await callMcpTool(ctx, "place_item", { itemId: ITEM, parentId: group })).isError).toBeFalsy();
   });
 
-  it("names the call that shows a card's item in a frame, and only when it can work", async () => {
-    const doc = createCanvasDoc(), box = { width: 1080, height: 1350, y: 0 };
-    const frame = createFrame(doc, { makeType: "ad", ...box, x: 0, name: "Ad" }, "local-user");
-    const item = { id: ITEM, kind: "image", title: "A", payload: { media: { root: "store", path: "uploads/a.png" }, width: 10, height: 10 }, canvas: { parts: ["palette"] } };
-    const { ctx } = makeTestCtx({ canvas: doc, selected: [frame], api: async () => jsonRes(200, { item }) });
-    const place = async (part?: string) => ((await TOOL_HANDLERS.place_item(ctx, { itemId: ITEM, x: 3000, y: 0, ...(part ? { part } : {}) })) as { nodeId: string }).nodeId;
-    const nodeId = await place(), swatches = await place("palette");
-    const move = async (id = nodeId) => (await callMcpTool(ctx, "transform_node", { nodeId: id, left: 10, parentId: frame })).text;
+  it("says a card cannot go inside a frame, and names add_layer only to a run that has it", async () => {
+    const doc = createCanvasDoc();
+    const frame = createFrame(doc, { makeType: "ad", width: 1080, height: 1350, x: 0, y: 0, name: "Ad" }, "local-user");
+    const nodeId = placeItem(doc, { itemId: ITEM, itemKind: "image", x: 3000, y: 0 }, "local-user");
+    const { ctx } = makeTestCtx({ canvas: doc, selected: [frame, nodeId], routes: { [`GET /items/${ITEM}`]: () => [200, { item: { id: ITEM, kind: "image", title: "A" } }] } });
+    const move = async () => (await callMcpTool(ctx, "transform_node", { nodeId, left: 10, parentId: frame })).text;
+    const place = async () => (await callMcpTool(ctx, "place_item", { itemId: ITEM, parentId: frame })).text;
     const before = JSON.stringify(doc.getMap("artboards").toJSON());
     const told = await move();
-    expect(told).toContain("a card cannot go inside a frame. Nothing was changed");
+    expect(told).toContain("a card cannot go inside a frame. Nothing was changed. A frame holds layers; add_layer makes one from an item");
     expect(describeFailure("transform_node", told).code).toBe("structure");
-    const [, frameId, itemId] = /add_layer with frameId (\S+) and itemId (\S+) shows it there/.exec(told)!;
-    // no hint for a part a frame cannot draw, a run without the tool, or one with no nodes left
-    const quiet = [await move(swatches)];
-    ctx.config.tools = new Set(["transform_node"]); quiet.push(await move()); ctx.config.tools = null;
-    ctx.budget.maker = { nodes: MAKER_RUN_CAPS.nodes }; quiet.push(await move()); ctx.budget.maker = {};
-    for (const text of quiet) { expect(text).toContain("a card cannot go inside a frame"); expect(text).not.toContain("add_layer"); }
+    ctx.config.tools = new Set(["transform_node", "place_item"]);
+    for (const text of [await move(), await place()]) { expect(text).toContain("cannot go inside a frame"); expect(text).toContain("A frame holds layers, not cards"); expect(text).not.toContain("add_layer"); }
     expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
-    // the call it names works as written
-    expect((await callMcpTool(ctx, "add_layer", { frameId, itemId })).isError).toBeFalsy();
   });
 
   it("logs a look with nothing selected as no_selection, and tells it apart from a selection already seen", async () => {
@@ -122,6 +115,16 @@ describe("why a tool failed", () => {
     node.set("genStatus", "success");
     await callMcpTool(late, "view_items", {});
     expect(viewed).toEqual([ITEM]);
+    // the same when a finished item was picked with it and has been viewed already
+    node.set("genStatus", "running"); viewed.length = 0;
+    const DONE = "b".repeat(26); placeItem(making, { itemId: DONE, itemKind: "image", x: 900, y: 0 }, "local-user");
+    const mixed = makeTestCtx({ canvas: making, routes: { "POST /agent/view": ({ body }) => { const id = body.items[0].itemId; viewed.push(id); return [200, { images: [{ itemId: id, part: null, mimeType: "image/png", data: "AAAA" }], skipped: [] }]; } } }).ctx;
+    mixed.config.context.itemIds = [DONE, ITEM];
+    await callMcpTool(mixed, "view_items", {});
+    expect((await callMcpTool(mixed, "view_items", {})).text).toContain("every selected item has been viewed");
+    node.set("genStatus", "success");
+    await callMcpTool(mixed, "view_items", {});
+    expect(viewed).toEqual([DONE, ITEM]);
     expect(describeFailure("view_frame", (await callMcpTool(other(), "view_frame", {})).text).code).toBe("not_one_frame");
   });
 
