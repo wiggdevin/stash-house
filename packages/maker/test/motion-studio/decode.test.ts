@@ -54,11 +54,11 @@ describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }
     await expect((async () => { for await (const _ of streamFrames(v, { width: 80, height: 46, pix: "gray" }, { bins: loud })); })()).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" });
   });
   it("counts the time of every step against the same deadline", async () => {
-    const { existsSync, rmSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), begun = work.path("begun"), slow = await before("slow", { ffprobe: "sleep 0.7", ffmpeg: `touch '${begun}'; sleep 1` });
+    const { existsSync, rmSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), begun = work.path("begun"), wait = (secs: number) => `[ "$1" = -version ] || sleep ${secs}`, slow = await before("slow", { ffprobe: wait(1), ffmpeg: `touch '${begun}'; ${wait(5)}` });
     // The first start of a new script can take a Mac half a second, so that is not part of the time measured here.
     for (const tool of [slow.ffprobe, slow.ffmpeg]) execFileSync(tool, ["-version"], { stdio: "ignore" }); rmSync(begun);
-    // Each step alone is well within the time. Together they are not.
-    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 2200 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
+    // Each step alone is within the time. Together they are not. ffprobe runs twice, which leaves four seconds to spare on a busy machine.
+    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 6000 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
   });
   it("matches gray, cb, and cr planes byte-for-byte across multiple frames for BT.709, BT.601, RGB, and full-range sources", async () => {
     const bt601 = work.path("planes-601.mp4"), full = work.path("planes-pc.mp4"), full601 = work.path("planes-601-pc.mp4"), rgb = work.path("planes-rgb.mkv");
