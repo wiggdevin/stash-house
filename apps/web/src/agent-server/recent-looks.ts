@@ -4,8 +4,16 @@ import { findSummary } from "@/library/server/catalog";
 
 /** How many of the user's newest sites are read, and how many of them must share a colour or typeface before it is a habit. */
 const SITES_MAX = 6, HABIT_MIN = 3, COLORS_MAX = 6, SHARED_COLORS_MAX = 3, NAME_MAX = 40, PICTURES_MAX = 60;
-/** A message that asks for a page of its own, so the site this conversation built before does not set how it looks. */
-export const ASKS_NEW_SITE = /\b(?:new|another|different|unique|fresh|original|redesign(?:ed)?|re-design|from scratch|start(?:ing)? over)\b/i;
+const NEW_SITE = /\b(?:new|another|different|unique|fresh|original)(?:[ ,]+(?!(?:to|on|in|at|for|from|of|with|the|this|that|my|our|your|sections?|pictures?|images?|photos?|hero|header|footer)\b)[\w-]+){0,4}[ ,]+(?:web ?sites?|sites?|landing ?pages?|home ?pages?|web ?pages?|page(?! (?:to|on|in)\b)|direction|concept)\b|\bre-?design(?:ed|ing)?\b|\bfrom scratch\b|\bstart(?:ing)? over\b/i;
+const FROM_REFERENCES = /\b(?:from|using|uses?|with|on|based on)\b[^.!?]{0,40}\b(?:canvas|references?|refs|inspiration)\b/i;
+/**
+ * Whether a message asks for a page of its own rather than a change to `lastBuilt`. A remix keeps its source's look, so it
+ * counts only when the user points at their references ("redesign it from the canvas").
+ */
+export const asksNewSite = (message: string, skills: readonly string[], lastBuilt: boolean): boolean => {
+  const remix = skills.includes("remix");
+  return skills.includes("website") && (!remix || FROM_REFERENCES.test(message)) && (!lastBuilt || NEW_SITE.test(message));
+};
 /** Goes with the rules when a new site is made and the user has references for it. */
 export const REFERENCES_RULE = "The user's references for this page are in `inspiration`: its `items` and every id in `more`. Look before you build: view_items on a spread, some from every `group`, not only the first rows. Take the idea, the look and the pictures from what you saw. Use another library picture only for a subject they do not show or when the user asks for it, never just because an earlier site used it, and name in your reply any you used and why.";
 /** Goes with the rules, only when recent sites used library pictures. */

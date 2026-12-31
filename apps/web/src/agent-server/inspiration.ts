@@ -127,7 +127,7 @@ export function digestMore(storeScope: StoreScope, ids: readonly string[], refs?
     const s = findSummary(id, store), group = refs?.get(id)?.group;
     if (!s) continue;
     const r: DigestMore = { id, title: clip(s.title, 40), ...(group ? { group: clip(group, 40) } : {}) };
-    chars += JSON.stringify(JSON.stringify(r)).length - 2;
+    chars += JSON.stringify(JSON.stringify(r).replace(/</g, "\\u003c")).length - 1;
     if (chars > DIGEST_MORE_MAX_CHARS) break;
     rows.push(r);
   }

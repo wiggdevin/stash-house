@@ -1,4 +1,4 @@
-import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, listItemNodes, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { CanvasWriteRefused, ToolError } from "../errors";
@@ -193,26 +193,25 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   const visual = d.refs.filter((r) => membersOf(r).some((id) => sel.refs.some((s) => s.id === id)));
   return visual.length && visual.every((r) => r.skip !== undefined) ? [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
 }
-const CANVAS_REFS_MIN = 4, CANVAS_REFS_VIEWED = 6;
+const CANVAS_REFS_MIN = 4, CANVAS_REFS_VIEWED = 6, CANVAS_REFS_CALLS_LEFT = 6;
 /**
- * A new page on a canvas full of the user's references, made without looking at them or from other pictures, is refused
- * once, with what is missing. The same call goes through the second time: the user may have asked for other pictures.
+ * A new page made without looking at the canvas references this run was given (config.references, set by the chat only for
+ * such a page), or mostly from other pictures, is refused once, with what is missing. The next call goes through: the user
+ * may have asked for other pictures. Too few calls left to act on it, and it is not refused at all.
  */
 function checkCanvasReferences(ctx: ToolContext, input: AgentToolInput<"build_site">): void {
-  const { doc } = canvasOf(ctx), into = ctx.config.context.siteStart?.frameId ?? input.frameId;
-  if (ctx.budget.referencesChecked || ctx.config.seat || resolvedSelection(ctx).ids.length || (into && getFrame(doc, into)?.makeId)) return;
-  const refs = new Set(listItemNodes(doc).filter((n) => (!n.genStatus || n.genStatus === "success") && !((n as { itemBy?: string | null }).itemBy ?? n.createdBy)?.startsWith("agent:")).map((n) => n.itemId));
-  if (refs.size < CANVAS_REFS_MIN) return;
+  const refs = new Set(ctx.config.references ?? []);
+  if (ctx.budget.referencesChecked || refs.size < CANVAS_REFS_MIN || (ctx.budget.callsLeft ?? Infinity) < CANVAS_REFS_CALLS_LEFT) return;
+  ctx.budget.referencesChecked = true;
   const html = [...input.pages.flatMap((p) => p.sections.map((s) => s.html)), input.header?.html ?? "", input.footer?.html ?? ""].join("\n");
-  const used = new Set(Array.from(html.matchAll(/stash:([A-Za-z0-9_:.-]{1,200})/g), (m) => m[1]!)), own = [...used].filter((id) => refs.has(id)).length;
-  const canView = !ctx.config.tools || ctx.config.tools.has("view_items"), viewed = [...refs].filter((id) => ctx.budget.seen?.has(id)).length;
+  const used = new Set(Array.from(html.matchAll(/=\s*["']?\s*stash:([A-Za-z0-9_:.-]{1,200})/g), (m) => m[1]!)), others = [...used].filter((id) => !refs.has(id)).length;
+  const canView = (!ctx.config.tools || ctx.config.tools.has("view_items")) && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS, viewed = [...refs].filter((id) => ctx.budget.seen?.has(id)).length;
   const problems = [
-    ...(canView && viewed < Math.min(CANVAS_REFS_VIEWED, refs.size) && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS ? [`you looked at ${viewed} of them`] : []),
-    ...(used.size && own * 2 < used.size ? [`${used.size - own} of the ${used.size} library items on this page are not among them`] : []),
+    ...(canView && viewed < Math.min(CANVAS_REFS_VIEWED, refs.size) ? [`you looked at ${viewed} of them`] : []),
+    ...(others * 2 > used.size ? [`${others} of the ${used.size} library items on this page are not among them`] : []),
   ];
   if (!problems.length) return;
-  ctx.budget.referencesChecked = true;
-  throw new ToolError(`the user put ${refs.size} references on this canvas, and ${problems.join(", and ")}. Look at a spread of them with view_items (inspiration \`items\` and \`more\`, or get_canvas, list them), take the look and pictures from them, then build. If the user asked for something else, call again and say in your reply what you used instead of their references. Nothing was built.`);
+  throw new ToolError(`the user's canvas gives ${refs.size} references for this page, and ${problems.join(", and ")}. ${canView ? "Look at a spread of them with view_items (inspiration `items` and `more` list them), take" : "Take"} the look and pictures from them, then build. If the user asked for something else, call again and say in your reply what you used instead of their references. Nothing was built.`);
 }
 async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs: readonly Reference[]): Promise<string[]> {
   const candidates = refs.filter((r) => !EXACT_PALETTE_KINDS.includes(r.kind) && paletteCopies(r.colors, r.colors).length);

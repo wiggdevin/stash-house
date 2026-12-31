@@ -32,7 +32,7 @@ import { makeMark, SITE_MAKE_TOOLS } from "@/lib/make-mark";
 import { readLastBuilt, type LastBuilt } from "./last-built";
 import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
-import { ASKS_NEW_SITE, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE, type RecentLooks } from "./recent-looks";
+import { asksNewSite, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE, type RecentLooks } from "./recent-looks";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
 import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, processStartTime, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
@@ -308,7 +308,7 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
 
 function mcpSettings(
   req: ChatRequest,
-  o: { apiBase: string; runId: string; allowGeneration: boolean; autonomous?: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; seat?: LoopSeatSetting; pidFile?: string },
+  o: { apiBase: string; runId: string; allowGeneration: boolean; autonomous?: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; references?: readonly string[]; seat?: LoopSeatSetting; pidFile?: string },
 ): Record<string, string> {
   return {
     ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
@@ -319,6 +319,7 @@ function mcpSettings(
     STASH_AGENT_MAX_GENERATE: String(AGENT_MAX_GENERATIONS_PER_RUN), STASH_AGENT_MAX_REMOVE: String(AGENT_MAX_REMOVALS_PER_RUN),
     STASH_AGENT_TOOLS: [...o.tools].join(","), STASH_AGENT_MAX_CALLS: String(AGENT_MAX_TOOL_CALLS),
     ...(o.credentialPath ? { STASH_AGENT_AUTH_MODE: "google", STASH_AGENT_CREDENTIAL_FILE: o.credentialPath } : o.grantFrameIds?.length ? { STASH_AGENT_FRAME_GRANTS: JSON.stringify(o.grantFrameIds) } : {}),
+    ...(o.references?.length ? { STASH_AGENT_REFERENCES: JSON.stringify(o.references) } : {}),
     ...(o.fenceFrameId ? { STASH_AGENT_FENCE_FRAME: o.fenceFrameId } : {}),
     ...(o.seat ? { STASH_AGENT_SEAT: JSON.stringify(o.seat), ...(o.pidFile ? { STASH_AGENT_PIDFILE: o.pidFile } : {}) } : {}),
   };
@@ -973,10 +974,15 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
-    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's.
-    const newSite = skills.includes("website") && !skills.includes("remix") && (!lastBuilt || ASKS_NEW_SITE.test(req.message)) && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
+    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's
+    // unless it is to come from the references.
+    const newSite = asksNewSite(req.message, skills, !!lastBuilt) && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
     let looks: RecentLooks | null = null, usedPictures: string[] = [];
     if (newSite) safe(() => { looks = recentLooks(storeScope); usedPictures = recentPictures(storeScope); }, "recent looks failed");
+
+    // The build is held to the canvas references only when nothing else was handed over with the message.
+    const buildFrom = newSite && inspiration.digest?.source === "canvas" && !req.attachments?.length && !req.pickedRefs?.length && !req.context.itemIds.length
+      ? [...inspiration.digest.items, ...(inspiration.digest.more ?? [])].map((x) => x.id) : [];
 
     const recap = recapOf(earlier), refs = refsPrompt(refSnapshot, (id) => storeResolver(id, store.store), { picked: req.pickedRefs, message: req.message });
     const last = history.at(-1), cutOffBefore = !!last && last.role === "assistant" && last.events.some((e) => e.type === "error" && e.code === "timeout");
@@ -994,7 +1000,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         prompt: buildPrompt(req, { awareness, recentLooks: looks, recentPictures: usedPictures, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
-          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
+          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, references: buildFrom, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
         },
         workRoot, conversationId, allowed, own, stopped: () => finished,
       };

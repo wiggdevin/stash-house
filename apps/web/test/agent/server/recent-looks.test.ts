@@ -14,7 +14,9 @@ writeFileSync(join(library, "library.json"), JSON.stringify({ version: 1, genera
 process.env.STASH_DATA_HOME = library;
 
 const { buildUserItem, getIdentityStore, getStore, MakeStore } = await import("@stash/data");
-const { ASKS_NEW_SITE, colorFamily, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE } = await import("@/agent-server/recent-looks");
+const { asksNewSite, colorFamily, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE } = await import("@/agent-server/recent-looks");
+const { buildInspiration, DIGEST_MORE_MAX_CHARS } = await import("@/agent-server/inspiration");
+const { messageSkills } = await import("@/agent-server/runner");
 const { settleJobs } = await import("@/agent-server/state");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
 const chat = await import("@/app/api/agent/chat/route");
@@ -105,10 +107,11 @@ describe("the looks of the sites made last", () => {
 describe("the pictures of the sites made last", () => {
   it("names them to a new site only, and asks for references only when there are some", async () => {
     const used = makes.ensure({ canvasId: "looks", frameId: "f_pictures", makeType: "site", title: "Pictures" });
-    makes.update(used.id, { spec: { pages: [{ html: '<img src="stash:u_tiger#cover">' }] } }, { bumpRev: true });
-    expect(recentPictures(scope)).toEqual(["u_tiger"]);
+    const tiger = item("Tiger"), face = item("Face");
+    makes.update(used.id, { spec: { pages: [{ html: "stash:u_only_text" }] }, madeFrom: [{ itemId: tiger, part: null, role: "media" }, { itemId: face, part: null, role: "font" }] as never }, { bumpRev: true });
+    expect(recentPictures(scope)).toEqual([tiger]);
     const fresh = await send("design a website for a bakery");
-    expect(fresh.pictures).toEqual(["u_tiger"]);
+    expect(fresh.pictures).toEqual([tiger]);
     expect(fresh.system).toContain(RECENT_PICTURES_RULE);
     expect(fresh.system).not.toContain(REFERENCES_RULE);
     const other = await send("how many images do I have?");
@@ -116,8 +119,23 @@ describe("the pictures of the sites made last", () => {
   }, 20_000);
 
   it("knows a request for a page of its own from a change to the one already built", () => {
-    for (const m of ["create a new and exciting landing page that is unique", "redesign it from the canvas", "start over"]) expect(ASKS_NEW_SITE.test(m), m).toBe(true);
-    for (const m of ["make the heading bigger", "the news section is too long"]) expect(ASKS_NEW_SITE.test(m), m).toBe(false);
+    const built = { frameId: "f", makeType: "site", title: "Last" } as never;
+    const asks = (message: string) => asksNewSite(message, messageSkills({ scope: { type: "canvas", canvasId: "c" }, message, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } } as never, { panel: null, snap: null, lastBuilt: built, history: [] }), true);
+    for (const m of ["use all our references to create a new and exciting landing page that is unique", "redesign it from the canvas", "redesign the website using what is on the canvas", "start over with this website"]) expect(asks(m), m).toBe(true);
+    for (const m of ["make the heading bigger", "add a new section to this website", "use a different hero picture on the page", "add a new page to this website", "redesign this website"]) expect(asks(m), m).toBe(false);
+  });
+
+  it("names every canvas reference past the detailed rows, within its size as sent", async () => {
+    const ids = Array.from({ length: 62 }, (_, i) => item(`reference ${i}`));
+    const read = (list: string[], groupName: string) => buildInspiration(scope, { scope: { type: "canvas", canvasId: "looks" }, message: "x", context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } } as never, { agentOrigin: "agent:chat", readCanvas: async () => list.map((itemId, i) => ({ nodeId: `n${i}`, itemId, createdBy: "local-user", groupId: "g", groupName })) });
+    const { digest, chip } = await read(ids, "Cards");
+    expect(digest!.items.length).toBeLessThan(62);
+    expect([...digest!.items, ...digest!.more!].map((x) => x.id).sort()).toEqual([...ids].sort());
+    expect([chip.count, chip.total, digest!.more!.at(-1)!.group]).toEqual([62, 62, "Cards"]);
+    expect(digest!.note).toContain("`more` names"); expect(digest!.note).not.toContain("The digest shows");
+    const angled = await read([...ids, ...Array.from({ length: 80 }, (_, i) => item(`${"<".repeat(39)}${i}`))], "<".repeat(40));
+    expect(JSON.stringify(angled.digest!.more).replace(/</g, "\\u003c").length).toBeLessThanOrEqual(DIGEST_MORE_MAX_CHARS);
+    expect(angled.digest!.note).toContain("The digest shows");
   });
 });
 

@@ -82,14 +82,14 @@ describe("MakeStore, make versions & render jobs", () => {
       by.update(id, { spec }, { bumpRev: built });
       store.prepare("UPDATE makes SET created_at=? WHERE workspace_id=:workspace AND id=?").run(`2026-01-0${frameId.slice(1)}T00:00:00.000Z`, id);
     };
-    add("f1", "site", { palette: ["#112233"], fontItemIds: ["font_a"], pages: [{ html: '<img src="stash:u_a.b:1#cover"><img src="stash:u_c"><img src="stash:u_c">' }] });
+    add("f1", "site", { palette: ["#112233"], fontItemIds: ["font_a"] });
     add("f2", "site", { pages: [] });
     add("f3", "ad", { palette: ["#445566"] });
     add("f4", "site", { palette: ["#445566"] }, false);
     add("f5", "site", { palette: ["#778899"] });
     add("f6", "site", { palette: ["#AABBCC"] }, true, new MakeStore(fixtureMember(store, "user_other")));
     const look = (title: string, palette: string[] = [], fontItemIds: string[] = [], pictures: string[] = []) => ({ title, palette, fontItemIds, pictures });
-    expect(makes.recentSites(9)).toEqual([look("f5", ["#778899"]), look("f2"), look("f1", ["#112233"], ["font_a"], ["u_a.b:1", "u_c"])]);
+    expect(makes.recentSites(9)).toEqual([look("f5", ["#778899"]), look("f2"), look("f1", ["#112233"], ["font_a"])]);
     expect(makes.recentSites(1)).toEqual([look("f5", ["#778899"])]);
   });
 

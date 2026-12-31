@@ -56,7 +56,7 @@ export interface ToolContext {
    */
   applyExact?: (doc: Doc, update: Uint8Array, origin: unknown) => void;
   viewSignal?: AbortSignal;
-  budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; referencesChecked?: boolean; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>>; research?: ResearchMemory };
+  budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; referencesChecked?: boolean; callsLeft?: number; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>>; research?: ResearchMemory };
   jobs?: Set<string>;
 }
 type ToolHandler<N extends AgentToolName> = (ctx: ToolContext, input: AgentToolInput<N>) => Promise<unknown>;

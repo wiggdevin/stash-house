@@ -664,7 +664,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Menus, dialogs and the dock are drawn outside the canvas; a slide that starts on one must not leave the page either.
       const outside = !el.contains(t);
       if (!sideways(e)) {
-        if (e.deltaX && !e.ctrlKey && !e.metaKey && !canScrollBy(t, "y", e.deltaY)) e.preventDefault();
+        if (e.deltaX && !e.ctrlKey && !e.metaKey && !canScrollBy(t, "y", e.deltaY) && !canScrollBy(t, "x", e.deltaX)) e.preventDefault();
         return;
       }
       if (outside) { if (!canScrollBy(t, "x", e.deltaX)) e.preventDefault(); return; }

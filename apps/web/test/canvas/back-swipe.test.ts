@@ -9,8 +9,8 @@ function setup() {
   const nav = new EventTarget();
   Object.defineProperty(window, "navigation", { value: nav, configurable: true });
   off = guardSwipeBack();
-  return (navigationType = "traverse", cancelable = true) => {
-    const e = Object.assign(new Event("navigate", { cancelable }), { navigationType });
+  return (navigationType = "traverse", cancelable = true, userInitiated = true) => {
+    const e = Object.assign(new Event("navigate", { cancelable }), { navigationType, userInitiated });
     nav.dispatchEvent(e);
     return e.defaultPrevented;
   };
@@ -22,7 +22,7 @@ describe("guardSwipeBack", () => {
     vi.useFakeTimers();
     const step = setup();
     expect(step()).toBe(false);
-    slide(); expect([step(), step("push")]).toEqual([true, false]);
+    slide(); expect([step(), step("push"), step("traverse", true, false)]).toEqual([true, false, false]);
     vi.advanceTimersByTime(SWIPE_BACK_MS + 1); expect(step()).toBe(false);
     slide(2, 40); expect(step()).toBe(false);
   });

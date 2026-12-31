@@ -66,9 +66,9 @@ export class MakeStore {
   madeItemIds = (limit = 500): string[] => (this.store.prepare("SELECT item_id FROM makes WHERE workspace_id=:workspace AND status='saved' AND item_id IS NOT NULL ORDER BY updated_at DESC LIMIT ?").all(limit) as Row[]).map((r) => r.item_id as string);
   /** The sites this user built last, newest first: the name, palette, fonts and library pictures of each, not its pages. */
   recentSites = (limit: number): { title: string; palette: string[]; fontItemIds: string[]; pictures: string[] }[] =>
-    (this.store.prepare(`SELECT title, json_extract(json,'$.spec.palette') AS palette, json_extract(json,'$.spec.fontItemIds') AS fonts, json_extract(json,'$.spec') AS spec FROM (SELECT title, json FROM makes
-      WHERE workspace_id=:workspace AND created_by=:actor AND make_type='site' AND rev>0 ORDER BY created_at DESC LIMIT ?)`).all(limit) as { title: string; palette: string | null; fonts: string | null; spec: string | null }[])
-      .map((r) => ({ title: r.title, palette: JSON.parse(r.palette ?? "[]") as string[], fontItemIds: JSON.parse(r.fonts ?? "[]") as string[], pictures: [...new Set(Array.from((r.spec ?? "").matchAll(/stash:([A-Za-z0-9_:.-]{1,200})/g), (m) => m[1]!))] }));
+    (this.store.prepare(`SELECT title, json_extract(json,'$.spec.palette') AS palette, json_extract(json,'$.spec.fontItemIds') AS fonts, json_extract(json,'$.madeFrom') AS used FROM (SELECT title, json FROM makes
+      WHERE workspace_id=:workspace AND created_by=:actor AND make_type='site' AND rev>0 ORDER BY created_at DESC LIMIT ?)`).all(limit) as { title: string; palette: string | null; fonts: string | null; used: string | null }[])
+      .map((r) => ({ title: r.title, palette: JSON.parse(r.palette ?? "[]") as string[], fontItemIds: JSON.parse(r.fonts ?? "[]") as string[], pictures: [...new Set((JSON.parse(r.used ?? "[]") as { itemId: string; role: string }[]).filter((m) => m.role === "media").map((m) => m.itemId))] }));
   delete = (id: string): boolean => Number(this.store.prepare("DELETE FROM makes WHERE workspace_id=:workspace AND id=?").run(id).changes) > 0;
 }
 
