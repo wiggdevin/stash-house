@@ -3,7 +3,7 @@ import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, CanvasItemNodeSchema, FRAME_CHILDREN_MAX, FRAME_EDGE_MAX,
   GROUP_NAME_MAX, GenPanelStateSchema, LIVE_PANEL_NODE_TYPE, LivePanelNodeSchema, PartSnapshotSchema,
-  SHOT_CAPTION_BAND, VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
+  SHOT_CAPTION_BAND, VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType, ITEM_KINDS,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
 import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
@@ -234,13 +234,17 @@ export function partSize(part: string, ratio?: number): { width: number; height:
   return base === "typefaces" ? { width: 240, height: 160 } : { width: 200, height: 200 };
 }
 const partLabel = (part: string) => part.replace(/\[(\d+)\]$/, (_, i: string) => ` ${Number(i) + 1}`);
+/** Why a node cannot be split into its parts, or null when it can. */
+export function explodeProblem(n: { type?: unknown; itemKind?: unknown; part?: unknown; parts?: unknown }): string | null {
+  if (n.type !== "item") return "only an item's card has parts";
+  if (n.part != null) return `it is already one part (${String(n.part)}) of its item`;
+  if (!CANVAS_SPEC[n.itemKind as ItemKind]?.explodable) return `${String(n.itemKind)} cards do not split into parts, only ${ITEM_KINDS.filter((k) => CANVAS_SPEC[k].explodable).join(", ")} cards do`;
+  return cleanParts(n.parts).length ? null : "its item lists no parts";
+}
 export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartRatios): string[] {
   assertOrigin(origin);
-  const n = itemNode(doc, id);
-  if (n.part != null) throw new Error(`explode: ${id} is already a part (${n.part})`);
-  if (!CANVAS_SPEC[n.itemKind].explodable) throw new Error(`explode: ${n.itemKind} is not explodable`);
-  const parts = cleanParts(n.parts);
-  if (!parts.length) throw new Error(`explode: item ${n.itemId} has no parts on this node (load the item first)`);
+  const n = itemNode(doc, id), problem = explodeProblem(n), parts = cleanParts(n.parts);
+  if (problem) throw new Error(`explode: ${id}: ${problem}`);
   return tx(doc, origin, () => {
     const existing = partsOf(doc, id);
     if (existing.length) return existing.map((p) => p.id);

@@ -166,7 +166,7 @@ describe("explode, detach, delete, undo & duplicate", () => {
     expect(ops.explode(doc, bg, U)).toHaveLength(2);
     expect(ops.explode(doc, st, U)).toHaveLength(1);
     const img = ops.placeItem(doc, { itemId: "img", itemKind: "image", x: 0, y: 0, parts: ["palette"] }, U);
-    expect(() => ops.explode(doc, img, U)).toThrow(/not explodable/);
+    expect(() => ops.explode(doc, img, U)).toThrow(/image cards do not split into parts/);
     const bare = ops.placeItem(doc, { itemId: "bare", itemKind: "design-kit", x: 0, y: 0 }, U);
     expect(() => ops.explode(doc, bare, U)).toThrow(/no parts/);
     setItemParts(doc, bare, ["palette", "bad part!"], SERVER);
