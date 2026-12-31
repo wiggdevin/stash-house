@@ -41,6 +41,14 @@ export function explainErrors(transport: Transport, names: string[], canvas: boo
     return send(message, options);
   };
 }
+const CALLS_LEFT_WARN = 10;
+/**
+ * Told with each good result near the end, because the call after the last one ends a chat run, reply and all. "About":
+ * a call whose arguments the SDK refused counts for the run but not here. No braces: the runner reads a result up to its last one.
+ */
+const callsLeftNote = (left: number): string => left > CALLS_LEFT_WARN ? "" : left > 0
+  ? `\nAbout ${left} tool call${left === 1 ? "" : "s"} left in this run. Finish what matters most, then reply.`
+  : "\nNo tool calls left. Write your reply now: another call ends the run without it.";
 export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HANDLERS, access?: ConnectionAccess): McpServer {
   const server = new McpServer(
     { name: AGENT_MCP_NAME, version: "0.1.0" },
@@ -48,6 +56,11 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
   );
   let calls = 0;
   const maxCalls = ctx.config.maxCalls ?? Number.POSITIVE_INFINITY;
+  // a pairing has limits of its own and no run to end
+  const callsNote = () => {
+    const text = access ? "" : callsLeftNote(maxCalls - calls);
+    return text ? [{ type: "text" as const, text }] : [];
+  };
   for (const name of registeredTools(ctx.config)) {
     const handler = handlers[name] as (c: ToolContext, i: unknown) => Promise<unknown>;
     const description = access && name === "view_frame"
@@ -70,9 +83,9 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
         }
         if (out instanceof ImageResult) {
           if (name === "view_items" || name === "view_frame") recordImageReceipts(out.images, RECEIPTS_MAX);
-          return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
+          return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })), ...callsNote()] };
         }
-        return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };
+        return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }, ...callsNote()] };
       } catch (err) {
         // the chat run log sees only this text (through the CLI), so the code and status travel in it
         const why = err instanceof ToolError ? err.message : "tool failed";

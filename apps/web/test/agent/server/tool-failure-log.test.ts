@@ -58,4 +58,11 @@ describe("the agent log says why a tool failed", () => {
     expect(JSON.stringify(events)).not.toContain("stash-error");
     expect(await readLog()).toContainEqual(expect.objectContaining({ tool: "get_item", code: "source_not_allowed", status: 403 }));
   });
+
+  it("reads a result that ends with the calls-left note as if the note were not there", async () => {
+    process.env.STASH_CLAUDE_BIN = FAKE("few-calls-left");
+    const events = await ndjson(await chat(post("/api/agent/chat", { scope: { type: "library" }, message: "Count it", context: { surface: "library", selectedNodeIds: [], itemIds: [] } }))).rest();
+    expect(events.find((e) => e.type === "tool_result")).toMatchObject({ ok: true, summary: "0 of 7 items" });
+    expect(JSON.stringify(events)).not.toContain("tool calls left");
+  });
 });

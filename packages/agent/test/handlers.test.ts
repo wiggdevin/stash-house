@@ -1,8 +1,11 @@
 import { addLayer, createCanvasDoc, createFrame, listItemNodes, ops, root, setLocked } from "@stash/doc";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import { ToolError } from "../src/errors";
+import { buildServer } from "../src/mcp-main";
 import { mediaOut, TOOL_HANDLERS as H, UNTRUSTED_PREFIX } from "../src/tools";
 import { makeTestCtx, parseUntrusted as parse, UNDO_RECORD_ROUTES, withMcpClient, type RouteFn } from "./helpers";
 
@@ -341,6 +344,23 @@ describe("MCP server", () => {
       expect(third.isError).toBe(true);
       expect(third.content[0].text).toMatch(/at most 2 tool calls/);
     });
+
+    // the call after the last ends a chat run without a reply, so its last results say how many calls are left
+    const lines: string[] = [];
+    await withMcpClient(ctxFor({ ...LIB, maxCalls: 12 }).ctx, async (client) => {
+      for (let i = 0; i < 12; i++) {
+        const [result, ...rest] = ((await client.callTool({ name: "list_boards", arguments: {} })) as any).content;
+        expect(parse(result.text)).toHaveProperty("boards");
+        lines.push(rest.map((c: any) => c.text).join("").trim());
+      }
+    });
+    expect(lines.map((l) => /^About (\d+) tool calls? left/.exec(l)?.[1] ?? l)).toEqual(["", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1", "No tool calls left. Write your reply now: another call ends the run without it."]);
+    // a pairing allows one call per request, so it is never told to stop
+    const paired = ctxFor({ ...LIB, maxCalls: 1 }).ctx, server = buildServer(paired, undefined, { authorize() {}, limitError: () => null, warnings: () => [] } as never);
+    const outside = new Client({ name: "test", version: "0" }), [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), outside.connect(b)]);
+    expect(JSON.stringify(await outside.callTool({ name: "list_boards", arguments: {} }))).not.toMatch(/tool calls? left/);
+    await Promise.all([outside.close(), server.close()]);
 
     let waits = 0, lost = false;
     await withMcpClient(ctxFor({ ...LIB, ready: async () => { waits++; if (lost) throw new ToolError("lost the sync connection and it did not come back"); } }).ctx, async (client) => {
