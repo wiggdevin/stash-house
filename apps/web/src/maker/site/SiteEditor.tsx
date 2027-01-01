@@ -1,14 +1,16 @@
 "use client";
 import { SITE_NEEDS_REBUILD, SitePreviewKeyMessageSchema, SitePreviewMessageSchema, SitePreviewRegionMessageSchema, type SiteEdit, type SitePreviewKeyMessage, type SitePreviewMessage, type SitePreviewRegionMessage } from "@stash/schema";
-import { AlertTriangle, Blocks, Columns3, Ellipsis, ExternalLink, FolderDown, Layers, MessageSquare, Monitor, SlidersHorizontal, Smartphone, Tablet, Undo2, X } from "lucide-react";
+import { AlertTriangle, Blocks, ChevronDown, Columns3, Ellipsis, ExternalLink, FolderDown, Layers, Maximize2, MessageSquare, Monitor, SlidersHorizontal, Smartphone, Tablet, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import Link from "@/lib/auth/scoped-link";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { Popover } from "@/library/Popover";
-import { Button, EmptyState, FilterChip, FilterRow, focusRing, IconButton, Row, Surface, Tooltip } from "@/ui";
+import { Button, control, EmptyState, FilterChip, FilterRow, focusRing, IconButton, Row, Surface, Tooltip } from "@/ui";
 import { useResizeWidth } from "../clip/ui";
 import { previewUrl, SiteApiError } from "./client";
+import { setFramePage, useFramePage } from "./frame-view";
 import { Inspector } from "./Inspector";
 import type { SiteSelection } from "./outline";
 import { useMedia } from "./overlay";
@@ -82,7 +84,7 @@ export { contentRev, editsSinceBuild, stepBackTarget };
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const PENDING_LABEL = { "build-canvas": "Building from frames…", rebuild: "Rebuilding…", edit: "Saving the change…", restore: "Stepping back…", export: "Exporting…" } as const;
 
-export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: string; variant: "panel" | "page"; onClose?: () => void; title?: string; back?: ReactNode }) {
+export function SiteEditor({ makeId, variant, onClose, title, back, workspaceHref, hideHeader = false }: { makeId: string; variant: "panel" | "page"; onClose?: () => void; title?: string; back?: ReactNode; workspaceHref?: string; hideHeader?: boolean }) {
   const site = useSite(makeId), planEdits = usePlan(makeId), planBlocksBuild = planEdits.saving || !!planEdits.saveError;
   const { agent } = useAgentCapabilities();
   const state = site.state, wide = useMedia("(min-width: 1280px)");
@@ -99,7 +101,9 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
   useEffect(() => { if (menu) rows.current?.querySelector<HTMLElement>("button:enabled, a[href]")?.focus({ preventScroll: true }); }, [menu]);
   useEffect(() => { if (!agent && sideTab === "chat") setSideTab("details"); }, [agent, sideTab]);
 
-  const page = state?.pages.find((p) => p.path === pagePath) ?? state?.pages[0] ?? null;
+  const framePagePath = useFramePage(state?.frameId ?? "");
+  const activePagePath = variant === "panel" && state?.frameId ? framePagePath : pagePath;
+  const page = state?.pages.find((p) => p.path === activePagePath) ?? state?.pages[0] ?? null;
   const src = state && state.rev > 0 && page ? previewUrl(makeId, state.rev, page.file) : null;
   const current = state?.versions.find((v) => v.rev === state.rev) ?? null;
   const backTo = state ? stepBackTarget(state) : null, fromCanvas = !!state && canvasSourced(state), pendingEdits = state ? editsSinceBuild(state) : 0;
@@ -176,7 +180,7 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") { e.stopPropagation(); if (site.confirm > 0) site.cancelConfirm(); else if (selection || picked) clear(); else onClose?.(); }
-    else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing(e.target)) { e.preventDefault(); e.stopPropagation(); stepBack(); }
+    else if (variant === "page" && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing(e.target)) { e.preventDefault(); e.stopPropagation(); stepBack(); }
   };
 
   const canShowAll = variant === "page" && wide;
@@ -193,7 +197,22 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
       <FilterRow label="Pages">
         {state.pages.map((p) => (
           <Tooltip key={p.path} label={p.title}>
-            <FilterChip selected={page?.path === p.path} onClick={() => (setPagePath(p.path), setSelection(null), setPicked(null))} className="max-w-60" data-testid={`site-page-${p.path}`}>
+            <FilterChip
+              selected={page?.path === p.path}
+              onClick={() => {
+                if (!isPage && state.frameId) {
+                  setFramePage(state.frameId, p.path);
+                  const cur = getSiteSelectionEntry();
+                  if (cur?.owner.surface === "canvas" && cur.owner.frameId === state.frameId) clearSiteSelection(cur.seq);
+                } else {
+                  setPagePath(p.path);
+                }
+                setSelection(null);
+                setPicked(null);
+              }}
+              className="max-w-60"
+              data-testid={`site-page-${p.path}`}
+            >
               <span className="min-w-0 truncate">{p.title}</span>
             </FilterChip>
           </Tooltip>
@@ -204,7 +223,12 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
 
   const actionControls = state && state.rev > 0 ? (
     <div className={cn("flex shrink-0 items-center gap-1", !isPage && "ml-auto")}>
-      <IconButton label="Step back" icon={Undo2} shortcut="Meta+Z" aria-keyshortcuts="Meta+Z Control+Z" onClick={stepBack} disabled={backTo === null || site.busy} data-testid="site-step-back" />
+      {!isPage && workspaceHref && (
+        <Link href={workspaceHref} className={cn(control("secondary", "sm"), "whitespace-nowrap")} data-testid="site-open-workspace">
+          <Maximize2 className="size-3.5 shrink-0" aria-hidden />Open workspace
+        </Link>
+      )}
+      <IconButton label="Step back" icon={Undo2} shortcut={isPage ? "Meta+Z" : undefined} aria-keyshortcuts={isPage ? "Meta+Z Control+Z" : undefined} onClick={stepBack} disabled={backTo === null || site.busy} data-testid="site-step-back" />
       <Button size="sm" icon={FolderDown} busy={site.pending === "export"} disabled={site.busy && site.pending !== "export"} onClick={() => void site.exportSite(state.rev)} data-testid="site-export">Export</Button>
       <div ref={menuBox} className="relative flex" onBlur={(e) => { if (menu && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) dismissMenu(); }}>
         <IconButton ref={more} label="More" icon={Ellipsis} aria-haspopup="dialog" aria-expanded={menu} onClick={() => (menu ? closeMenu() : setMenu(true))} data-testid="site-more" />
@@ -451,17 +475,17 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
   }
 
   return (
-    <div onKeyDown={onKeyDown} className="flex min-h-0 flex-col gap-stack" data-testid="site-editor">
-      <div className="flex items-start justify-between gap-stack">
+    <div onKeyDown={onKeyDown} className="flex min-h-0 flex-col gap-3" data-testid="site-editor">
+      <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-sm2 font-medium text-foreground">Site plan</h3>
-          <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="site-status">{status}</p>
+          {!hideHeader && <h3 className="text-sm2 font-medium text-foreground">Site</h3>}
+          <p className="truncate text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="site-status">{status}</p>
         </div>
-        {onClose && <IconButton label="Close the site panel" icon={X} onClick={onClose} data-testid="site-panel-close" />}
+        {!hideHeader && onClose && <IconButton label="Close the site panel" icon={X} onClick={onClose} data-testid="site-panel-close" />}
       </div>
 
       {state && state.rev > 0 && (
-        <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="site-toolbar">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="site-toolbar">
           {pagesRow}
           {actionControls}
         </div>
@@ -470,7 +494,7 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
       {alerts}
 
       {site.query.isPending ? (
-        <div className="flex flex-col gap-stack motion-safe:animate-pulse" aria-busy="true" aria-label="Loading the site" data-testid="site-loading"><div className="h-6 w-40 rounded-control bg-raised" /><div className="aspect-video w-full rounded-card bg-raised" /></div>
+        <div className="flex flex-col gap-stack motion-safe:animate-pulse" aria-busy="true" aria-label="Loading the site" data-testid="site-loading"><div className="h-6 w-40 rounded-control bg-raised" /><div className="h-24 w-full rounded-card bg-raised" /></div>
       ) : !state ? (
         <Surface role="alert" className="flex flex-col items-start gap-stack" data-testid="site-load-error">
           <p className="text-sm2">{gone ? "This site no longer exists." : "The site could not be loaded."}</p>
@@ -484,26 +508,76 @@ export function SiteEditor({ makeId, variant, onClose, title, back }: { makeId: 
               <p>Plan sections, or build from this site&apos;s frames on the canvas.</p>
             </EmptyState>
           </div>
+          {workspaceHref && (
+            <Link href={workspaceHref} className={cn(control("secondary", "sm"), "self-start")} data-testid="site-open-workspace">
+              <Maximize2 className="size-3.5 shrink-0" aria-hidden />Open workspace
+            </Link>
+          )}
           <aside className="flex shrink-0 flex-col" aria-label="Site plan"><SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={0} edits={planEdits} /></aside>
         </div>
       ) : (
-        <div className="flex min-w-0 flex-col gap-5">
-          <div ref={host} tabIndex={-1} aria-label="Site preview" className={cn("flex min-w-0 flex-1 flex-col gap-stack rounded-card", focusRing)} data-testid="site-preview-host">
-            <div className="flex min-w-0" data-testid="site-device-tabs">
-              <FilterRow label="Preview width">
-                {DEVICES.map((d) => <FilterChip key={d.id} selected={shown.length === 1 && shown[0] === d.id} onClick={() => pickDevice(d.id)} data-testid={`site-device-tab-${d.id}`}>{d.label}</FilterChip>)}
-              </FilterRow>
+        <aside ref={host} tabIndex={-1} className={cn("flex min-w-0 flex-col gap-3 rounded-card", focusRing)} aria-label="Site editing" data-testid="site-panel-body">
+          {(() => {
+            const canvasPick =
+              !selection && entry?.owner.surface === "canvas" && entry.selection.makeId === makeId && entry.selection.rev === liveRev && entry.selection.stashId
+                ? entry
+                : null;
+            const activeSelection: SiteSelection | null = selection
+              ?? (canvasPick && canvasPick.selection.stashId
+                ? {
+                    stashId: canvasPick.selection.stashId,
+                    tag: canvasPick.selection.tag,
+                    text: canvasPick.selection.text,
+                    editable: true,
+                    href: null,
+                    alt: null,
+                    section: canvasPick.where?.section ?? null,
+                    shared: canvasPick.where?.shared ?? null,
+                  }
+                : null);
+            const activePage = canvasPick ? canvasPick.selection.page : (page?.path ?? "index");
+            return activeSelection ? (
+              <Inspector
+                key={`${activePage}:${activeSelection.stashId}`}
+                selection={activeSelection}
+                page={activePage}
+                busy={site.busy}
+                applying={site.pending === "edit"}
+                onApply={(edits) => void apply(edits)}
+                onClear={() => {
+                  if (canvasPick) clearSiteSelection(canvasPick.seq);
+                  clear();
+                }}
+              />
+            ) : (
+              <p className="text-xs leading-relaxed text-muted-foreground" data-testid="site-panel-hint">
+                Double-click the site frame on the canvas to pick an element, or use the bottom chat to make changes.
+              </p>
+            );
+          })()}
+          <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />
+          <BuildNotes version={current} />
+          <details className="group rounded-card bg-raised/70 px-3 text-sm inner-rim" data-testid="site-panel-plan">
+            <summary className={cn("flex min-h-control cursor-pointer list-none items-center justify-between gap-2 rounded-card text-sm font-medium text-foreground max-sm:min-h-11 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden", focusRing)}>
+              <span>Plan &amp; style</span>
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180" aria-hidden />
+            </summary>
+            <div className="pb-3 pt-1">
+              <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick edits={planEdits} />
             </div>
-            {src && page && <DeviceFrames src={src} pageTitle={page.title} show={shown} selectedId={selection?.stashId ?? null} regionDevice={regionDevice} onSelect={onPick} onRegion={onRegion} onKey={onPreviewKey} maxHeight={460} />}
-          </div>
-          <aside className="flex shrink-0 flex-col gap-block" aria-label="Site editing">
-            {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} applying={site.pending === "edit"} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (picks.current++, selectedRev.current = latestRev.current, setSelection(sel))} />}
-            <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick edits={planEdits} />
-            <BuildNotes version={current} />
-            <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />
-            <VersionList versions={state.versions} current={state.rev} busy={site.busy} onRestore={(rev) => (setSelection(null), setPicked(null), void run({ kind: "restore", restoreRev: rev }))} />
-          </aside>
-        </div>
+          </details>
+          {state.versions.length > 0 && (
+            <details className="group rounded-card bg-raised/70 px-3 text-sm inner-rim" data-testid="site-panel-versions">
+              <summary className={cn("flex min-h-control cursor-pointer list-none items-center justify-between gap-2 rounded-card text-sm font-medium text-foreground max-sm:min-h-11 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden", focusRing)}>
+                <span>Versions ({state.versions.length})</span>
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180" aria-hidden />
+              </summary>
+              <div className="pb-3 pt-1">
+                <VersionList versions={state.versions} current={state.rev} busy={site.busy} onRestore={(rev) => (setSelection(null), setPicked(null), void run({ kind: "restore", restoreRev: rev }))} />
+              </div>
+            </details>
+          )}
+        </aside>
       )}
     </div>
   );

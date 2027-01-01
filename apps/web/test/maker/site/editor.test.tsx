@@ -93,7 +93,7 @@ describe("SiteEditor", () => {
 
   it("shows the empty state and builds from frames", async () => {
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(1, [ver(1, "build")]), version: ver(1, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(0, []) }));
-    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    wrap(<SiteEditor makeId={MAKE} variant="page" />);
     fireEvent.click(await screen.findByTestId("site-build-first"));
     await screen.findByTestId("site-preview-host");
     expect(calls.find((c) => c.url.endsWith("/site/build"))!.body).toEqual({ source: "canvas", expectRev: 0 });
@@ -101,6 +101,27 @@ describe("SiteEditor", () => {
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("src")).toBe(`/makes/site/${MAKE}/1/index.html`);
     expect(screen.getByTestId("site-status").textContent).toContain("Version 1");
+  });
+
+  it("keeps the canvas Site panel compact without duplicate preview or outline, collapses Plan & Versions, and lets Cmd+Z bubble to the canvas", async () => {
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]);
+    const calls = mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer);
+    wrap(<SiteEditor makeId={MAKE} variant="panel" workspaceHref={`/makes/site/${MAKE}`} hideHeader />);
+    await screen.findByTestId("site-panel-body");
+    expect(screen.queryByTestId("site-preview-host")).toBeNull();
+    expect(screen.queryByTestId("site-outline")).toBeNull();
+    expect(screen.queryByTestId("site-panel-close")).toBeNull();
+    const openWs = screen.getByTestId("site-open-workspace");
+    expect(screen.getByTestId("site-toolbar").contains(openWs)).toBe(true);
+    expect(openWs.getAttribute("href")).toBe(`/makes/site/${MAKE}`);
+    expect((screen.getByTestId("site-panel-plan") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("site-panel-versions") as HTMLDetailsElement).open).toBe(false);
+    fireEvent.keyDown(screen.getByTestId("site-panel-body"), { key: "z", metaKey: true });
+    document.removeEventListener("keydown", outer);
+    expect(outer).toHaveBeenCalledTimes(1);
+    expect(posts(calls, "/site/versions")).toHaveLength(0);
   });
 
   it("selects from the element list, applies an edit, and Escape returns focus to the preview host", async () => {
@@ -129,7 +150,8 @@ describe("SiteEditor", () => {
       if (init?.method === "POST") { await held; edited = true; return jsonRes({ state: after, version: after.versions[0] }); }
       return jsonRes(edited ? after : before);
     }));
-    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    wrap(<SiteEditor makeId={MAKE} variant="page" />);
+    fireEvent.click(await screen.findByTestId("site-side-tab-details"));
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
     const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
     post(pickMsg("sh1", "h1", "Hello there"));
@@ -147,7 +169,7 @@ describe("SiteEditor", () => {
   it("steps back with Cmd+Z outside fields, and asks before a rebuild replaces edits", async () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]);
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "restore"), ...now.versions]), version: ver(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
-    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    wrap(<SiteEditor makeId={MAKE} variant="page" />);
     await openMenu();
     const build = screen.getByTestId("site-build");
     expect(editsSinceBuild(now)).toBe(1);
@@ -171,7 +193,8 @@ describe("SiteEditor", () => {
   it("keeps every other action in More, and Escape there cancels the question without closing the panel or the selection", async () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]), onClose = vi.fn();
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "build"), ...now.versions]), version: ver(3, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
-    wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    wrap(<SiteEditor makeId={MAKE} variant="page" onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("site-side-tab-details"));
     fireEvent.click(await screen.findByTestId("site-outline-sh1"));
     const more = screen.getByTestId("site-more");
     expect(screen.getByTestId("site-step-back").getAttribute("aria-keyshortcuts")).toBe("Meta+Z Control+Z");
@@ -205,7 +228,7 @@ describe("SiteEditor", () => {
   it("closes More and drops its question on a press or a focus move elsewhere, even where the panel stops pointer events", async () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]), calls = mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
     wrap(<div ref={(el) => el?.addEventListener("pointerdown", (e) => e.stopPropagation())}><SiteEditor makeId={MAKE} variant="panel" /></div>);
-    const leave = [() => fireEvent.pointerDown(screen.getByTestId("site-status")), () => act(() => screen.getByTestId("site-device-tab-phone").focus())];
+    const leave = [() => fireEvent.pointerDown(screen.getByTestId("site-status")), () => act(() => screen.getByTestId("site-export").focus())];
     for (const go of leave) {
       await openMenu();
       fireEvent.pointerDown(screen.getByTestId("site-replace"));
@@ -254,7 +277,8 @@ describe("step back, preview keys, and panel selection", () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]);
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "restore", { fromRev: 1 }), ...now.versions]), version: ver(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
     const onClose = vi.fn();
-    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    const view = wrap(<SiteEditor makeId={MAKE} variant="page" onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("site-side-tab-details"));
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
     const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
     post(pickMsg("sh1", "h1", "Hello there"));
@@ -276,7 +300,8 @@ describe("step back, preview keys, and panel selection", () => {
   it("coordinates panel and canvas picks and keeps canvas pick on unmount", async () => {
     const now = st(2, [ver(2, "edit"), ver(1, "build")]);
     mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
-    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    const view = wrap(<SiteEditor makeId={MAKE} variant="page" />);
+    fireEvent.click(await screen.findByTestId("site-side-tab-details"));
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
     const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
     post(pickMsg("sh1", "h1", "Hello there"));
@@ -328,13 +353,11 @@ describe("site panel", () => {
     qc.setQueryData(siteKey(MAKE2), of(MAKE2));
     const ui = () => <QueryClientProvider client={qc}><P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} /></QueryClientProvider>;
     const view = render(ui());
-    const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
-    act(() => window.dispatchEvent(new MessageEvent("message", { data: pickMsg("sh1", "h1", "Hello there"), source: frame.contentWindow })));
-    expect(await screen.findByTestId("site-inspector")).toBeTruthy();
-    expect(getSiteSelectionEntry()?.selection.makeId).toBe(MAKE);
+    expect(screen.getByTestId("site-panel").hasAttribute("data-canvas-undo")).toBe(true);
+    expect((await screen.findByTestId("site-open-workspace")).getAttribute("href")).toBe(`/makes/site/${MAKE}`);
     setFrameMake(doc, id, MAKE2, LOCAL);
     view.rerender(ui());
-    await waitFor(() => expect((screen.getByTitle(/Home/) as HTMLIFrameElement).src).toContain(MAKE2));
+    await waitFor(() => expect(screen.getByTestId("site-open-workspace").getAttribute("href")).toBe(`/makes/site/${MAKE2}`));
     expect(screen.queryByTestId("site-inspector")).toBeNull();
     expect(getSiteSelectionEntry()).toBeNull();
   });

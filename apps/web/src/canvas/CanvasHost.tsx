@@ -106,7 +106,7 @@ type CanvasHostTestProps = { doc?: Y.Doc; initialViewport?: Viewport; viewportSi
 type Drag =
   | { kind: "pan"; pointerId: number; x: number; y: number; vp: Viewport }
   | { kind: "marquee"; pointerId: number; x: number; y: number; base: string[] }
-  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; groups?: GroupInfo[]; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[]; noDrop?: boolean }
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; groups?: GroupInfo[]; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[]; noDrop?: boolean; focusInput?: HTMLInputElement; renameGroupId?: string }
   | { kind: "locked"; pointerId: number; x: number; y: number; name: string; told: boolean; clicked: string | null; moved: boolean }
   | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void; takeBack: () => void; last?: { x: number; y: number; shift: boolean; alt: boolean; on: boolean }; peer?: boolean; stale?: boolean }
   | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void; takeBack: () => void; peer?: boolean; stale?: boolean }
@@ -728,9 +728,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         }
         return;
       }
+      if (undo && !sidebarSheet && mod && !e.altKey && k === "z" && !isInteracting() && !cbRef.current.held()) {
+        const t = e.target;
+        const inCanvasUndo = t instanceof HTMLElement && !!t.closest("[data-canvas-undo]");
+        const blocked = t instanceof HTMLElement && (!!t.closest(TEXT_ENTRY) || !!t.closest("select") || (!inCanvasUndo && !!t.closest("[data-hotkey-boundary]")));
+        if (!blocked) { e.preventDefault(); stepUndo(e.shiftKey ? "redo" : "undo"); }
+        return;
+      }
       if (e.target !== document.body) return;
-      if (undo && mod && k === "z" && !isInteracting()) { e.preventDefault(); stepUndo(e.shiftKey ? "redo" : "undo"); }
-      else if (!e.repeat && !mod && !e.altKey && !e.shiftKey) {
+      if (!e.repeat && !mod && !e.altKey && !e.shiftKey) {
         if (k === SNAP_KEY) { e.preventDefault(); toggleSnap(); }
         else if (!sheetOpen && k === ANNOTATE_KEY) { e.preventDefault(); toggleAnnotate(); }
         else if (!sheetOpen && k === AGENT_DOCK_KEY && openAgentDock()) e.preventDefault();
@@ -795,7 +801,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     e.stopPropagation();
-    if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
+    const cardTitle = target.closest<HTMLInputElement>('input[data-testid="canvas-card-title"]');
+    const unfocusedCardTitle = cardTitle && document.activeElement !== cardTitle && !cardTitle.readOnly ? cardTitle : undefined;
+    if (unfocusedCardTitle) e.preventDefault();
+    else if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
     saveCardField(hostRef.current);
     const edited = editingId && editingId !== id ? maker.byId.get(editingId) : undefined;
     const textEl = edited ? hostRef.current?.querySelector<HTMLTextAreaElement>(`[data-testid="maker-text-editor-${editingId}"]`) : null;
@@ -824,9 +833,26 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       frames: !!doc && !!membershipNodes(doc, movable), ...g, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom,
       raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 }, hold: keep,
       groups: groups.length && movable.some((mid) => !maker.byId.has(mid) || maker.byId.get(mid)?.type === "frame") ? groups : undefined,
+      focusInput: unfocusedCardTitle,
     }));
     if (keep) setHold(keep);
   }, [byId, doc, dropRowsShown, editingId, maker, movableOf, floatById, sel, selectedMaker, undo, groups, selecting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onGroupTitleDown = useCallback((e: ReactPointerEvent, g: GroupInfo) => {
+    if (e.button !== 0 || g.locked || selecting) return;
+    e.stopPropagation();
+    saveCardField(hostRef.current);
+    const movable = movableOf(g.memberIds);
+    if (g.memberIds.length > 0 && !movable.length) { startTitle(g); return; }
+    const ids = g.autoFitEnabled && movable.length ? movable : [g.id];
+    setSelected(movable);
+    if (editingId) setEditingId(null);
+    startDocDrag(e, (dragGuard) => ({
+      kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids, clicked: null, moved: false,
+      frames: !!doc && !!membershipNodes(doc, ids), ...dragGuard, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom,
+      raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 }, renameGroupId: g.id,
+    }));
+  }, [doc, editingId, movableOf, selecting, undo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const snapping = (altKey: boolean) => snapActive(snapOn, altKey);
   const snapTargets = (moving: readonly string[], frameId: string | null): SnapBox[] => {
@@ -963,6 +989,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const up = e.type === "pointerup";
     if (up) {
       if ((d.kind === "move" || d.kind === "locked") && d.clicked && !d.moved) setSelected([d.clicked]);
+      if (d.kind === "move" && !d.moved && d.focusInput) d.focusInput.focus();
+      if (d.kind === "move" && !d.moved && d.renameGroupId) {
+        const g = groups.find((item) => item.id === d.renameGroupId);
+        if (g && !g.locked) startTitle(g);
+      }
       if (d.kind === "move" && d.moved && doc) { moveTo(d, e.clientX, e.clientY, e.altKey); showGuides([]); return releaseMove(d, e.clientX, e.clientY); }
       if (d.kind === "resize" && d.last && (e.clientX !== d.last.x || e.clientY !== d.last.y || (!d.peer && snapping(e.altKey) !== d.last.on))) resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
     }
@@ -1921,6 +1952,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       >
         {groups.map((g) => (
           <GroupOutline key={g.id} group={dragSources?.find((s) => s.id === g.id) ?? g} zoom={vp.zoom} target={groupTarget === g.id} editing={renaming === g.id && !g.locked}
+            onTitleDown={onGroupTitleDown}
             edit={(id) => (id ? startTitle(g) : setRenaming(null))} rename={(name) => doc && !refuseHeld("Rename") && run("Rename", () => renameGroup(doc, g.id, name, LOCAL))}
             dissolve={() => doc && !refuseHeld("Ungroup") && run("Ungroup", () => { ungroup(doc, g.id, LOCAL); hostRef.current?.focus({ preventScroll: true }); })} />
         ))}
@@ -1938,7 +1970,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           viewport={vp}
         />
         {dragOut.length > 0 && <DragOutPreview ids={dragOut} byId={maker.byId} />}
-        {doc && maker.frames.length > 0 && MAKER_OVERLAYS.map(({ id, Overlay }) => Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={liveRect} select={setSelected} undo={undo} /> : null)}
+        {doc && maker.frames.length > 0 && MAKER_OVERLAYS.map(({ id, Overlay }) => Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={liveRect} select={setSelected} undo={undo} onNodeDown={onNodeDown} /> : null)}
         {visible.map((n) => (
           <CanvasNode key={n.id} node={n} zoom={vp.zoom} selected={sel.includes(n.id)} handles={!group && !selecting} knownSummary={known.current.get(n.itemId)} openReference={selecting ? undefined : openReference} onPointerDown={onNodeDown} onResizeDown={onResizeDown}
             onViewChange={(id, view) => {

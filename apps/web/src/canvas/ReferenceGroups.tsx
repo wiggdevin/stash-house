@@ -2,7 +2,7 @@ import { groupMemberIds, liveGroupOf, LOCAL, setBounds, setGroup, setGroupProble
 import type * as Y from "yjs";
 import { GROUP_NAME_MAX } from "@stash/schema";
 import { Group, Lock, Pin, Replace, SquareMousePointer, Ungroup, Unlink } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { nodeRect } from "./cull";
 import { cn } from "@/lib/cn";
 import { Button, focusRing, IconButton, Tooltip } from "@/ui";
@@ -36,9 +36,10 @@ export function dropOnGroup(doc: Y.Doc, groups: GroupInfo[], ids: string[], at: 
   return [...notices].join(" ") || null;
 }
 
-export function GroupOutline({ group, zoom, editing, target, edit, rename, dissolve }: {
+export function GroupOutline({ group, zoom, editing, target, edit, rename, dissolve, onTitleDown }: {
   group: GroupInfo; zoom: number; editing: boolean; target: boolean;
   edit: (id: string | null) => void; rename: (title: string) => void; dissolve: () => void;
+  onTitleDown?: (e: ReactPointerEvent, group: GroupInfo) => void;
 }) {
   const original = useRef(""), input = useRef<HTMLInputElement>(null), { left, top } = nodeRect(group.bounds);
   useLayoutEffect(() => { if (editing && input.current) { original.current = input.current.value; input.current.focus({ preventScroll: true }); input.current.select(); } }, [editing]);
@@ -59,7 +60,9 @@ export function GroupOutline({ group, zoom, editing, target, edit, rename, disso
         ) : (
           <Tooltip label={group.name}>
             <Button variant="quiet" size="sm" aria-label={`Rename group ${group.name}`} disabled={group.locked} style={{ maxWidth: Math.max(60, Math.min(256, group.bounds.width * zoom - 44)) }}
-              className="shrink justify-start rounded-row px-1 text-left text-white disabled:opacity-100 sm:min-h-9 sm:text-sm" onClick={() => edit(group.id)}>
+              className={cn("shrink justify-start rounded-row px-1 text-left text-white disabled:opacity-100 sm:min-h-9 sm:text-sm", !group.locked && onTitleDown && "cursor-grab")}
+              onPointerDown={!group.locked && onTitleDown ? (e) => onTitleDown(e, group) : undefined}
+              onClick={(e) => { if (!onTitleDown || e.detail === 0) edit(group.id); }}>
               <span className="line-clamp-2 leading-tight [overflow-wrap:anywhere]">{group.name}</span>
             </Button>
           </Tooltip>
