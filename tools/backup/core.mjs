@@ -18,7 +18,7 @@ import { namedFiles, registeredUploads } from "./references.mjs";
 export const FORMAT = "stash-backup-v1", UNFINISHED = ".partial";
 const FILES = "files", MANIFEST = "manifest.json", SEAL = "manifest.sha256";
 const DB = "stash.db", CANVAS = "canvas.db", STORE = "store", JOURNALS = "agent-run-journal", LIBRARY = "library";
-const MARKER = "store/workspaces/.stash-store-layout", IN_UPLOADS = /^store\/workspaces\/[^/]+\/uploads\//;
+const MARKER = "store/workspaces/.stash-store-layout", PERSONAL_DIR = "store/workspaces/personal", LIBRARY_INDEX = "library/library.json", IN_UPLOADS = /^store\/workspaces\/[^/]+\/uploads\//;
 /** Names the app uses only while it writes a file. One that disappears during the copy was renamed or thrown away. */
 const TEMPORARY = /(?:^|\/)(?:\.(?!stash-store-layout$)[^/]*|stage-[0-9a-f-]{36}|[^/]*\.tmp)(?:\/|$)/;
 const ROUNDS = 5, COPY_TRIES = 3, PIN_TRIES = 1000;
@@ -78,21 +78,32 @@ function listTree(root, skip = []) {
   return { files, folders };
 }
 
+function asDestinationError(e) {
+  if (e && typeof e === "object") e.backupDestination = true;
+  return e;
+}
+
 /** Reads `from` once, writing `to` when given, and returns the size and hash of the bytes it read. */
 function readThrough(from, to, flags = "wx", mtimeMs) {
   const src = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW);
   let dst;
   try {
     const before = fstatSync(src), hash = createHash("sha256"), buffer = Buffer.allocUnsafe(1024 * 1024);
-    if (to) dst = openSync(to, flags, 0o600);
+    if (to) { try { dst = openSync(to, flags, 0o600); } catch (e) { throw asDestinationError(e); } }
     let bytes = 0;
     for (let n; (n = readSync(src, buffer, 0, buffer.length, null)) > 0; bytes += n) {
       hash.update(buffer.subarray(0, n));
-      for (let done = 0; to && done < n;) done += writeSync(dst, buffer, done, n - done);
+      if (to) {
+        try { for (let done = 0; done < n;) done += writeSync(dst, buffer, done, n - done); }
+        catch (e) { throw asDestinationError(e); }
+      }
     }
     const time = mtimeMs ?? before.mtimeMs;
     // The app tells pictures it has already described by size and whole millisecond. The middle of it survives rounding.
-    if (to) { const s = (Math.floor(time) + 0.5) / 1000; futimesSync(dst, s, s); fsyncSync(dst); }
+    if (to) {
+      try { const s = (Math.floor(time) + 0.5) / 1000; futimesSync(dst, s, s); fsyncSync(dst); }
+      catch (e) { throw asDestinationError(e); }
+    }
     return { bytes, sha256: hash.digest("hex"), mtimeMs: time, source: before, settled: sameFile(before, fstatSync(src)) && bytes === before.size };
   } finally { closeSync(src); if (dst !== undefined) closeSync(dst); }
 }
@@ -142,13 +153,22 @@ async function copyDatabases(db, canvas, files, at) {
   return digests;
 }
 
-/** The marker in the media store and its receipt in stash.db must agree, or the app will not open the pair. */
-function requireSameStore(dbPath, markerPath) {
+/** The marker and workspace layout in the media store must match stash.db, or the app will not open the pair. */
+function requireSameStore(dbPath, storeDir) {
   const db = reader(dbPath);
   let receipt;
   try { receipt = db.prepare("SELECT receipt_digest d FROM schema_migrations WHERE version=?").get(STORE_PHASE_VERSION)?.d; } finally { db.close(); }
+  const personalPath = join(storeDir, "workspaces", "personal");
+  const markerPath = join(storeDir, "workspaces", ".stash-store-layout");
+  const personal = lstatSync(personalPath, { throwIfNoEntry: false });
+  if (!personal?.isDirectory() || personal.isSymbolicLink()) {
+    throw new BackupError("the media store is missing its workspaces/personal folder");
+  }
+  const markerInfo = lstatSync(markerPath, { throwIfNoEntry: false });
   let marker = null;
-  try { marker = readFileSync(markerPath, "utf8"); } catch { /* reported below */ }
+  if (markerInfo?.isFile() && !markerInfo.isSymbolicLink()) {
+    try { marker = readFileSync(markerPath, "utf8"); } catch { /* reported below */ }
+  }
   if (!receipt || marker !== receipt) throw new BackupError("the media store does not belong to this stash.db (its layout marker is missing or different)");
 }
 
@@ -167,12 +187,13 @@ function copyTrees(trees, files, staged, registered, known) {
       try {
         const old = staged.get(path);
         if (old && sameFile(old.source, lstatSync(from))) { seen.add(path); continue; }
-        mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+        try { mkdirSync(dirname(to), { recursive: true, mode: 0o700 }); } catch (e) { throw asDestinationError(e); }
         let copy;
         for (let i = 0; i < COPY_TRIES && !copy?.settled; i++) copy = readThrough(from, to, "w");
         if (copy.settled) { staged.set(path, copy); seen.add(path); }
         else { staged.delete(path); rmSync(to); busy.add(path); leftOut.push({ path, why: "it was still being written" }); }
       } catch (e) {
+        if (e.backupDestination) throw new BackupError(`${path} could not be written to the backup: ${e.message}`);
         if (e.code === "ENOENT") continue; // deleted since the walk; the caller decides whether that matters
         if (!known.has(path)) throw new BackupError(`${path} could not be copied: ${e.message}`);
         staged.delete(path); rmSync(to, { force: true }); leftOut.push({ path, why: `it could not be copied: ${e.message}` });
@@ -249,7 +270,7 @@ export async function takeFullBackup(input, deps = {}) {
       await at("listed", rounds);
       takenAt = new Date().toISOString();
       databases = await copyDatabases(db, canvas, files, at);
-      requireSameStore(join(files, DB), join(store, "workspaces", ".stash-store-layout"));
+      requireSameStore(join(files, DB), store);
       await at("databases", rounds);
       const copy = reader(join(files, DB)), canvasCopy = reader(join(files, CANVAS));
       let registered;
@@ -269,6 +290,7 @@ export async function takeFullBackup(input, deps = {}) {
       const holds = ({ path, or, bytes }) => [path, or].some((p) => p && staged.has(p) && (bytes === undefined || staged.get(p).bytes === bytes));
       const missing = named.needed.filter((f) => !holds(f)), refused = missing.filter((f) => !known.has(f.path));
       named.missing = missing;
+      if (library && !staged.has(LIBRARY_INDEX)) throw new BackupError(`--library: ${library} lost library.json during the backup`);
       if (!gone.length && !refused.length) break;
       const now = JSON.stringify(refused.map((f) => f.path));
       if (!gone.length && now === lastMissing && !refused.some((f) => copied.busy.has(f.path))) throw new BackupError(`stash.db names ${refused.length} file(s) that are missing or cut short in the live folders, or have no row in uploads: ${few(refused.map((f) => f.path))}. ` +
@@ -321,6 +343,8 @@ export function readFullBackup(folder) {
   const extra = readdirSync(folder).filter((n) => ![FILES, MANIFEST, SEAL, ".DS_Store"].includes(n));
   if (extra.length) throw new BackupError(`the backup folder holds something else: ${few(extra)}`);
   verifyFiles(join(folder, FILES), manifest);
+  if (manifest.library && !Object.hasOwn(manifest.files, LIBRARY_INDEX)) throw new BackupError("the backup marks library included, but library/library.json is missing");
+  if (!manifest.folders.includes(PERSONAL_DIR)) throw new BackupError("the backup is missing store/workspaces/personal");
   return manifest;
 }
 
@@ -362,7 +386,8 @@ function fillFolder(from, to, manifest, at) {
   verifyFiles(to, manifest, { [DB]: waiting });
   verifyBackup(join(to, waiting), manifest.databases[DB]);
   verifyBackup(join(to, CANVAS), manifest.databases[CANVAS]);
-  requireSameStore(join(to, waiting), join(to, MARKER));
+  requireSameStore(join(to, waiting), join(to, STORE));
+  if (manifest.library && !existsSync(join(to, LIBRARY_INDEX))) throw new BackupError("restored library is missing library.json");
   for (const folder of [...manifest.folders].reverse()) sync(join(to, folder));
   at("matched");
   closeSync(openSync(join(to, DB), "wx", 0o600)); // fails when something else made a stash.db; a rename alone would replace it

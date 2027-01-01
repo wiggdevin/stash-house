@@ -165,20 +165,58 @@ function endFailedTransaction(db: DatabaseSync, e: unknown): unknown {
  * - Writes made straight on the connection, not through the store, between SQLite's rollback and the moment it is
  *   noticed commit on their own: no wrapper sees them.
  */
+type TxHooks = { onCommit: (() => void)[]; onRollback: (() => void)[] };
+const TX_HOOKS = new WeakMap<DatabaseSync, TxHooks[]>();
+export function onTransactionCommit(db: DatabaseSync, fn: () => void): void {
+  const stack = TX_HOOKS.get(db);
+  if (!stack?.length) { fn(); return; }
+  stack.at(-1)!.onCommit.push(fn);
+}
+export function onTransactionRollback(db: DatabaseSync, fn: () => void): void {
+  const stack = TX_HOOKS.get(db);
+  if (stack?.length) stack.at(-1)!.onRollback.push(fn);
+}
+function runTxHooks(fns: readonly (() => void)[], reverse = false): void {
+  const list = reverse ? [...fns].reverse() : fns;
+  for (const fn of list) { try { fn(); } catch {} }
+}
+
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const depth = TX_DEPTH.get(db) ?? 0, name = `stash_sp_${depth}`;
   assertTransactionUsable(db);
   db.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${name}`);
   TX_DEPTH.set(db, depth + 1);
+  const stack = TX_HOOKS.get(db) ?? [];
+  const frame: TxHooks = { onCommit: [], onRollback: [] };
+  stack.push(frame);
+  TX_HOOKS.set(db, stack);
   try {
     const out = fn();
     if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
     assertTransactionUsable(db);
     db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
-    if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
+    stack.pop();
+    if (depth === 0) {
+      TX_HOOKS.delete(db);
+      for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db);
+      PENDING_READY.delete(db);
+      runTxHooks(frame.onCommit);
+    } else if (stack.length > 0) {
+      stack.at(-1)!.onCommit.push(...frame.onCommit);
+      stack.at(-1)!.onRollback.push(...frame.onRollback);
+    }
     return out;
   } catch (e) {
-    throw depth === 0 ? endFailedTransaction(db, e) : endFailedLevel(db, depth, name, e);
+    const err = depth === 0 ? endFailedTransaction(db, e) : endFailedLevel(db, depth, name, e);
+    if (depth === 0) {
+      const all = stack.splice(0);
+      TX_HOOKS.delete(db);
+      for (let i = all.length - 1; i >= 0; i--) runTxHooks(all[i]!.onRollback, true);
+    } else {
+      stack.pop();
+      runTxHooks(frame.onRollback, true);
+    }
+    throw err;
   } finally {
     TX_DEPTH.set(db, depth);
     if (depth === 0) DOOMED.delete(db);
@@ -523,9 +561,12 @@ export class Store {
     return this.getBoard(id)!;
   }
   transaction<T>(fn: () => T): T { return runInTransaction(this.#db, () => { this.assertActive(); return fn(); }); }
+  onCommit(fn: () => void): void { onTransactionCommit(this.#db, fn); }
+  onRollback(fn: () => void): void { onTransactionRollback(this.#db, fn); }
   /** True while this store's connection has an open transaction, whoever opened it. */
   get inTransaction(): boolean { return this.#db.isTransaction; }
   addSaves(boardId: string, itemIds: string[], part: string | null = null, idOf: (itemId: string) => string = () => uid("s")): Save[] {
+    const normPart = part === "" ? null : part;
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
@@ -533,10 +574,10 @@ export class Store {
       this.ensureAgentFirstTables(); // row triggers: each new save is its own row instance (row-instances.ts)
       let prev = (this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
       const now = nowIso(), insert = this.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING");
-      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null), id = idOf(itemId); if (Number(insert.run(id, boardId, itemId, part, ord, now).changes) > 0) prev = ord; }
+      for (const itemId of itemIds) { const ord = generateKeyBetween(prev, null), id = idOf(itemId); if (Number(insert.run(id, boardId, itemId, normPart, ord, now).changes) > 0) prev = ord; }
       this.prepare("UPDATE boards SET updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(now, boardId);
     });
-    return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
+    return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === normPart);
   }
   updateBoard(id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null; parentId?: string | null; ord?: number }): Board | null {
     this.ensureAgentFirstTables();
@@ -620,15 +661,15 @@ export class Store {
     });
   }
   moveSave(saveId: string, before: string | null, after: string | null): string {
-    const save = this.getSave(saveId);
-    if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
-    assertNotSmart(this.#db, this.scope.workspaceId, save.boardId, "reorder");
-    let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
-    const at = neighborIndex(rest.map((s) => s.id), saveId, before, after, {
-      allowBothNull: false, selfMsg: "a save cannot be its own neighbour", missingMsg: (id) => `neighbour ${id} is not on the same board`,
-      notAdjMsg: "before and after are not adjacent", emptyMsg: "give before or after: the board has other saves",
-    }, (m) => new MoveSaveError(m));
     return this.transaction(() => {
+      const save = this.getSave(saveId);
+      if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
+      assertNotSmart(this.#db, this.scope.workspaceId, save.boardId, "reorder");
+      let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
+      const at = neighborIndex(rest.map((s) => s.id), saveId, before, after, {
+        allowBothNull: false, selfMsg: "a save cannot be its own neighbour", missingMsg: (id) => `neighbour ${id} is not on the same board`,
+        notAdjMsg: "before and after are not adjacent", emptyMsg: "give before or after: the board has other saves",
+      }, (m) => new MoveSaveError(m));
       // Each save this re-keys gets a new order change (row triggers, row-instances.ts): a rebalance moves them all.
       this.ensureAgentFirstTables();
       const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
@@ -641,12 +682,12 @@ export class Store {
       return ord;
     });
   }
-  private toSave = (r: Row): Save => ({ id: r.id as string, boardId: r.board_id as string, itemId: r.item_id as string, part: (r.part as string | null) ?? null, order: r.ord as string, note: (r.note as string | null) ?? null, savedAt: r.saved_at as string });
+  private toSave = (r: Row): Save => ({ id: r.id as string, boardId: r.board_id as string, itemId: r.item_id as string, part: (r.part as string | null) || null, order: r.ord as string, note: (r.note as string | null) ?? null, savedAt: r.saved_at as string });
   savedBoardsOf(itemIds: readonly string[]): { itemId: string; boardIds: string[] }[] {
     const ids = [...new Set(itemIds)];
     if (!ids.length) return [];
     if (ids.length > SAVED_ITEMS_MAX) throw new Error(`at most ${SAVED_ITEMS_MAX} item ids`);
-    const rows = this.prepare(`SELECT item_id, board_id FROM saves WHERE workspace_id = :workspace AND part IS NULL AND item_id IN (${ids.map(() => "?").join(",")}) ORDER BY item_id, board_id`).all(...ids) as { item_id: string; board_id: string }[];
+    const rows = this.prepare(`SELECT item_id, board_id FROM saves WHERE workspace_id = :workspace AND (part IS NULL OR part = '') AND item_id IN (${ids.map(() => "?").join(",")}) ORDER BY item_id, board_id`).all(...ids) as { item_id: string; board_id: string }[];
     const out = new Map<string, string[]>();
     for (const r of rows) out.set(r.item_id, [...(out.get(r.item_id) ?? []), r.board_id]);
     return [...out].map(([itemId, boardIds]) => ({ itemId, boardIds }));
@@ -696,8 +737,8 @@ export class Store {
       const order = generateKeyBetween(last?.ord ?? null, null);
       // A member added is a new row instance (row triggers, row-instances.ts); one held already keeps its own.
       this.ensureAgentFirstTables();
-      this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role").run(m.kitId, m.itemId, m.part, m.role, order);
-      return { ...m, order };
+      const row = this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role RETURNING ord").get(m.kitId, m.itemId, m.part, m.role, order) as { ord: string } | undefined;
+      return { ...m, order: row ? String(row.ord) : order };
     });
   }
   listMemberships(kitId: string): Membership[] {

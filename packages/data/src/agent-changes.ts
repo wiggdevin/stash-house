@@ -183,13 +183,13 @@ function storeChange(store: Store, seq: number, action: StoreChangeAction, rows:
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
   const missing = missingItemsOf(store, full), missingBoards = missingBoardsOf(store, full), deletedCanvases = deletedCanvasesOf(store, full);
   const saveBoards = saveBoardsOf(store, full), parentBoards = parentBoardsOf(store, full), memberItems = memberItemsOf(store, full);
-  const saveItems = saveItemsOf(store, full), coverItems = coverItemsOf(store, full);
+  const saveItems = saveItemsOf(store, full), coverItems = coverItemsOf(store, full), pickItems = pickItemsOf(store, full);
   const change = StoreAgentChangeSchema.parse({
     v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
     ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq,
     ...(deletedCanvases ? { deletedCanvases } : {}), ...(saveBoards ? { saveBoards } : {}),
     ...(parentBoards ? { parentBoards } : {}), ...(memberItems ? { memberItems } : {}),
-    ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}),
+    ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}), ...(pickItems ? { pickItems } : {}),
   });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
@@ -290,6 +290,7 @@ function referencedItemsOf(store: Store, rows: RowDiffSet, ids: string[]): SaveB
 }
 const saveItemsOf = (store: Store, rows: RowDiffSet) => referencedItemsOf(store, rows, rows.saves.filter(putsSaveOnBoard).map((d) => d.before!.itemId));
 const coverItemsOf = (store: Store, rows: RowDiffSet) => referencedItemsOf(store, rows, rows.boards.filter(putsCoverBack).map((d) => d.before!.cover!));
+const pickItemsOf = (store: Store, rows: RowDiffSet) => referencedItemsOf(store, rows, rows.picks.filter((d) => d.before !== null && d.after === null).map((d) => d.before!.itemId));
 /** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
 function canvasRestores(store: Store, canvasId: string): number {
   store.ensureAgentFirstTables();
@@ -941,6 +942,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const itemsBackAt = new Map(items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
   const saveItemIdentity = new Map((change.saveItems ?? []).map((i) => [i.id, i.identity]));
   const coverItemIdentity = new Map((change.coverItems ?? []).map((i) => [i.id, i.identity]));
+  const pickItemIdentity = new Map((change.pickItems ?? []).map((i) => [i.id, i.identity]));
   const itemReplaced = (recorded: Map<string, string>, id: string) => {
     const was = recorded.get(id);
     return was !== undefined && (itemsBackAt.has(id) ? itemsBackAt.get(id) : readItemRow(store, id)?.identity) !== was;
@@ -1141,6 +1143,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   for (const p of picks) if (p.before && p.after === null) {
     const id = pickRowKey(p.before).replaceAll("\u0000", "/");
     if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+    else if (itemReplaced(pickItemIdentity, p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick was deleted and made again after this change` });
     if (canvasDeletedSince(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted after this change` });
     pickCanvases.set(p.before.canvasId, 0);
   }
@@ -1496,12 +1499,12 @@ export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgent
     ])) as unknown as RowDiffSet;
     const missing = missingItemsOf(store, rows), missingBoards = missingBoardsOf(store, rows), deletedCanvases = deletedCanvasesOf(store, rows);
     const saveBoards = saveBoardsOf(store, rows), parentBoards = parentBoardsOf(store, rows), memberItems = memberItemsOf(store, rows);
-    const saveItems = saveItemsOf(store, rows), coverItems = coverItemsOf(store, rows);
+    const saveItems = saveItemsOf(store, rows), coverItems = coverItemsOf(store, rows), pickItems = pickItemsOf(store, rows);
     const putBack = StoreAgentChangeSchema.parse({
       v: change.v, kind: change.kind, action: change.action, rows, ...(change.merge ? { merge: change.merge } : {}),
       ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}), seq, ...(deletedCanvases ? { deletedCanvases } : {}),
       ...(saveBoards ? { saveBoards } : {}), ...(parentBoards ? { parentBoards } : {}), ...(memberItems ? { memberItems } : {}),
-      ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}),
+      ...(saveItems ? { saveItems } : {}), ...(coverItems ? { coverItems } : {}), ...(pickItems ? { pickItems } : {}),
     });
     const knownDependents = planRevert(store, putBack).dependents;
     return { counts, putBack: knownDependents.length ? StoreAgentChangeSchema.parse({ ...putBack, knownDependents }) : putBack };
