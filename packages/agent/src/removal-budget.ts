@@ -12,6 +12,14 @@ import type { ToolContext } from "./tools";
 export const clientsOf = (doc: Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 export const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.message : String(e));
 
+export function postAgentUndo(ctx: ToolContext, body: unknown): Promise<Response> {
+  return ctx.api("/agent/undo", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
+    body: JSON.stringify(body),
+  });
+}
+
 /**
  * Takes back a change recorded on this run's receipt. True when the receipt no longer holds it: the server cleared it,
  * or has no such record. A removal that was never applied can ignore a false: its clocks are never held, so undo skips it.
@@ -19,11 +27,7 @@ export const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.me
 export async function cancelRemoval(ctx: ToolContext, changeId: number | null): Promise<boolean> {
   if (changeId === null || ctx.config.scope.type !== "canvas") return true;
   try {
-    const res = await ctx.api("/agent/undo", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
-      body: JSON.stringify({ cancel: { canvasId: ctx.config.scope.canvasId, changeId } }),
-    });
+    const res = await postAgentUndo(ctx, { cancel: { canvasId: ctx.config.scope.canvasId, changeId } });
     await res.body?.cancel().catch(() => {});
     return res.ok || res.status === 404;
   } catch { return false; }

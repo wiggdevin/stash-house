@@ -770,55 +770,55 @@ export async function safeFetch(
   );
   let current = await resolveSafePublicUrl(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let status: number;
+    let location: string | null;
+    let contentType: string;
+    let bytes: Uint8Array;
     if (!customFetch) {
       const res = await pinnedHttpsRequest(current, opts);
-      if (res.status >= 300 && res.status < 400) {
-        if (!res.location || hop === MAX_REDIRECTS) {
-          throw new AgentHttpError(502, "too many or invalid redirects");
-        }
-        let nextUrl: string;
-        try {
-          nextUrl = new URL(res.location, current.url).toString();
-        } catch {
-          throw new AgentHttpError(502, "too many or invalid redirects");
-        }
-        current = await resolveSafePublicUrl(nextUrl);
-        continue;
+      status = res.status;
+      location = res.location;
+      contentType = res.contentType;
+      bytes = res.bytes;
+    } else {
+      let res: Response;
+      try {
+        res = await customFetch(current.url.toString(), {
+          headers: { "user-agent": USER_AGENT, accept: opts.accept },
+          redirect: "manual",
+          signal: AbortSignal.timeout(opts.timeoutMs),
+        });
+      } catch (e) {
+        throw unreachableError(e);
       }
-      return { finalUrl: current.url.toString(), contentType: res.contentType, bytes: res.bytes };
+      status = res.status;
+      if (status >= 300 && status < 400) {
+        void res.body?.cancel().catch(() => undefined);
+        location = res.headers.get("location");
+        contentType = "";
+        bytes = new Uint8Array();
+      } else if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined);
+        throw remoteStatusError(status);
+      } else {
+        location = null;
+        contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+        bytes = await readStreamCapped(res, opts.maxBytes);
+      }
     }
-
-    let res: Response;
-    try {
-      res = await customFetch(current.url.toString(), {
-        headers: { "user-agent": USER_AGENT, accept: opts.accept },
-        redirect: "manual",
-        signal: AbortSignal.timeout(opts.timeoutMs),
-      });
-    } catch (e) {
-      throw unreachableError(e);
-    }
-    if (res.status >= 300 && res.status < 400) {
-      void res.body?.cancel().catch(() => undefined);
-      const loc = res.headers.get("location");
-      if (!loc || hop === MAX_REDIRECTS) {
+    if (status >= 300 && status < 400) {
+      if (!location || hop === MAX_REDIRECTS) {
         throw new AgentHttpError(502, "too many or invalid redirects");
       }
       let nextUrl: string;
       try {
-        nextUrl = new URL(loc, current.url).toString();
+        nextUrl = new URL(location, current.url).toString();
       } catch {
         throw new AgentHttpError(502, "too many or invalid redirects");
       }
       current = await resolveSafePublicUrl(nextUrl);
       continue;
     }
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => undefined);
-      throw remoteStatusError(res.status);
-    }
-    const contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-    const bytes = await readStreamCapped(res, opts.maxBytes);
     return { finalUrl: current.url.toString(), contentType, bytes };
   }
   throw new AgentHttpError(502, "too many redirects");

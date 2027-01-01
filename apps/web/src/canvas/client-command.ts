@@ -4,7 +4,7 @@ import type { ClientCommandResponse } from "./chrome-config";
 
 type InteractPreviewCmd = Extract<ClientCommand, { type: "interact_preview" }>;
 
-function escapeAttr(value: string): string {
+export function escapeAttr(value: string): string {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
   return value.replace(/["\\]/g, "\\$&");
 }
@@ -49,10 +49,11 @@ function findPreviewContainer(
   return null;
 }
 
-function performDomAction(
+export function performDomAction(
   el: Element,
   cmd: InteractPreviewCmd,
   win: Window | null,
+  opts?: { allowResize?: boolean; useNativeSetter?: boolean },
 ): void {
   const scope = (el.ownerDocument?.defaultView ?? win) as (Window & typeof globalThis) | null;
   const HtmlEl = scope?.HTMLElement ?? HTMLElement;
@@ -61,6 +62,11 @@ function performDomAction(
   const MouseEv = scope?.MouseEvent ?? MouseEvent;
   const KeyboardEv = scope?.KeyboardEvent ?? KeyboardEvent;
   const Ev = scope?.Event ?? Event;
+  if (opts?.allowResize && cmd.action === "resize" && el instanceof HtmlEl) {
+    if (cmd.width !== undefined) el.style.width = `${cmd.width}px`;
+    if (cmd.height !== undefined) el.style.height = `${cmd.height}px`;
+    return;
+  }
   const rect = typeof el.getBoundingClientRect === "function"
     ? el.getBoundingClientRect()
     : { left: 0, top: 0, width: 0, height: 0 };
@@ -113,7 +119,7 @@ function performDomAction(
     if (isInput) {
       const field = el as HTMLInputElement | HTMLTextAreaElement;
       const proto = Object.getPrototypeOf(field);
-      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      const desc = opts?.useNativeSetter !== false ? Object.getOwnPropertyDescriptor(proto, "value") : undefined;
       if (desc?.set) desc.set.call(field, text);
       else field.value = text;
       field.dispatchEvent(new Ev("input", { bubbles: true }));
@@ -146,8 +152,9 @@ interface PreviewInteractAck {
   error?: unknown;
 }
 
-interface PreviewInteractPayload {
+export interface PreviewInteractPayload {
   type: "stash:preview-interact";
+  source?: "stash-host";
   commandId: string;
   channelId?: string;
   action: InteractPreviewCmd["action"];
@@ -159,34 +166,47 @@ interface PreviewInteractPayload {
   text?: string;
 }
 
-function postAndAwaitIframeAck(
+export function postAndAwaitIframeAck(
   iframe: HTMLIFrameElement,
   payload: PreviewInteractPayload,
   win: Window | null,
   timeoutMs: number,
   targetId: string | undefined,
-): Promise<ClientCommandResponse> {
+  opts?: {
+    acceptTypes?: readonly string[];
+    requireWidgetSource?: boolean;
+    timeoutError?: string;
+    readyError?: string;
+    postError?: string;
+  },
+): Promise<ClientCommandResponse & { timedOut?: boolean }> {
   const targetWindow = iframe.contentWindow;
   if (!targetWindow || typeof targetWindow.postMessage !== "function" || !win) {
-    return Promise.resolve({ ok: false, error: "Preview iframe is not ready for interaction" });
+    return Promise.resolve({
+      ok: false,
+      error: opts?.readyError ?? "Preview iframe is not ready for interaction",
+    });
   }
+  const acceptTypes = opts?.acceptTypes ?? ["preview-interact-ack"];
+  const requireWidgetSource = opts?.requireWidgetSource ?? true;
 
-  return new Promise<ClientCommandResponse>((resolve) => {
+  return new Promise<ClientCommandResponse & { timedOut?: boolean }>((resolve) => {
     let settled = false;
     const cleanup = () => {
       win.removeEventListener("message", onMessage);
       clearTimeout(timer);
     };
-    const finish = (res: ClientCommandResponse) => {
+    const finish = (res: ClientCommandResponse & { timedOut?: boolean }) => {
       if (settled) return;
       settled = true;
       cleanup();
       resolve(res);
     };
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as PreviewInteractAck | null;
+      const data = ev.data as (PreviewInteractAck & { result?: unknown }) | null;
       if (!data || typeof data !== "object") return;
-      if (data.source !== "stash-widget" || data.type !== "preview-interact-ack") return;
+      if (typeof data.type !== "string" || !acceptTypes.includes(data.type)) return;
+      if (requireWidgetSource && data.source !== "stash-widget") return;
       if (data.commandId !== payload.commandId) return;
       if (!ev.source || ev.source !== targetWindow) return;
       if (data.ok !== true) {
@@ -198,18 +218,24 @@ function postAndAwaitIframeAck(
       }
       finish({
         ok: true,
-        result: {
-          action: payload.action,
-          targetId: targetId ?? null,
-          selector: payload.selector ?? null,
-          tagName: typeof data.tagName === "string" ? data.tagName : null,
-          via: "iframe-postMessage",
-        },
+        result: data.result !== undefined
+          ? data.result
+          : {
+            action: payload.action,
+            targetId: targetId ?? null,
+            selector: payload.selector ?? null,
+            ...(typeof data.tagName === "string" ? { tagName: data.tagName } : requireWidgetSource ? { tagName: null } : {}),
+            via: "iframe-postMessage",
+          },
       });
     };
 
     const timer = setTimeout(() => {
-      finish({ ok: false, error: `Preview iframe did not acknowledge "${payload.action}" within ${timeoutMs}ms` });
+      finish({
+        ok: false,
+        timedOut: true,
+        error: opts?.timeoutError ?? `Preview iframe did not acknowledge "${payload.action}" within ${timeoutMs}ms`,
+      });
     }, timeoutMs);
 
     win.addEventListener("message", onMessage);
@@ -218,7 +244,7 @@ function postAndAwaitIframeAck(
     } catch (err) {
       finish({
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to post interaction to preview iframe",
+        error: err instanceof Error ? err.message : (opts?.postError ?? "Failed to post interaction to preview iframe"),
       });
     }
   });

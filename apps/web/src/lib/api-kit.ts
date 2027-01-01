@@ -1,5 +1,5 @@
 import { BoardToolError, MakeStore, getStore, isStoreAccessError, storeAccessMessage, type Store } from "@stash/data";
-import { MakeIdSchema, MakeOutputSchema, MakeSchema, mediaUrl, type Make, type StoreScope } from "@stash/schema";
+import { GEN_PROMPT_MAX, MakeIdSchema, MakeOutputSchema, MakeSchema, mediaUrl, type Make, type StoreScope } from "@stash/schema";
 import { z } from "zod";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
 import { agentRunOf, AgentHttpError } from "@/agent-server/errors";
@@ -78,6 +78,21 @@ export function assertGoogleRun(req: Request, expected?: LiveRun): void {
   if (!live || (expected && live !== expected)) throw new RequestScopeError(403);
 }
 
+export function boardToolErrorResponse(e: unknown): Response | null {
+  if (!(e instanceof BoardToolError)) return null;
+  const msg = readAuthConfig().mode === "google" && e.status === 404 ? "not found" : e.message;
+  return Response.json({ error: msg }, { status: e.status });
+}
+
+export function genPromptParseError(issues: z.ZodIssue[]): Response {
+  return issues.some((i) => i.path[0] === "prompt" && i.code === "too_big")
+    ? Response.json(
+      { error: `Prompt must be at most ${GEN_PROMPT_MAX.toLocaleString("en-US")} characters.`, detail: issues },
+      { status: 400 },
+    )
+    : badInput(issues);
+}
+
 export const boardToolRoute = <S extends z.ZodTypeAny>(
   path: string,
   schema: S,
@@ -86,7 +101,8 @@ export const boardToolRoute = <S extends z.ZodTypeAny>(
   const id = safeDecode((await ctx.params).id), preview = new URL(req.url).searchParams.get("preview") === "1";
   try { return run(storeOf(req), id, data, preview); }
   catch (e) {
-    if (e instanceof BoardToolError) return Response.json({ error: readAuthConfig().mode === "google" && e.status === 404 ? "not found" : e.message }, { status: e.status });
+    const res = boardToolErrorResponse(e);
+    if (res) return res;
     throw e;
   }
 });

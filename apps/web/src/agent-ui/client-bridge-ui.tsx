@@ -2,6 +2,7 @@
 import { appPath, CLIENT_ACK_BROWSER_REASONS, ITEM_KINDS, ListItemsQuerySchema, MakeIdSchema, unscopedPath, type ClientCommand } from "@stash/schema";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
+import { escapeAttr, performDomAction, postAndAwaitIframeAck } from "@/canvas/client-command";
 import { itemsQueryFor, parseSearchParams, searchHref, type SearchParamsInput } from "@/app/(library)/(browse)/search/search-query";
 import { makerApi } from "@/library/maker-api";
 import { selection } from "@/library/stores";
@@ -392,19 +393,17 @@ export function planFilters(query: Record<string, unknown>, current: URL | null)
 
 const searchPageMounted = () => typeof document !== "undefined" && document.querySelector('[data-testid="search-heading"]') !== null;
 
-/**
- * Whether the item query applies `tab`: "all" (no saved filter) or the slug of a saved filter in this workspace. The
- * route ignores any other slug, so the page would look filtered by the address alone. Null: the lookup failed.
- */
-async function tabKnown(tab: string, waitMs: number, stop?: AbortSignal): Promise<boolean | null> {
-  if (tab === "all") return true;
+async function withDeadline<T>(
+  waitMs: number,
+  stop: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T | null> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), Math.max(0, waitMs));
-  // A stopped run has no use for the answer.
   const onStop = () => abort.abort();
   stop?.addEventListener("abort", onStop, { once: true });
   try {
-    return (await makerApi.pills(abort.signal)).some((p) => p.slug === tab);
+    return await run(abort.signal);
   } catch {
     return null;
   } finally {
@@ -414,24 +413,25 @@ async function tabKnown(tab: string, waitMs: number, stop?: AbortSignal): Promis
 }
 
 /**
+ * Whether the item query applies `tab`: "all" (no saved filter) or the slug of a saved filter in this workspace. The
+ * route ignores any other slug, so the page would look filtered by the address alone. Null: the lookup failed.
+ */
+async function tabKnown(tab: string, waitMs: number, stop?: AbortSignal): Promise<boolean | null> {
+  if (tab === "all") return true;
+  return withDeadline(waitMs, stop, async (signal) => (await makerApi.pills(signal)).some((p) => p.slug === tab));
+}
+
+/**
  * Whether this workspace has the site: its page says "no longer exists" for any other id while its address is the one
  * asked for, so arrival alone proves nothing. Null: the lookup failed.
  */
 async function siteKnown(base: string, makeId: string, waitMs: number, stop?: AbortSignal): Promise<boolean | null> {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), Math.max(0, waitMs));
-  const onStop = () => abort.abort();
-  stop?.addEventListener("abort", onStop, { once: true });
-  try {
-    const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}/site`, scopeOfBase(base)), { signal: abort.signal, cache: "no-store" });
+  return withDeadline(waitMs, stop, async (signal) => {
+    const url = appPath(`/api/makes/${encodeURIComponent(makeId)}/site`, scopeOfBase(base));
+    const res = await fetch(url, { signal, cache: "no-store" });
     // 400 is the answer for a make that is not a site.
     return res.ok ? true : res.status === 404 || res.status === 400 ? false : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
-  }
+  });
 }
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
@@ -2220,11 +2220,6 @@ function navigationTarget(href: string, meta: ClientCommandMeta): { target: stri
   return { target: baseWorkspace ? href : `${unscopedPath(url.pathname)}${url.search}${url.hash}` };
 }
 
-function escapeAttr(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replace(/["\\]/g, "\\$&");
-}
-
 function isCanvasHostMounted(): boolean {
   return typeof document !== "undefined" && document.querySelector('[data-testid="canvas-host"]') !== null;
 }
@@ -2273,52 +2268,6 @@ function findNonCanvasPreview(targetId?: string): { container: HTMLElement; ifra
   return container ? { container, iframe: null } : null;
 }
 
-function performNonCanvasDomAction(el: Element, cmd: InteractPreviewCommand): void {
-  const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
-  const clientX = cmd.x ?? rect.left + rect.width / 2;
-  const clientY = cmd.y ?? rect.top + rect.height / 2;
-  if (cmd.action === "resize" && el instanceof HTMLElement) {
-    if (cmd.width !== undefined) el.style.width = `${cmd.width}px`;
-    if (cmd.height !== undefined) el.style.height = `${cmd.height}px`;
-    return;
-  }
-  if (cmd.action === "click") {
-    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX, clientY }));
-    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX, clientY }));
-    if (el instanceof HTMLElement && typeof el.click === "function") el.click();
-    else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX, clientY }));
-    return;
-  }
-  if (cmd.action === "hover") {
-    el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, clientX, clientY }));
-    el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, clientX, clientY }));
-    el.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX, clientY }));
-    return;
-  }
-  if (cmd.action === "scroll") {
-    if (el instanceof HTMLElement) {
-      el.scrollLeft = cmd.x ?? 0;
-      el.scrollTop = cmd.y ?? 0;
-    }
-    el.dispatchEvent(new Event("scroll", { bubbles: true }));
-    return;
-  }
-  if (cmd.action === "type") {
-    const text = cmd.text ?? "";
-    if (el instanceof HTMLElement && typeof el.focus === "function") el.focus();
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      el.value = text;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    } else if (el instanceof HTMLElement && el.isContentEditable) {
-      el.textContent = text;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: text.slice(-1) || "Unidentified" }));
-    el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: text.slice(-1) || "Unidentified" }));
-  }
-}
-
 async function interactWithNonCanvasPreview(
   commandId: string,
   command: InteractPreviewCommand,
@@ -2338,75 +2287,37 @@ async function interactWithNonCanvasPreview(
       if (command.width !== undefined) iframe.style.width = `${command.width}px`;
       if (command.height !== undefined) iframe.style.height = `${command.height}px`;
     }
-    const targetWindow = iframe.contentWindow;
-    if (!targetWindow || typeof targetWindow.postMessage !== "function") {
-      return failure("preview_failed", "Preview iframe is not ready for interaction.");
+    const channelId = iframe.dataset.stashChannel;
+    const res = await postAndAwaitIframeAck(
+      iframe,
+      {
+        type: "stash:preview-interact",
+        source: "stash-host",
+        commandId,
+        ...(channelId ? { channelId } : {}),
+        action: command.action,
+        selector: command.selector,
+        x: command.x,
+        y: command.y,
+        width: command.width,
+        height: command.height,
+        text: command.text,
+      },
+      typeof window !== "undefined" ? window : null,
+      ackTimeoutMs,
+      command.targetId,
+      {
+        acceptTypes: ["preview-interact-ack", "stash:preview-interact-ack"],
+        requireWidgetSource: false,
+        readyError: "Preview iframe is not ready for interaction.",
+        timeoutError: "Preview did not acknowledge interaction.",
+        postError: "Unable to message preview iframe.",
+      },
+    );
+    if (!res.ok) {
+      return failure(res.timedOut ? "preview_timeout" : "preview_failed", res.error ?? "Preview interaction failed.");
     }
-    return new Promise<CommandResponse>((resolve) => {
-      let done = false;
-      const cleanup = () => {
-        clearTimeout(timer);
-        window.removeEventListener("message", onMessage);
-      };
-      const finishAck = (res: CommandResponse) => {
-        if (done) return;
-        done = true;
-        cleanup();
-        resolve(res);
-      };
-      const onMessage = (ev: MessageEvent) => {
-        const data = ev.data as Record<string, unknown> | null;
-        if (!data || typeof data !== "object") return;
-        if (data.type !== "preview-interact-ack" && data.type !== "stash:preview-interact-ack") return;
-        if (!ev.source || ev.source !== targetWindow || data.commandId !== commandId) return;
-        if (data.ok !== true) {
-          finishAck(
-            failure(
-              "preview_failed",
-              typeof data.error === "string" && data.error ? data.error : "Preview interaction failed.",
-            ),
-          );
-          return;
-        }
-        finishAck(
-          handled(
-            data.result !== undefined
-              ? data.result
-              : {
-                  action: command.action,
-                  targetId: command.targetId ?? null,
-                  selector: command.selector ?? null,
-                  via: "iframe-postMessage",
-                },
-          ),
-        );
-      };
-      const timer = setTimeout(() => {
-        finishAck(failure("preview_timeout", "Preview did not acknowledge interaction."));
-      }, ackTimeoutMs);
-      window.addEventListener("message", onMessage);
-      const channelId = iframe.dataset.stashChannel;
-      try {
-        targetWindow.postMessage(
-          {
-            type: "stash:preview-interact",
-            source: "stash-host",
-            commandId,
-            ...(channelId ? { channelId } : {}),
-            action: command.action,
-            selector: command.selector,
-            x: command.x,
-            y: command.y,
-            width: command.width,
-            height: command.height,
-            text: command.text,
-          },
-          "*",
-        );
-      } catch (err) {
-        finishAck(failure("preview_failed", err instanceof Error ? err.message : "Unable to message preview iframe."));
-      }
-    });
+    return handled(res.result);
   }
 
   let target: Element | null = container;
@@ -2421,7 +2332,12 @@ async function interactWithNonCanvasPreview(
   // The bridge's own input is not the person's (see PersonIntent).
   ownInput++;
   try {
-    performNonCanvasDomAction(target, command);
+    performDomAction(
+      target,
+      command,
+      typeof window !== "undefined" ? window : null,
+      { allowResize: true, useNativeSetter: false },
+    );
   } finally {
     ownInput--;
   }

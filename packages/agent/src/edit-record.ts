@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { captureNodes, nodeEditIds, nodeEditInverse, type NodeEditInverse } from "@stash/doc";
-import { cancelRemoval } from "./removal-budget";
+import { cancelRemoval, postAgentUndo } from "./removal-budget";
 import { isOutsideAgent } from "./room";
 import type { ToolContext } from "./tools";
 
@@ -12,13 +12,15 @@ const addedFrames = new WeakMap<object, Map<string, number>>();
 const sending = new WeakMap<object, Promise<unknown>>();
 
 /** Puts an edit on the run's receipt (POST /agent/undo). Null when it could not be: the edit stands, without undo. */
-async function post(ctx: ToolContext, canvasId: string, inverse: NodeEditInverse, clocks: Record<string, number>, label: string): Promise<number | null> {
+async function post(
+  ctx: ToolContext,
+  canvasId: string,
+  inverse: NodeEditInverse,
+  clocks: Record<string, number>,
+  label: string,
+): Promise<number | null> {
   try {
-    const res = await ctx.api("/agent/undo", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
-      body: JSON.stringify({ record: { action: "edit_nodes", canvasId, inverse, clocks, label } }),
-    });
+    const res = await postAgentUndo(ctx, { record: { action: "edit_nodes", canvasId, inverse, clocks, label } });
     const body = (await res.json().catch(() => null)) as { recorded?: boolean; changeId?: number } | null;
     return res.ok && body?.recorded === true && Number.isSafeInteger(body.changeId) ? body.changeId! : null;
   } catch { return null; }
