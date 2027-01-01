@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CANVAS_UPDATE_SCHEMA, ensurePersonalOwner, mintSyncGrant, openIdentityStore, Store } from "@stash/data";
 import { addCard, canvasDocName, LOCAL, parseDocumentName } from "@stash/doc";
@@ -14,6 +14,7 @@ const temps: string[] = [];
 const tempDir = (prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); temps.push(d); return d; };
 afterEach(async () => {
   await h.cleanup();
+  vi.unstubAllEnvs();
   for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -57,6 +58,7 @@ describe("sync audit regressions", () => {
   it("A2-5: soft-deleting a canvas while connected does not fail sync server shutdown", async () => {
     setDefaultOrigins();
     const dir = tempDir("stash-sync-a25-");
+    vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
     const identity = openIdentityStore(join(dir, "store.db"));
     const scope = ensurePersonalOwner(identity);
     const store = new Store(scope, identity.db);
