@@ -84,6 +84,34 @@ export function createHarness() {
   return { track, cleanup, tempDb, start, ws, connect, synced };
 }
 
+export const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc;
+export const sv = (d: Y.Doc) => Y.encodeStateVector(d);
+export const cloneDoc = (d: Y.Doc) => { const c = createCanvasDoc(); Y.applyUpdate(c, Y.encodeStateAsUpdate(d)); return c; };
+export const art = (d: Y.Doc, id: string) =>
+  (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
+export const sec = (d: Y.Doc, id: string) =>
+  (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
+export const width = (d: Y.Doc, id: string) => (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.get("width");
+export const box = (d: Y.Doc, id: string) => {
+  const g = sec(d, id);
+  return g ? { left: g.left, top: g.top, width: g.width, height: g.height } : null;
+};
+export const clockOf = (d: Y.Doc, client: number) => Y.decodeStateVector(sv(d)).get(client) ?? 0;
+export function holds(doc: Y.Doc, of: Y.Doc): boolean {
+  const have = Y.decodeStateVector(sv(doc));
+  for (const [c, clock] of Y.decodeStateVector(sv(of))) if ((have.get(c) ?? 0) < clock) return false;
+  return true;
+}
+export function planWrite(canvas: Y.Doc, write: (d: Y.Doc) => void, clientID?: number) {
+  const copy = createCanvasDoc();
+  if (clientID !== undefined) copy.clientID = clientID;
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(canvas));
+  const base = Y.snapshot(copy), out: Uint8Array[] = [];
+  copy.on("update", (u: Uint8Array) => out.push(u));
+  write(copy);
+  return { base, update: Y.mergeUpdates(out), planned: copy };
+}
+
 export function seedGoogleIdentity(
   track: (fn: () => unknown) => void,
   opts: { users?: string[]; workspaces?: string[]; canvases?: string[]; subdocs?: [string, string, string][] } = {},

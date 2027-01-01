@@ -9,16 +9,8 @@ import {
   type NodeRemovalInverse,
 } from "../src/index.ts";
 import { art, arts, fillTexts, recorder, secs, U, valid } from "./helpers.ts";
+import { A, json as stored, nodesOf, own, reload, S, updates } from "./removal-helpers.ts";
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const stored = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
 const sv = (d: Y.Doc) => Buffer.from(Y.encodeStateVector(d)).toString("hex");
 
 /** A canvas with every kind of related state a removal touches. */

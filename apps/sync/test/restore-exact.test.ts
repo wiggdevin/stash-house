@@ -6,7 +6,10 @@ import {
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { exactBaseMessage, RESTORE_REFUSED_REASON, type SyncServerHandle } from "../src/server";
-import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
+import {
+  art, cloneDoc as clone, clockOf, createHarness, holds, liveDoc, pause, planWrite,
+  readStoredDoc, settled, setDefaultOrigins, sv, until, width,
+} from "./harness";
 
 // The undo route's canvas peer (?stash_exact=restores) plans a restore on a copy of the canvas and sends it later. Review
 // of #5 (finding 3): a peer that restored and removed the same node, or moved the restored layer's frame, before the
@@ -21,25 +24,13 @@ afterEach(h.cleanup);
 const U = "local-user" as const, A = "agent:remover" as const, R = "server" as const;
 const REMOVALS = "?stash_exact=removals", RESTORES = "?stash_exact=restores";
 const own = { ownerAutonomy: true } as const;
-const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc;
-const sv = (d: Y.Doc) => Y.encodeStateVector(d);
-const clone = (d: Y.Doc) => { const c = createCanvasDoc(); Y.applyUpdate(c, Y.encodeStateAsUpdate(d)); return c; };
-const art = (d: Y.Doc, id: string) => (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
-const width = (d: Y.Doc, id: string) => (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.get("width");
-const clockOf = (d: Y.Doc, client: number) => Y.decodeStateVector(sv(d)).get(client) ?? 0;
-/** `doc` holds every change `of` holds. */
-function holds(doc: Y.Doc, of: Y.Doc): boolean {
-  const have = Y.decodeStateVector(sv(doc));
-  for (const [c, clock] of Y.decodeStateVector(sv(of))) if ((have.get(c) ?? 0) < clock) return false;
-  return true;
-}
 
 /** The undo route's plan: the restore made on a copy of `canvas`, and the state it was made on. */
 function planRestore(canvas: Y.Doc, inv: NodeRemovalInverse) {
-  const copy = clone(canvas), base = Y.snapshot(copy), out: Uint8Array[] = [];
-  copy.on("update", (u: Uint8Array) => out.push(u));
-  expect(restoreRemovedNodes(copy, inv, R).status).toBe("restored");
-  return { base, update: Y.mergeUpdates(out), restored: copy };
+  const { base, update, planned: restored } = planWrite(canvas, (copy) => {
+    expect(restoreRemovedNodes(copy, inv, R).status).toBe("restored");
+  });
+  return { base, update, restored };
 }
 type Plan = ReturnType<typeof planRestore>;
 /** The undo peer: a fresh connection that syncs, then sends the plan's base (unless left out) and the restore. */

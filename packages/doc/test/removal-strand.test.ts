@@ -5,28 +5,10 @@ import {
   removeNodesAutonomously, removeOwnNodes, restoreRemovedNodes, setLocked, strandedByRemoval, updateProblem,
   type NodeRemovalInverse,
 } from "../src/index.ts";
-import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { art, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { A, json, nodesOf, own, reload, restoresThenRepeats, S, updates } from "./removal-helpers.ts";
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const json = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
 const KIT = { itemId: "kit-1", itemKind: "brand-guideline" as const, parts: ["palette", "pages[0]"] };
-
-/** Restores, then a repeat on the reloaded canvas writes nothing. */
-function restoresThenRepeats(doc: Y.Doc, inv: NodeRemovalInverse) {
-  expect(restoreRemovedNodes(doc, inv, S).status).toBe("restored");
-  expect(valid(doc)).toBeNull();
-  const again = reload(doc), n = updates(again);
-  expect(previewRestoreRemovedNodes(again, inv)).toEqual({ status: "already-restored" });
-  expect(restoreRemovedNodes(again, inv, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
-  expect(n()).toBe(0);
-}
 
 describe("Astra 8145039 #2: an agent removal never strands a node", () => {
   /** Agent-owned image P holding a whole kit C (not a part) with C's own attached parts. */

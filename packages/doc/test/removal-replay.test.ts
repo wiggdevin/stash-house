@@ -7,40 +7,9 @@ import {
   type NodeRemovalInverse,
 } from "../src/index.ts";
 import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { A, codes, json, nodesOf, own, refusedWithoutWrites, reload, restoresThenRepeats, S, updates, width } from "./removal-helpers.ts";
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const json = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const width = (d: Y.Doc, id: string) => secs(d).get(id)!.get("width");
 const OTHER = { itemId: "other", itemKind: "image", cache: { title: "Other", cover: null, width: 300, height: 300 } } as const;
-
-/** Preview and restore both refuse with these conflicts, and neither writes to the document. */
-function refusedWithoutWrites(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
-  const before = nodesOf(doc), n = updates(doc);
-  const preview = previewRestoreRemovedNodes(doc, inv), res = restoreRemovedNodes(doc, inv, S);
-  expect([preview.status, res.status]).toEqual(["refused", "refused"]);
-  expect(codes(preview as never)).toEqual([...want].sort());
-  expect(codes(res as never)).toEqual([...want].sort());
-  expect(n()).toBe(0);
-  expect(nodesOf(doc)).toBe(before);
-  return res;
-}
-/** Restores, then a repeat on the reloaded canvas writes nothing. */
-function restoresThenRepeats(doc: Y.Doc, inv: NodeRemovalInverse) {
-  expect(restoreRemovedNodes(doc, inv, S).status).toBe("restored");
-  expect(valid(doc)).toBeNull();
-  const again = reload(doc), n = updates(again);
-  expect(previewRestoreRemovedNodes(again, inv)).toEqual({ status: "already-restored" });
-  expect(restoreRemovedNodes(again, inv, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
-  expect(n()).toBe(0);
-}
 
 /** A surviving auto-fit group G of X at x 0 and Z at x 1000 (1336 wide), and Y outside it at x 5000. */
 function survivor() {

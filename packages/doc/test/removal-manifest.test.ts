@@ -5,32 +5,8 @@ import {
   previewRestoreRemovedNodes, removeNodesAutonomously, restoreRemovedNodes, setGroup, setLocked, updateProblem,
   type NodeRemovalInverse,
 } from "../src/index.ts";
-import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
-
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-/** The record as a store keeps it: plain JSON, read back. */
-const json = (inv: NodeRemovalInverse) => JSON.parse(JSON.stringify(inv)) as NodeRemovalInverse;
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const box = (d: Y.Doc, id: string) => { const s = secs(d).get(id)!.toJSON(); return { left: s.left, top: s.top, width: s.width, height: s.height }; };
-
-/** Preview and restore both refuse with these conflicts, and neither writes to the document. */
-function refusedWithoutWrites(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
-  const before = nodesOf(doc), n = updates(doc);
-  const preview = previewRestoreRemovedNodes(doc, inv), res = restoreRemovedNodes(doc, inv, S);
-  expect(preview.status).toBe("refused");
-  expect(res.status).toBe("refused");
-  expect(codes(preview as never)).toEqual([...want].sort());
-  expect(codes(res as never)).toEqual([...want].sort());
-  expect(n()).toBe(0);
-  expect(nodesOf(doc)).toBe(before);
-}
+import { art, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { A, box, rawJson as json, nodesOf, own, refusedWithoutWrites, reload, S, updates } from "./removal-helpers.ts";
 /** Refused as not a usable record, for this reason, by the parser, the preview and the restore. */
 function invalidEverywhere(doc: Y.Doc, value: unknown, why: RegExp) {
   expect(nodeRemovalInverseProblem(value)).toMatch(why);

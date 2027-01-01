@@ -6,7 +6,10 @@ import {
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { exactBaseMessage, exactRemovalProblem, readExactBase, STALE_REMOVAL_REASON, staleRemovalProblem, type SyncServerHandle } from "../src/server";
-import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
+import {
+  box, cloneDoc as clone, clockOf, createHarness, liveDoc,
+  pause, readStoredDoc, settled, setDefaultOrigins, until,
+} from "./harness";
 
 // An exact writer (?stash_exact=removals, the agent's canvas peer) that removes a node must have seen everything inside
 // it, and everything else its removal writes. A person's change that reached the server first makes the removal stale:
@@ -20,10 +23,7 @@ setDefaultOrigins();
 const h = createHarness();
 afterEach(h.cleanup);
 const U = "local-user" as const, A = "agent:remover" as const, EXACT = "?stash_exact=removals";
-const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc;
-const clockOf = (d: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(d)).get(client) ?? 0;
 const rows = (d: Y.Doc, card: string) => { const c = getCard(d, card); return c ? cardView(c).rows : null; };
-const clone = (d: Y.Doc) => { const c = createCanvasDoc(); Y.applyUpdate(c, Y.encodeStateAsUpdate(d)); return c; };
 /** What one update does to `doc`: the update `edit` writes on a copy of it. */
 function updateOf(doc: Y.Doc, edit: (d: Y.Doc) => void): Uint8Array {
   const copy = clone(doc), out: Uint8Array[] = [];
@@ -34,10 +34,6 @@ function updateOf(doc: Y.Doc, edit: (d: Y.Doc) => void): Uint8Array {
 }
 const dropEntry = (id: string) => (d: Y.Doc) => d.getMap("artboards").delete(id);
 const own = { ownerAutonomy: true } as const;
-const box = (d: Y.Doc, id: string) => {
-  const g = d.getMap("sections").get(id) as Y.Map<unknown> | undefined;
-  return g ? { left: g.get("left"), top: g.get("top"), width: g.get("width"), height: g.get("height") } : null;
-};
 const parentOf = (d: Y.Doc, id: string) => (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.get("parentId");
 /** A surviving auto-fit group G of X at x 0 and Z at x 1000, made by the person. */
 function survivor(doc: Y.Doc) {
