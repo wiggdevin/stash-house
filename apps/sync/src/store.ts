@@ -19,12 +19,16 @@ export function openCanvasDb(file: string): CanvasDb {
   } catch (e) { db.close(); throw e; }
 }
 
-export function loadDocState(db: CanvasDb, name: string): Uint8Array | null {
+export function loadDocStateWithSeq(db: CanvasDb, name: string): { state: Uint8Array; maxSeq: number } | null {
   const id = parseDocumentName(name);
   if (!id) throw new Error("invalid document name");
-  const rows = db.prepare("SELECT data FROM doc_updates WHERE workspace_id=? AND canvas_id=? AND subdoc_guid IS ? AND name=? ORDER BY seq")
-    .all(id.workspaceId, id.canvasId, id.subdocGuid, name) as { data: Uint8Array }[];
-  return rows.length ? Y.mergeUpdates(rows.map((r) => new Uint8Array(r.data))) : null;
+  const rows = db.prepare("SELECT seq, data FROM doc_updates WHERE workspace_id=? AND canvas_id=? AND subdoc_guid IS ? AND name=? ORDER BY seq")
+    .all(id.workspaceId, id.canvasId, id.subdocGuid, name) as { seq: number; data: Uint8Array }[];
+  return rows.length ? { state: Y.mergeUpdates(rows.map((r) => new Uint8Array(r.data))), maxSeq: Number(rows.at(-1)!.seq) } : null;
+}
+
+export function loadDocState(db: CanvasDb, name: string): Uint8Array | null {
+  return loadDocStateWithSeq(db, name)?.state ?? null;
 }
 
 export function appendUpdate(db: CanvasDb, id: DocumentIdentity, update: Uint8Array): void {
@@ -32,22 +36,37 @@ export function appendUpdate(db: CanvasDb, id: DocumentIdentity, update: Uint8Ar
     .run(id.name, id.workspaceId, id.canvasId, id.subdocGuid, update, Date.now());
 }
 
-export function compactDoc(db: CanvasDb, id: DocumentIdentity, state: Uint8Array): void {
+function gcEncode(state: Uint8Array): Uint8Array {
   const doc = new Y.Doc({ gc: true });
-  let compacted = state;
   try {
     Y.applyUpdate(doc, state);
     if (doc.store.pendingStructs === null && doc.store.pendingDs === null) {
       const out = Y.encodeStateAsUpdate(doc);
-      if (out.byteLength <= state.byteLength) compacted = out;
+      if (out.byteLength <= state.byteLength) return out;
     }
+    return state;
   } finally { doc.destroy(); }
+}
+
+export function compactDoc(db: CanvasDb, id: DocumentIdentity, state: Uint8Array, throughSeq?: number): void {
+  const compacted = gcEncode(state);
   db.exec("BEGIN IMMEDIATE");
   try {
-    const rows = db.prepare("SELECT data FROM doc_updates WHERE workspace_id=? AND name=? ORDER BY seq").all(id.workspaceId, id.name) as { data: Uint8Array }[];
+    const rows = db.prepare("SELECT seq, data FROM doc_updates WHERE workspace_id=? AND canvas_id=? AND subdoc_guid IS ? AND name=? ORDER BY seq")
+      .all(id.workspaceId, id.canvasId, id.subdocGuid, id.name) as { seq: number; data: Uint8Array }[];
+    if (!rows.length) { db.exec("COMMIT"); return; }
     if (rows.length === 1 && Buffer.compare(new Uint8Array(rows[0]!.data), compacted) === 0) { db.exec("COMMIT"); return; }
-    db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND name=?").run(id.workspaceId, id.name);
-    appendUpdate(db, id, compacted);
+    if (throughSeq !== undefined) {
+      db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND canvas_id=? AND subdoc_guid IS ? AND name=? AND seq <= ?")
+        .run(id.workspaceId, id.canvasId, id.subdocGuid, id.name, throughSeq);
+      appendUpdate(db, id, compacted);
+    } else {
+      const merged = gcEncode(Y.mergeUpdates([compacted, ...rows.map((r) => new Uint8Array(r.data))]));
+      if (rows.length === 1 && Buffer.compare(new Uint8Array(rows[0]!.data), merged) === 0) { db.exec("COMMIT"); return; }
+      db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND canvas_id=? AND subdoc_guid IS ? AND name=?")
+        .run(id.workspaceId, id.canvasId, id.subdocGuid, id.name);
+      appendUpdate(db, id, merged);
+    }
     db.exec("COMMIT");
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }

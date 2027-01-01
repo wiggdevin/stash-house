@@ -173,7 +173,9 @@ function failure(r) {
   if (/not answering/i.test(t)) return ["Stash House is not running", "Start Stash House on this computer, then ask again."];
   return ["Stash House could not answer", t.replace(/^[^{]*?(?=\w)/, "").slice(0, 300) || "Something went wrong."];
 }
+function closeBoxIfOpen() { const d = $("box"); if (d && d.open) d.close(); }
 function onResult(r) {
+  closeBoxIfOpen();
   if (r.isError) { const [h, p] = failure(r); return showState(h, p); }
   const g = readGallery(r.structuredContent);
   if (!g) return showState("Nothing to show", "This result has no gallery.");
@@ -182,6 +184,7 @@ function onResult(r) {
 
 // ---- rendering ----
 function showState(heading, text) {
+  closeBoxIfOpen();
   const main = $("main"); main.replaceChildren();
   const box = el("section", "state"); box.setAttribute("role", "status");
   box.append(el("h2", "", heading), el("p", "", text)); main.append(box);
@@ -276,7 +279,8 @@ function paint(id) {
     const b = li.querySelector(".tile"), ph = b.querySelector(".ph");
     if (ph) { const img = el("img"); img.alt = ""; img.src = thumbs.get(id); ph.replaceWith(img); }
   }
-  if (box.open && view.items[box.i] && view.items[box.i].id === id && !box.large) setPic(thumbs.get(id));
+  const openItem = box.open ? activeBoxItem() : null;
+  if (openItem && openItem.id === id && !boxState.large) setPic(thumbs.get(id));
 }
 
 // ---- actions ----
@@ -310,7 +314,7 @@ async function findSimilar(it) {
   if (box.open) box.close();
   const v = view;
   say("Finding items like " + it.title + "\u2026");
-  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { if (view !== v) return; back.push(v); view = g; render(); say(g.items.length + " similar items."); });
+  await callGallery("more_like_this", { id: it.id, limit: 30 }, (g) => { if (view !== v) return; if (box.open) box.close(); back.push(v); view = g; render(); say(g.items.length + " similar items."); });
 }
 async function openInStash(it) {
   if (!view || !ORIGIN.test(view.origin)) return;
@@ -332,15 +336,23 @@ async function toggleFullscreen() {
 
 // ---- larger preview ----
 const box = $("box");
-function setPic(src) { const pic = $("pic"); pic.replaceChildren(); if (src) { const img = el("img"); img.alt = view.items[box.i].title; img.src = src; pic.append(img); } else pic.append(el("span", "count", previews === "off" ? "No preview: this connection may not see images." : "No preview")); }
+let boxState = { i: 0, view: null, id: null, large: false };
+function activeBoxItem() {
+  if (!view || boxState.view !== view) return null;
+  const it = view.items[boxState.i];
+  return it && it.id === boxState.id ? it : null;
+}
+function setPic(src) { const pic = $("pic"), it = activeBoxItem(); pic.replaceChildren(); if (src && it) { const img = el("img"); img.alt = it.title; img.src = src; pic.append(img); } else pic.append(el("span", "count", previews === "off" ? "No preview: this connection may not see images." : "No preview")); }
 function openBox(i) {
-  if (!view || !view.items[i]) return;
-  box.i = i; box.large = false; const it = view.items[i];
+  const v = view;
+  if (!v || !v.items[i]) return;
+  const it = v.items[i];
+  boxState = { i, view: v, id: it.id, large: false };
   $("boxTitle").textContent = it.title; $("boxMeta").textContent = (it.kind || "item") + (it.width && it.height ? " \u00b7 " + it.width + " \u00d7 " + it.height : "");
   $("boxPick").textContent = picked.has(it.id) ? "Deselect" : "Select";
-  $("prev").disabled = i === 0; $("next").disabled = i === view.items.length - 1;
+  $("prev").disabled = i === 0; $("next").disabled = i === v.items.length - 1;
   const big = larges.get(it.id);
-  if (big) { box.large = true; setPic(big); } else setPic(thumbs.get(it.id) || null);
+  if (big) { boxState.large = true; setPic(big); } else setPic(thumbs.get(it.id) || null);
   if (!box.open) box.showModal();
   // One large preview per item per gallery: kept, so arrowing back and forth never spends today's previews again.
   if (big !== undefined || previews === "off" || previews === "used-up" || previews === "no-tools" || Date.now() < waitUntil) return;
@@ -348,31 +360,34 @@ function openBox(i) {
   rpc("tools/call", { name: THUMB_TOOL, arguments: { ids: [it.id], size: "large" } }).then((r) => {
     const t = isObj(r.structuredContent) && isObj(r.structuredContent.thumbnails) ? r.structuredContent.thumbnails : {};
     if (t.previews === "wait") { larges.delete(it.id); waitFor(t.resetAt); return; }
-    if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); larges.delete(it.id); if (box.open && box.i === i) setPic(thumbs.get(it.id) || null); render(); return; }
+    if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); larges.delete(it.id); const cur = activeBoxItem(); if (box.open && cur && cur.id === it.id) setPic(thumbs.get(it.id) || null); render(); return; }
     const im = Array.isArray(t.images) ? t.images.find((x) => isObj(x) && x.id === it.id) : null;
     if (!im || !/^image\/(jpeg|png)$/.test(im.mimeType) || typeof im.data !== "string" || !B64.test(im.data)) return;
     const url = "data:" + im.mimeType + ";base64," + im.data; larges.set(it.id, url);
     if (larges.size > 40) larges.delete(larges.keys().next().value);
-    if (box.open && box.i === i) { box.large = true; setPic(url); }
+    const cur = activeBoxItem();
+    if (box.open && cur && cur.id === it.id) { boxState.large = true; setPic(url); }
   }, () => { larges.delete(it.id); });
 }
 box.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowRight" && box.i < view.items.length - 1) { e.preventDefault(); openBox(box.i + 1); }
-  else if (e.key === "ArrowLeft" && box.i > 0) { e.preventDefault(); openBox(box.i - 1); }
+  if (!activeBoxItem()) return;
+  if (e.key === "ArrowRight" && boxState.i < view.items.length - 1) { e.preventDefault(); openBox(boxState.i + 1); }
+  else if (e.key === "ArrowLeft" && boxState.i > 0) { e.preventDefault(); openBox(boxState.i - 1); }
 });
-box.addEventListener("close", () => { const t = document.querySelectorAll("ul.grid li .tile")[box.i]; if (t) t.focus(); });
-$("prev").addEventListener("click", () => openBox(box.i - 1));
-$("next").addEventListener("click", () => openBox(box.i + 1));
+box.addEventListener("close", () => { const t = boxState.view === view ? document.querySelectorAll("ul.grid li .tile")[boxState.i] : null; if (t) t.focus(); });
+$("prev").addEventListener("click", () => { if (activeBoxItem()) openBox(boxState.i - 1); });
+$("next").addEventListener("click", () => { if (activeBoxItem()) openBox(boxState.i + 1); });
 $("close").addEventListener("click", () => box.close());
-$("boxSimilar").addEventListener("click", () => findSimilar(view.items[box.i]));
-$("boxOpen").addEventListener("click", () => openInStash(view.items[box.i]));
+$("boxSimilar").addEventListener("click", () => { const it = activeBoxItem(); if (it) findSimilar(it); });
+$("boxOpen").addEventListener("click", () => { const it = activeBoxItem(); if (it) openInStash(it); });
 $("boxPick").addEventListener("click", () => {
-  const it = view.items[box.i]; if (picked.has(it.id)) picked.delete(it.id); else picked.set(it.id, it.title);
+  const it = activeBoxItem(); if (!it) return;
+  if (picked.has(it.id)) picked.delete(it.id); else picked.set(it.id, it.title);
   $("boxPick").textContent = picked.has(it.id) ? "Deselect" : "Select"; render(); renderTools();
 });
 $("use").addEventListener("click", useInChat);
 $("clear").addEventListener("click", () => { picked.clear(); render(); });
-$("back").addEventListener("click", () => { if (back.length) { view = back.pop(); render(); } });
+$("back").addEventListener("click", () => { if (back.length) { if (box.open) box.close(); view = back.pop(); render(); } });
 $("fs").addEventListener("click", toggleFullscreen);
 
 // ---- size reports, so an inline frame fits its content ----

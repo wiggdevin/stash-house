@@ -32,7 +32,7 @@ export function topoOrder(parents: readonly (number | null)[]): number[] | null 
     if (state[i] === 1) return false;
     state[i] = 1;
     const p = parents[i];
-    if (p !== null && p !== undefined) { if (p < 0 || p >= n || !visit(p)) return false; }
+    if (p !== null && p !== undefined) { if (!Number.isInteger(p) || p < 0 || p >= n || !visit(p)) return false; }
     state[i] = 2;
     order.push(i);
     return true;

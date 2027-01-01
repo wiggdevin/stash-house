@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { probeMedia, resolveFfmpeg, runTool, ToolRunError, type MediaProbe } from "./run";
 
 export const SCRUB_MAX_SECONDS = 30, SCRUB_PRESET = "gop8-v2";
@@ -80,6 +80,24 @@ async function lighterFilm(bins: { ffmpeg: string; ffprobe: string }, file: stri
   } catch { return null; }
   finally { if (tmp) try { rmSync(tmp, { force: true }); } catch { /* a leftover file never costs the build */ } }
 }
+const REMUX_PRESET = "remux-v1";
+const remuxArgs = (input: string, output: string): string[] => [
+  "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", output,
+];
+async function remuxToMp4(bins: { ffmpeg: string }, file: string, cacheDir: string, timeoutMs: number): Promise<string | null> {
+  let tmp: string | null = null;
+  try {
+    const key = `remux-${await fileHash(file)}-${REMUX_PRESET}`, video = join(cacheDir, `${key}.mp4`);
+    if (existsSync(video)) return video;
+    mkdirSync(cacheDir, { recursive: true });
+    tmp = join(cacheDir, `.${key}-${process.pid}-${Date.now()}.mp4`);
+    await runTool(bins.ffmpeg, remuxArgs(file, tmp), { timeoutMs });
+    renameSync(tmp, video);
+    return video;
+  } catch { return null; }
+  finally { if (tmp) try { rmSync(tmp, { force: true }); } catch {} }
+}
+
 /** A copy of a film for the page to serve: one every browser can play, or, unless `lighten` is false, a clearly lighter one. Null when the film is best served as it is. Throws when a film that may not play cannot be checked or converted. */
 export async function encodePlayVideo(file: string, cacheDir: string, opts: { timeoutMs?: number; lighten?: boolean } = {}): Promise<string | null> {
   const bins = resolveFfmpeg();
@@ -87,7 +105,12 @@ export async function encodePlayVideo(file: string, cacheDir: string, opts: { ti
   let probe: MediaProbe;
   try { probe = await probeMedia(bins.ffprobe, file); } catch { throw new ScrubEncodeError("the film could not be read"); }
   if (!probe.hasVideo) throw new ScrubEncodeError("the film has no picture");
-  if (playsEverywhere(probe)) return opts.lighten !== false && isHeavyFilm(probe, statSync(file).size) ? lighterFilm(bins, file, probe, cacheDir, opts.timeoutMs ?? 60_000) : null;
+  if (playsEverywhere(probe)) {
+    const lighter = opts.lighten !== false && isHeavyFilm(probe, statSync(file).size) ? await lighterFilm(bins, file, probe, cacheDir, opts.timeoutMs ?? 60_000) : null;
+    if (lighter) return lighter;
+    if (extname(file).toLowerCase() === ".mov") return remuxToMp4(bins, file, cacheDir, opts.timeoutMs ?? 60_000);
+    return null;
+  }
   const key = `play-${await fileHash(file)}-${PLAY_PRESET}`, video = join(cacheDir, `${key}.mp4`), tmp = join(cacheDir, `.${key}-${process.pid}-${Date.now()}.mp4`);
   if (existsSync(video)) return video;
   mkdirSync(cacheDir, { recursive: true });

@@ -239,6 +239,8 @@ export function DockShell(props: DockShellProps) {
   }, [agentEnabled, scope, composingLoop, ctl, pictures, dispatch, apply]);
 
   const blocked = sendBlocked(session), checking = useRef(false), waitingRef = useRef<SendTarget | null>(null), [waiting, setWaiting] = useState(false);
+  const liveNotesRef = useRef(annotations?.notes);
+  liveNotesRef.current = annotations?.notes;
   const cancelWaiting = useCallback(() => { waitingRef.current = null; checking.current = false; setWaiting(false); }, []);
 
   const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget, batchSnapshot?: { annotations: readonly CanvasAnnotation[]; refs: readonly SubmittedNoteRef[] }, rawDraft = text) => {
@@ -254,7 +256,7 @@ export function DockShell(props: DockShellProps) {
     target.autonomous = autonomy?.on === true;
     const run = startChat(scope, text, getContext(excluded, checked, batchSnapshot?.annotations), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
-    if (target.pictures?.length) pictures.sent();
+    if (target.pictures?.length) pictures.sent(target.pictures.map((p) => p.id));
     setNotice(null);
     if (!target.frame) { ctl.setDraft((d) => (d === rawDraft ? "" : d)); setExcluded(new Set()); }
     ctl.setView("thread");
@@ -285,15 +287,19 @@ export function DockShell(props: DockShellProps) {
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
   };
-  const send = (text = ctl.draft, continuing = false, attach = false, overrideNotes?: readonly CanvasNote[]) => {
+  const send = (text = ctl.draft, continuing = false, attach = false, overrideNotes?: readonly CanvasNote[], pictureKeys?: readonly number[]) => {
     const batchNotes = overrideNotes ? [...overrideNotes] : attach && !continuing && annotations?.notes.length ? [...annotations.notes] : [];
     const batchSnapshot = batchNotes.length
       ? { annotations: toAgentAnnotations(batchNotes), refs: batchNotes.map((n) => ({ id: n.id, rev: n.rev })) }
       : undefined;
     const outgoing = batchNotes.length ? formatAnnotationsMessage(batchNotes, text) : text;
-    if ((attach && pictures.blocked) || (!outgoing.trim() && !(attach && pictures.ready.length)) || codePointLength(outgoing) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
+    const picturesBlocked = attach && (pictureKeys ? pictures.entries.some((p) => pictureKeys.includes(p.key) && !p.id) : pictures.blocked);
+    const attachedPictures = attach
+      ? (pictureKeys ? pictures.ready.filter((p) => pictureKeys.includes(p.key)) : pictures.ready)
+      : [];
+    if (picturesBlocked || (!outgoing.trim() && !attachedPictures.length) || codePointLength(outgoing) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
     const target = sendTarget(scope);
-    if (attach) target.pictures = pictures.ready;
+    if (attach) target.pictures = attachedPictures;
     // Multi-note canvas annotations run on the main canvas agent rather than a single-frame parallel fence.
     if (!batchSnapshot && (continuing ? continueHere : choice.on) && frame) Object.assign(target, { frame, newFrameThread: !continuing && choice.newThread, checkFrame: choice.check, accepted: () => { choice.clear(); ctl.setDraft((d) => (d === text ? "" : d)); setNotice(null); setExcluded(new Set()); } });
     const check = checkSend?.();
@@ -301,9 +307,18 @@ export function DockShell(props: DockShellProps) {
     checking.current = true; waitingRef.current = target; setWaiting(true);
     const done = () => (waitingRef.current === target ? (cancelWaiting(), true) : false);
     void check.then((r) => { if (!done()) return; const line = r.ok ? r.confirm() : r.line; if (line) setNotice(line); else if (r.ok) {
-      // A picture removed while this waited stays removed; with nothing left to say, nothing is sent.
+      // A picture or note removed while this waited stays removed; with nothing left to say, nothing is sent.
       if (target.pictures) target.pictures = pictures.held(target.pictures);
-      if (outgoing.trim() || target.pictures?.length) sendNow(outgoing, r.selection, target, batchSnapshot, text);
+      let finalOutgoing = outgoing, finalBatchSnapshot = batchSnapshot;
+      if (batchNotes.length) {
+        const allowed = new Set(batchNotes.map((n) => n.id));
+        const liveBatch = (liveNotesRef.current ?? []).filter((n) => allowed.has(n.id));
+        finalBatchSnapshot = liveBatch.length
+          ? { annotations: toAgentAnnotations(liveBatch), refs: liveBatch.map((n) => ({ id: n.id, rev: n.rev })) }
+          : undefined;
+        finalOutgoing = liveBatch.length ? formatAnnotationsMessage(liveBatch, text) : text;
+      }
+      if (finalOutgoing.trim() || target.pictures?.length) sendNow(finalOutgoing, r.selection, target, finalBatchSnapshot, text);
     } }, () => void done());
   };
 
@@ -344,16 +359,16 @@ export function DockShell(props: DockShellProps) {
 
   const threadCtl = {
     ...ctl,
-    openConversation: async (c: Conversation) => { const previous = getSession(scope).conversationId, result = await ctl.openConversation(c); if (result === "opened" && c.id !== previous) { live.current.point?.clear(); choice.clear(); if (drafts.current.has(c.id) || session.frames.some((r) => r.conversationId === c.id)) switchDraft(previous, c.id); } return result; },
-    deleteConversation: async (id: string) => { const isCur = getSession(scope).conversationId === id, ok = await ctl.deleteConversation(id); if (ok) drafts.current.delete(id); if (ok && isCur) { live.current.point?.clear(); apply("composer"); } return ok; },
+    openConversation: async (c: Conversation) => { const previous = getSession(scope).conversationId, result = await ctl.openConversation(c); if (result === "opened" && c.id !== previous) { pendingBatchSubmit.current = null; live.current.point?.clear(); choice.clear(); if (drafts.current.has(c.id) || session.frames.some((r) => r.conversationId === c.id)) switchDraft(previous, c.id); } return result; },
+    deleteConversation: async (id: string) => { const isCur = getSession(scope).conversationId === id, ok = await ctl.deleteConversation(id); if (ok) drafts.current.delete(id); if (ok && isCur) { pendingBatchSubmit.current = null; live.current.point?.clear(); apply("composer"); } return ok; },
   };
   const [agentFresh, setAgentFresh] = useState(false);
-  const startFresh = () => { cancelWaiting(); setNotice(null); point?.clear(); choice.clear(); resetSession(scope); const kept = drafts.current.get(""); if (kept !== undefined && !ctl.draft) { ctl.setDraft(kept); drafts.current.delete(""); } };
+  const startFresh = () => { pendingBatchSubmit.current = null; cancelWaiting(); setNotice(null); point?.clear(); choice.clear(); resetSession(scope); const kept = drafts.current.get(""); if (kept !== undefined && !ctl.draft) { ctl.setDraft(kept); drafts.current.delete(""); } };
   const newChat = () => { startFresh(); ctl.setView("thread"); inputRef.current?.focus(); };
   const hostActions = useRef<DockThreadActions | null>(null);
   hostActions.current = { open: async (c) => { if (!loop.busy) loop.setOpen(false); const r = await threadCtl.openConversation(c); if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() })); return r; }, newChat: () => { if (!loop.busy) loop.setOpen(false); newChat(); apply(dispatch({ type: "open", thread: false })); apply("composer"); }, startFresh, remove: threadCtl.deleteConversation };
   useEffect(() => agentEnabled ? registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), startFresh: () => { hostActions.current!.startFresh(); setAgentFresh(true); }, remove: (id) => hostActions.current!.remove(id) }) : undefined, [scope, agentEnabled]);
-  const stop = useCallback(() => { if (loop.busy) return loop.stop(); if (choice.full) return; cancelWaiting(); stopChat(scope, choice.stop); dispatch({ type: "stop" }); }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
+  const stop = useCallback(() => { pendingBatchSubmit.current = null; if (loop.busy) return loop.stop(); if (choice.full) return; cancelWaiting(); stopChat(scope, choice.stop); dispatch({ type: "stop" }); }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
 
   useEffect(() => { if (busy) setAgentFresh(false); apply(dispatch({ type: "busy", busy }), false); }, [busy, dispatch, apply]);
   const liveTurn = useRef<string | null>(null), lastFrameRun = useRef<AbortController | null>(null), lastThread = useRef(session.thread);
@@ -370,27 +385,36 @@ export function DockShell(props: DockShellProps) {
     requestAnimationFrame(step);
   });
   useBump(closeRequest, () => { if (stateRef.current.pinned) { setInstantExit(true); dispatch({ type: "unpin" }); } apply(dispatch({ type: "close" }), false); });
-  const pendingBatchSubmit = useRef<{ draft: string; notes: CanvasNote[] } | null>(null);
-  useBump(annotations?.submitRequest ?? 0, () => {
+  const pendingBatchSubmit = useRef<{ draft: string; noteIds: string[]; target: SendTarget; pictureKeys: number[] } | null>(null);
+  const submitAnnotations = () => {
     if (!annotations?.notes.length) return;
     loop.setOpen(false);
     if (imageOpen) closeImage();
     setInstantExit(false);
     dispatch({ type: "open", via: "pointer", thread: true });
-    const snapshot = { draft: ctl.draft, notes: [...annotations.notes] };
-    if (sendBlocked(getSession(scope))) {
+    const pictureKeys = pictures.entries.map((p) => p.key);
+    const snapshot = { draft: ctl.draft, noteIds: annotations.notes.map((n) => n.id), target: sendTarget(scope), pictureKeys };
+    const snapshotPicturesBlocked = pictures.entries.some((p) => pictureKeys.includes(p.key) && !p.id);
+    if (sendBlocked(getSession(scope)) || snapshotPicturesBlocked || busy || waiting) {
       pendingBatchSubmit.current = snapshot;
       return;
     }
-    send(snapshot.draft, false, true, snapshot.notes);
-  });
+    send(snapshot.draft, false, true, [...annotations.notes], snapshot.pictureKeys);
+  };
+  useBump(annotations?.submitRequest ?? 0, submitAnnotations);
   useEffect(() => {
     const queued = pendingBatchSubmit.current;
     if (!queued) return;
-    if (!annotations?.notes.length) { pendingBatchSubmit.current = null; return; }
-    if (blocked || busy || waiting) return;
+    const current = sendTarget(scope);
+    const liveNotes = (annotations?.notes ?? []).filter((n) => queued.noteIds.includes(n.id));
+    if (!liveNotes.length || current.epoch !== queued.target.epoch || current.conversationId !== queued.target.conversationId) {
+      pendingBatchSubmit.current = null;
+      return;
+    }
+    const queuedPicturesBlocked = pictures.entries.some((p) => queued.pictureKeys.includes(p.key) && !p.id);
+    if (blocked || busy || waiting || queuedPicturesBlocked) return;
     pendingBatchSubmit.current = null;
-    send(queued.draft, false, true, queued.notes);
+    send(queued.draft, false, true, liveNotes, queued.pictureKeys);
   });
   useEffect(() => (hotkey ? onOpenAgentDock(() => { setInstantExit(false); apply(dispatch({ type: "open", via: "key", thread: hasThread() })); }) : undefined), [hotkey, dispatch, apply, hasThread]);
   useLayoutEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
@@ -818,10 +842,7 @@ export function DockShell(props: DockShellProps) {
                                 if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
                                 annotations.arm();
                               }}
-                              onSubmit={() => {
-                                loop.setOpen(false);
-                                send(ctl.draft, false, true);
-                              }}
+                              onSubmit={submitAnnotations}
                             />
                           )}
                           {(point || annotations || !panelTall) && <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 pointer-coarse:[&_select]:min-h-11">

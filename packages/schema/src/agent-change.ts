@@ -332,6 +332,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   memberItems: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   saveItems: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   coverItems: z.array(SaveBoardSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
+  pickItems: z.array(z.strictObject({ id: rowId, identity: RowIdentitySchema.optional() })).max(AGENT_CHANGE_ROWS_MAX).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

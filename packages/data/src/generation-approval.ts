@@ -90,6 +90,27 @@ export function getApprovalRecord<TQuote = Record<string, unknown>>(
   };
 }
 
+export function findApprovalRetiredBy<TQuote = Record<string, unknown>>(
+  store: Store,
+  retiredBy: string,
+): GenerationApprovalRecord<TQuote> | null {
+  store.ensureAgentFirstTables();
+  const row = store
+    .prepare(
+      "SELECT key, workspace_id, quote_json, retired_by, expires_at, created_at FROM generation_approval_records WHERE workspace_id = :workspace AND retired_by = ? LIMIT 1",
+    )
+    .get(retiredBy) as Row | undefined;
+  if (!row) return null;
+  return {
+    key: String(row.key),
+    workspaceId: String(row.workspace_id),
+    quote: JSON.parse(String(row.quote_json)) as TQuote,
+    retiredBy: row.retired_by == null ? null : String(row.retired_by),
+    expiresAt: String(row.expires_at),
+    createdAt: String(row.created_at),
+  };
+}
+
 export function retireApprovalRecord(store: Store, key: string, retiredBy: string): boolean {
   store.ensureAgentFirstTables();
   const res = store

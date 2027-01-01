@@ -53,31 +53,48 @@ export function usePictures() {
     converting.current.get(p.key)?.abort();
     update(current.current.filter(x => x.key !== p.key)); warn("");
   };
+  const uploadEntry = (p: Pending) => {
+    const finish = (next: Pending) => {
+      if (current.current.some(x => x.key === p.key)) update(current.current.map(x => x.key === p.key ? next : x));
+      else if (next.id) discard(next.id);
+    };
+    const stop = new AbortController();
+    converting.current.set(p.key, stop);
+    // The upload is left to end: one stopped after the server stored it could not be discarded.
+    void readablePicture(p.file, stop.signal).finally(() => converting.current.delete(p.key)).then(async shown => finish({ ...p, shown, id: await uploadPicture(shown, true) })).catch(e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
+  };
+  const retry = (p: Pending) => {
+    if (!current.current.some(x => x.key === p.key)) return;
+    converting.current.get(p.key)?.abort();
+    const next: Pending = { file: p.file, key: p.key };
+    update(current.current.map(x => x.key === p.key ? next : x));
+    warn("");
+    uploadEntry(next);
+  };
   const add = (files: File[]) => {
     const fresh = files.filter(file => !current.current.some(p => p.file === file));
     const batch = fresh.slice(0, 4 - current.current.length).map(file => ({ file, key: ++seq.current }));
     warn(fresh.length > batch.length ? "Up to four pictures. Remove one to add another." : "");
     update([...current.current, ...batch]);
-    for (const p of batch) {
-      const finish = (next: Pending) => {
-        if (current.current.some(x => x.key === p.key)) update(current.current.map(x => x.key === p.key ? next : x));
-        else if (next.id) discard(next.id);
-      };
-      const stop = new AbortController();
-      converting.current.set(p.key, stop);
-      // The upload is left to end: one stopped after the server stored it could not be discarded.
-      void readablePicture(p.file, stop.signal).finally(() => converting.current.delete(p.key)).then(async shown => finish({ ...p, shown, id: await uploadPicture(shown, true) })).catch(e => finish({ ...p, error: e instanceof TypeError ? "Check your connection." : e.message }));
-    }
+    for (const p of batch) uploadEntry(p);
   };
   return {
-    entries, warning, add, remove, hasDraft: () => current.current.length > 0,
+    entries, warning, add, remove, retry, hasDraft: () => current.current.length > 0,
     ready: entries.filter((p): p is Pending & ChatPicture => !!p.id),
     blocked: entries.some(p => !p.id),
     /** Which of these are still attached: one removed while a send waited must not go out with it. */
     held: (wanted: readonly ChatPicture[]) => wanted.filter(w => current.current.some(p => p.id === w.id)),
     /** A refused send: the held copies go now (one a run still holds stays, the server keeps it). */
     refused: (sent: readonly ChatPicture[]) => { for (const p of sent) discard(p.id); },
-    sent: () => { update(current.current.filter(p => !entries.includes(p))); warn(""); },
+    sent: (sentIds?: readonly string[]) => {
+      if (sentIds) {
+        const ids = new Set(sentIds);
+        update(current.current.filter(p => !(p.id && ids.has(p.id))));
+      } else {
+        update(current.current.filter(p => !entries.includes(p)));
+      }
+      warn("");
+    },
   };
 }
 
@@ -92,7 +109,7 @@ export function PictureStrip({ pictures: p }: { pictures: Pictures }) {
       </div>)}
     </div>
     {p.entries.some(x => !x.id && !x.error) && <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />Uploading…</p>}
-    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-words"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{x.file.name} · {x.error} <Button size="sm" variant="quiet" type="button" data-testid={`agent-attachment-retry-${x.key}`} className="min-h-11 underline" onClick={() => { p.remove(x); p.add([x.file]); }}>Retry</Button></p>)}
+    {p.entries.map(x => x.error && <p role="alert" key={x.key} className="text-xs break-words"><AlertCircle aria-hidden className="mr-1 inline size-4 text-destructive" />{x.file.name} · {x.error} <Button size="sm" variant="quiet" type="button" data-testid={`agent-attachment-retry-${x.key}`} className="min-h-11 underline" onClick={() => p.retry(x)}>Retry</Button></p>)}
     {p.warning && <p role="alert" className="text-xs">{p.warning}</p>}
   </>;
 }

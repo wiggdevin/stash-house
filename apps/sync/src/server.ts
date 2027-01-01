@@ -9,7 +9,7 @@ import {
 } from "@stash/doc";
 import { openPlaceProblem, readRemoteOpen, StashItemSchema, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, keepItem, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
-import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
+import { appendUpdate, compactDoc, loadDocState, loadDocStateWithSeq, openCanvasDb, type CanvasDb } from "./store";
 
 export interface SyncServerOptions {
   identity?: IdentityStore; mode?: SyncMode; canonicalOrigin?: string; port: number; dbPath: string;
@@ -1229,9 +1229,10 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       const release = await rt.gate.enter(doc.name);
       try {
         const c = parseDocumentName(doc.name);
-        if (!c || c.workspaceId !== doc.workspaceId || c.canvasId !== doc.canvasId || c.subdocGuid !== doc.subdocGuid || !hasCanvasDocument(rt.identity, doc)) return denied();
-        const state = loadDocState(db, doc.name);
-        if (state) compactDoc(db, doc, state);
+        if (!c || c.workspaceId !== doc.workspaceId || c.canvasId !== doc.canvasId || c.subdocGuid !== doc.subdocGuid) return denied();
+        if (!hasCanvasDocument(rt.identity, doc)) return;
+        const loaded = loadDocStateWithSeq(db, doc.name);
+        if (loaded) compactDoc(db, doc, loaded.state, loaded.maxSeq);
       } finally { release(); }
     },
   });

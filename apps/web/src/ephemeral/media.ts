@@ -214,25 +214,29 @@ const featureBytes = (l: Iterable<Entry>) => { let n = 0; for (const e of l) n +
 const dropFeatures = (e: Entry) => { e.features = undefined; e.featuresExpireAt = undefined; e.featureBytes = 0; if (e.bytesGone) state().entries.delete(e.handle); };
 
 /**
- * Room for one more entry of `bytes` for this actor. Every entry counts toward the entry limit, features-only ones
- * included; held bytes count toward the byte caps. Free (unbound) entries make way, oldest first, as whole entries:
- * features-only ones of any purpose for the entry count (a finished search never blocks "Ask" or a chat image), then
- * held ones of the same purpose for the count or the bytes.
+ * Plans which entries make way for one more entry of `bytes` for this actor, without deleting anything until the
+ * incoming bytes are safely staged. Verifies both actor and server-wide caps before committing any eviction.
  */
-function makeRoom(scope: EphemeralScope, purpose: EphemeralPurpose, bytes: number) {
-  const s = state(), mine = () => [...s.entries.values()].filter(sameActor(scope));
+function planEvictions(scope: EphemeralScope, purpose: EphemeralPurpose, bytes: number): Entry[] {
+  const s = state(), mine = [...s.entries.values()].filter(sameActor(scope));
   const byAge = (a: Entry, b: Entry) => a.createdAt - b.createdAt;
-  const featuresOnly = mine().filter((x) => x.bytesGone && !x.runId).sort(byAge);
-  const samePurpose = mine().filter((x) => !x.bytesGone && x.purpose === purpose && !x.runId).sort(byAge);
+  const featuresOnly = mine.filter((x) => x.bytesGone && !x.runId).sort(byAge);
+  const samePurpose = mine.filter((x) => !x.bytesGone && x.purpose === purpose && !x.runId).sort(byAge);
+  const evict: Entry[] = [];
+  let actorCount = mine.length, actorBytes = heldBytes(mine), totalBytes = heldBytes(s.entries.values());
   // Features-only entries hold no bytes, so they make way only for the entry count, never for the byte cap.
-  for (const e of featuresOnly) { if (mine().length < EPHEMERAL_ACTOR_ENTRIES) break; drop(e); }
-  for (const e of samePurpose) {
-    if (mine().length < EPHEMERAL_ACTOR_ENTRIES && heldBytes(mine()) + bytes <= EPHEMERAL_ACTOR_BYTES) break;
-    drop(e);
+  for (const e of featuresOnly) {
+    if (actorCount < EPHEMERAL_ACTOR_ENTRIES) break;
+    evict.push(e); actorCount--;
   }
-  if (mine().length >= EPHEMERAL_ACTOR_ENTRIES || heldBytes(mine()) + bytes > EPHEMERAL_ACTOR_BYTES)
+  for (const e of samePurpose) {
+    if (actorCount < EPHEMERAL_ACTOR_ENTRIES && actorBytes + bytes <= EPHEMERAL_ACTOR_BYTES) break;
+    evict.push(e); actorCount--; actorBytes -= e.bytes; totalBytes -= e.bytes;
+  }
+  if (actorCount >= EPHEMERAL_ACTOR_ENTRIES || actorBytes + bytes > EPHEMERAL_ACTOR_BYTES)
     throw new EphemeralRefused("You are holding too many images right now. Remove one or wait a few minutes.", 429);
-  if (heldBytes(s.entries.values()) + bytes > EPHEMERAL_TOTAL_BYTES) throw new EphemeralRefused("The server is holding too many images right now. Try again in a few minutes.", 503);
+  if (totalBytes + bytes > EPHEMERAL_TOTAL_BYTES) throw new EphemeralRefused("The server is holding too many images right now. Try again in a few minutes.", 503);
+  return evict;
 }
 
 function newHandle(purpose: EphemeralPurpose): string {
@@ -252,11 +256,12 @@ export function checkEphemeralImage(bytes: Uint8Array): { mime: string; ext: str
 function write(scope: EphemeralScope, purpose: EphemeralPurpose, bytes: Uint8Array, now: number, from?: Entry): Entry {
   const home = ensureHome();
   const checked = from ? { mime: from.mime, ext: from.file.split(".").pop()!, width: from.width, height: from.height } : checkEphemeralImage(bytes);
-  makeRoom(scope, purpose, bytes.length);
+  const evict = planEvictions(scope, purpose, bytes.length);
   const handle = newHandle(purpose), file = join(home, `${handle}.${checked.ext}`);
   const fd = openSync(file, "wx", 0o600);
   try { writeFileSync(fd, bytes); } catch (e) { closeSync(fd); rmSync(file, { force: true }); throw e; }
   closeSync(fd);
+  for (const old of evict) drop(old);
   const ttl = purpose === "query" ? EPHEMERAL_QUERY_TTL_MS : EPHEMERAL_ATTACHMENT_TTL_MS;
   const e: Entry = { handle, purpose, mime: checked.mime, bytes: bytes.length, width: checked.width, height: checked.height, createdAt: now, expiresAt: now + ttl, ...actorOf(scope), file, bytesGone: false, runId: null, featureBytes: 0 };
   state().entries.set(handle, e);

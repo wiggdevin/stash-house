@@ -1,7 +1,7 @@
 "use client";
 import {
   addCard, agentOrigin, CARD_SIZE, createUndoManager, deletedGroup, DETACH_META, duplicate, findFreeCentre,
-  get as getEntity, getFrame, groupMemberIds, groupNodes, listCards, listGroups, liveGroupOf, LOCAL, lockedPartOf,
+  get as getEntity, getFrame, groupMemberIds, groupNodes, listCards, listGroups, listItemNodes, listLivePanels, liveGroupOf, LOCAL, lockedPartOf,
   markMembershipStep, membershipUndoProblem, ops, partBase, pinWidgetPanel, placedSize, referenceTargetProblem, renameGroup, reorder,
   reorderInFrame, replaceItemNode, replaceItemProblem, setBounds, setGroup, setGroupProblem, setItemParts, setLocked,
   setReference, setText, toWorld, trackMembership, undoStepItemIds, ungroup,
@@ -413,11 +413,45 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   const step = (what: string, fn: () => void) => (ownsCapture(drag.current) ? setError(`${what} ${HELD_NOTICE}`) : run(what, fn));
 
-  const arrangeable = sel.length === 1 ? (byId.get(sel[0]!) ?? maker.byId.get(sel[0]!) ?? cardById.get(sel[0]!) ?? null) : null;
-  const lockable = sel.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? cardById.get(id) ?? []);
+  const readLiveDoc = (d: Y.Doc | null) => {
+    if (!d || d.isDestroyed) return null;
+    const liveItems = listItemNodes(d);
+    const liveMaker = readMakerNodes(d);
+    const liveCards = listCards(d);
+    const livePanels = listLivePanels(d);
+    const liveGroups = d.getMap("sections").size ? listGroups(d) : [];
+    const itemById = new Map(liveItems.map((n) => [n.id, n]));
+    const cardMap = new Map(liveCards.map((c) => [c.id, c]));
+    const floatMap = new Map<string, (typeof liveCards)[number] | (typeof livePanels)[number]>([
+      ...liveCards.map((c) => [c.id, c] as const),
+      ...livePanels.map((p) => [p.id, p] as const),
+    ]);
+    const entity = (id: string) => itemById.get(id) ?? liveMaker.byId.get(id) ?? floatMap.get(id);
+    const arrangeable = (ids: readonly string[]) =>
+      ids.length === 1 ? (itemById.get(ids[0]!) ?? liveMaker.byId.get(ids[0]!) ?? cardMap.get(ids[0]!) ?? null) : null;
+    const lockable = (ids: readonly string[]) =>
+      ids.flatMap((id) => itemById.get(id) ?? liveMaker.byId.get(id) ?? floatMap.get(id) ?? []);
+    const frameFor = (ids: readonly string[]) => {
+      for (const id of ids) {
+        const m = liveMaker.byId.get(id);
+        if (m?.type === "frame") return m;
+        const f = m ? liveMaker.byId.get(m.parentId ?? "") : undefined;
+        if (f?.type === "frame") return f;
+      }
+      return null;
+    };
+    return { liveItems, liveMaker, liveCards, livePanels, liveGroups, itemById, cardMap, floatMap, entity, arrangeable, lockable, frameFor };
+  };
+  const arrangeableOf = (ids: readonly string[]) =>
+    ids.length === 1 ? (byId.get(ids[0]!) ?? maker.byId.get(ids[0]!) ?? cardById.get(ids[0]!) ?? null) : null;
+  const lockableOf = (ids: readonly string[]) =>
+    ids.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []);
+  const arrangeable = arrangeableOf(sel);
+  const lockable = lockableOf(sel);
   const allLocked = lockable.length > 0 && lockable.every((n) => n.locked);
-  const arrange = (where: ArrangeWhere) => {
-    const n = arrangeable;
+  const arrange = (where: ArrangeWhere, ids: readonly string[] = sel) => {
+    const liveState = readLiveDoc(doc);
+    const n = liveState ? liveState.arrangeable(ids) : arrangeableOf(ids);
     if (!doc || !n) return;
     if (n.locked) {
       const name = n.type === "item" ? n.cache.title : n.type === "frame" ? n.name : n.type === CANVAS_CARD_NODE_TYPE ? cardLabel(n) : layerLabel(n.name);
@@ -426,38 +460,53 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     step("Arrange", () => (n.type === "item" || n.type === "frame" || n.type === CANVAS_CARD_NODE_TYPE ? reorder(doc, n.id, where, LOCAL) : reorderInFrame(doc, n.id, where, LOCAL)));
   };
   const canDelete = !!doc && sel.some((id) => !isLockedNode(doc, id));
-  const deleteSelection = () => {
-    if (!doc || refuseHeld("Delete")) return;
-    const blockedBy = sel.find((id) => !isLockedNode(doc, id) && lockedPartOf(doc, id));
-    const open = sel.filter((id) => !isLockedNode(doc, id) && !lockedPartOf(doc, id));
+  const deleteSelection = (ids: readonly string[] = sel): string[] => {
+    if (!doc || refuseHeld("Delete")) return [...ids];
+    const blockedBy = ids.find((id) => !isLockedNode(doc, id) && lockedPartOf(doc, id));
+    const open = ids.filter((id) => !isLockedNode(doc, id) && !lockedPartOf(doc, id));
     if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
-    if (blockedBy) setError(`Delete: the ${partCaptionText(partCaption(null, lockedPartOf(doc, blockedBy)!.part ?? ""))} part of ${byId.get(blockedBy)?.cache.title || "this card"} is locked; unlock it first`);
-    setSelected(sel.filter((id) => !open.includes(id)));
+    if (blockedBy) {
+      const title = (artboards(doc).get(blockedBy)?.toJSON() as ItemNode | undefined)?.cache?.title ?? byId.get(blockedBy)?.cache.title;
+      setError(`Delete: the ${partCaptionText(partCaption(null, lockedPartOf(doc, blockedBy)!.part ?? ""))} part of ${title || "this card"} is locked; unlock it first`);
+    }
+    const kept = ids.filter((id) => !open.includes(id));
+    setSelected(kept);
+    return kept;
   };
-  const toggleLock = () => {
-    if (!doc || !lockable.length) return;
+  const toggleLock = (ids: readonly string[] = sel): boolean => {
+    const liveState = readLiveDoc(doc);
+    const targets = liveState ? liveState.lockable(ids) : lockableOf(ids);
+    if (!doc || !targets.length) return false;
+    const lockedNow = targets.every((n) => n.locked);
     if (document.activeElement?.closest("[data-testid^=canvas-node-resize-]")) hostRef.current?.focus();
-    step(allLocked ? "Unlock" : "Lock", () => setLocked(doc, lockable.map((n) => n.id), !allLocked, LOCAL));
+    let ok = false;
+    step(lockedNow ? "Unlock" : "Lock", () => { setLocked(doc, targets.map((n) => n.id), !lockedNow, LOCAL); ok = true; });
+    return ok;
   };
   const motionWhy = sel.length === 1 ? motionBlock(one) : "select one image or video card";
-  const makeMotion = async () => {
-    const n = one;
-    if (!doc || !n || motionWhy || motionBusy.current || undoBusy.current) return;
-    if (ownsCapture(drag.current)) return setError(`Make motion ${HELD_NOTICE}`);
+  const makeMotion = async (ids: readonly string[] = sel, workingSel?: { ids: string[] }): Promise<boolean> => {
+    const liveState = readLiveDoc(doc);
+    const n = ids.length === 1 ? (liveState ? liveState.itemById.get(ids[0]!) : byId.get(ids[0]!)) : undefined;
+    if (!doc || !n || motionBlock(n) || motionBusy.current || undoBusy.current) return false;
+    if (ownsCapture(drag.current)) { setError(`Make motion ${HELD_NOTICE}`); return false; }
     motionBusy.current = true; setMotionReading(true);
     try {
       const item = await fetchItem(n.itemId);
-      if (!live() || undoBusy.current || ownsCapture(drag.current)) return;
-      const cur = cbRef.current.sel, now = artboards(doc).get(n.id)?.toJSON() as ItemNode | undefined;
-      if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || (now.parentId != null && !liveGroupOf(doc, now.parentId) && !deletedGroup(doc, now.parentId)) || motionBlock(now)) return;
-      if (!item) return setError("Make motion: the item is no longer in the library");
+      if (!live() || undoBusy.current || ownsCapture(drag.current)) return false;
+      const cur = workingSel ? workingSel.ids : cbRef.current.sel, now = artboards(doc).get(n.id)?.toJSON() as ItemNode | undefined;
+      if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || (now.parentId != null && !liveGroupOf(doc, now.parentId) && !deletedGroup(doc, now.parentId)) || motionBlock(now)) return false;
+      if (!item) { setError("Make motion: the item is no longer in the library"); return false; }
+      let ok = false;
       step("Make motion", () => {
         const { frameId, layerId } = cardToMotion(doc, now, item);
         setSelected([layerId]);
+        if (workingSel) workingSel.ids = [layerId];
         if (cbRef.current.narrow) setInspectorOpen(true);
         fitFrame(frameId, true);
+        ok = true;
       });
-    } catch (e) { if (docRef.current === doc) setError(`Make motion: ${errMsg(e)}`); }
+      return ok;
+    } catch (e) { if (docRef.current === doc) setError(`Make motion: ${errMsg(e)}`); return false; }
     finally { motionBusy.current = false; if (mounted.current) setMotionReading(false); }
   };
   const arrangeKey = (e: KeyboardEvent) => {
@@ -536,34 +585,53 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (!item) throw new Error(`item ${n.itemId} is not loaded`);
     setItemParts(doc, n.id, item.canvas.parts, origin);
   }, [doc]);
-  const explodeNode = useCallback(async (id: string) => {
-    const n = byId.get(id);
-    if (!doc || !n) return;
+  const explodeNode = useCallback(async (id: string, workingSel?: { ids: string[] }) => {
+    if (!doc) return false;
+    const raw = artboards(doc).get(id)?.toJSON() as ItemNode | undefined;
+    const n = raw?.type === "item" ? raw : byId.get(id);
+    if (!n) return false;
     try {
       const item = await queryClient.fetchQuery({ queryKey: itemQueryKey(n.itemId), queryFn: () => fetchItem(n.itemId) });
-      if (docRef.current !== doc || !artboards(doc).has(id)) return;
-      if (artboards(doc).get(id)!.get("itemId") !== n.itemId) return setError("Explode: The item changed while loading. Try again.");
-      if (cbRef.current.held()) return setError(`Explode ${HELD_NOTICE}`);
-      run("Explode", () => { ensureParts(n, item, LOCAL); setSelected(ops.explode(doc, id, LOCAL, partRatios(item))); });
-    } catch (e) { if (docRef.current === doc) setError(`Explode: ${errMsg(e)}`); }
+      if (docRef.current !== doc || !artboards(doc).has(id)) return false;
+      if (artboards(doc).get(id)!.get("itemId") !== n.itemId) { setError("Explode: The item changed while loading. Try again."); return false; }
+      if (cbRef.current.held()) { setError(`Explode ${HELD_NOTICE}`); return false; }
+      let created: string[] = [];
+      run("Explode", () => {
+        ensureParts(n, item, LOCAL);
+        created = ops.explode(doc, id, LOCAL, partRatios(item));
+        setSelected(created);
+        if (workingSel) workingSel.ids = [...created];
+      });
+      return created.length > 0;
+    } catch (e) { if (docRef.current === doc) setError(`Explode: ${errMsg(e)}`); return false; }
   }, [byId, doc, ensureParts, queryClient, run]);
 
-  const detachPart = async (n: ItemNode) => {
-    if (!doc || refuseHeld("Detach")) return;
+  const detachPart = async (n: ItemNode, workingSel?: { ids: string[] }) => {
+    if (!doc || refuseHeld("Detach")) return false;
     const was = artboards(doc).get(n.id);
     try {
       const item = (await fetchItems([n.itemId])).get(n.itemId) ?? null;
-      if (!live()) return;
+      if (!live()) return false;
       const cur = artboards(doc).get(n.id), now = cur?.toJSON() as ItemNode | undefined;
-      if (!cur || cur !== was || now?.type !== "item" || now.part == null || now.detachedFrom || now.parentId == null)
-        return setError("Detach: someone else changed this part meanwhile; nothing was detached");
-      if (cbRef.current.held()) return setError(`Detach ${HELD_NOTICE}`);
-      if (!item) return setError(`Detach: ${n.cache.title || "this item"} is no longer in the library`);
+      if (!cur || cur !== was || now?.type !== "item" || now.part == null || now.detachedFrom || now.parentId == null) {
+        setError("Detach: someone else changed this part meanwhile; nothing was detached");
+        return false;
+      }
+      if (cbRef.current.held()) { setError(`Detach ${HELD_NOTICE}`); return false; }
+      if (!item) { setError(`Detach: ${n.cache.title || "this item"} is no longer in the library`); return false; }
       const copy = partSnapshot(item, now.part);
-      if (SNAPSHOT_PARTS.has(partBase(now.part)) && !PartSnapshotSchema.safeParse(copy).success)
-        return setError(`Detach: its ${partCaptionText(partCaption(null, now.part)).toLowerCase()} is no longer in ${n.cache.title || "this item"}, or is too large to keep; nothing was detached`);
-      run("Detach", () => setSelected([ops.detach(doc, n.id, LOCAL, copy)]));
-    } catch (e) { if (docRef.current === doc) setError(`Detach: ${errMsg(e)}`); }
+      if (SNAPSHOT_PARTS.has(partBase(now.part)) && !PartSnapshotSchema.safeParse(copy).success) {
+        setError(`Detach: its ${partCaptionText(partCaption(null, now.part)).toLowerCase()} is no longer in ${n.cache.title || "this item"}, or is too large to keep; nothing was detached`);
+        return false;
+      }
+      let detachedId: string | null = null;
+      run("Detach", () => {
+        detachedId = ops.detach(doc, n.id, LOCAL, copy);
+        setSelected([detachedId]);
+        if (workingSel) workingSel.ids = [detachedId];
+      });
+      return detachedId !== null;
+    } catch (e) { if (docRef.current === doc) setError(`Detach: ${errMsg(e)}`); return false; }
   };
 
   // ---------- window.stash agent API ----------
@@ -1011,12 +1079,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const openReference = (id: string, replacing = false) => { if (!refuseHeld("Reference")) (setSelecting(false), setSelected([id]), setEditor({ id, replacing })); };
   const closeReference = () => { setEditor(null); hostRef.current?.focus({ preventScroll: true }); };
   const startTitle = (g: GroupInfo) => { setRenaming(g.id); setVp((v) => titleInView(v, size, g, leftW)); };
-  const makeGroup = () => {
-    if (!doc || !sel.length || refuseHeld("Group")) return;
+  const makeGroup = (ids: readonly string[] = sel, workingSel?: { ids: string[] }): boolean => {
+    if (!doc || !ids.length || refuseHeld("Group")) return false;
+    const liveState = readLiveDoc(doc);
+    const idSet = new Set(ids);
+    let created = false;
     run("Group", () => {
-      const id = groupNodes(doc, sel.filter((id) => !selSet.has(byId.get(id)?.parentId ?? "")), undefined, LOCAL);
-      setSelecting(false); setSelected([]); startTitle(listGroups(doc).find((g) => g.id === id)!);
+      const id = groupNodes(doc, ids.filter((nid) => !idSet.has((liveState ? liveState.itemById.get(nid)?.parentId : byId.get(nid)?.parentId) ?? "")), undefined, LOCAL);
+      setSelecting(false); setSelected([]); if (workingSel) workingSel.ids = []; startTitle(listGroups(doc).find((g) => g.id === id)!);
+      created = true;
     });
+    return created;
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!doc || sidebarSheet) return;
@@ -1305,23 +1378,31 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   }, [chromeM.chrome]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fit = () => {
-    const rect = contentRect([...allNodes(), ...groups.map((g) => g.bounds)]), pad = insets(!!activeFrame && (!narrow || inspectorOpen));
-    if (groups.length) pad.top = Math.max(pad.top, 100);
+    const liveState = readLiveDoc(doc);
+    const liveNodes = liveState
+      ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+      : allNodes();
+    const liveGroups = liveState ? liveState.liveGroups : groups;
+    const rect = contentRect([...liveNodes, ...liveGroups.map((g) => g.bounds)]), pad = insets(!!activeFrame && (!narrow || inspectorOpen));
+    if (liveGroups.length) pad.top = Math.max(pad.top, 100);
     setVp(rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 });
   };
   // A group is not a node: show its outline, and select what is in it.
-  const focusOn = (ids: readonly string[], select = true) => {
-    const groupById = new Map(groups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
-    const found = wanted.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
+  const focusOn = (ids: readonly string[], select = true, currentSel: readonly string[] = sel) => {
+    const liveState = readLiveDoc(doc);
+    const liveGroups = liveState ? liveState.liveGroups : groups;
+    const groupById = new Map(liveGroups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
+    const lookup = (id: string) => (liveState ? liveState.entity(id) : entityOf(id));
+    const found = wanted.flatMap((id) => lookup(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
     if (!found.length && !shown.length) return null;
     const there = new Set([...found, ...shown].map((n) => n.id)), focused = wanted.filter((id) => there.has(id));
     const picked = [...new Set(focused.flatMap((id) => groupById.get(id)?.memberIds ?? [id]))];
     if (select) setSelected(picked);
     // selecting anything in a frame opens the inspector: keep clear of it
-    const frame = select ? frameOf(picked) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
+    const frame = select ? (liveState ? liveState.frameFor(picked) : frameOf(picked)) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
     if (shown.length) pad.top = Math.max(pad.top, 100);
     setVp(fitViewport(contentRect([...found, ...shown.map((g) => g.bounds)]), size, pad));
-    return { focused, selected: select ? picked : sel };
+    return { focused, selected: select ? picked : [...currentSel] };
   };
   const focusNodes = (ids: readonly string[]) => { focusOn(ids); };
   const focusNodesStable = useCallback((ids: readonly string[]) => cbRef.current.focusNodes(ids), []);
@@ -1330,18 +1411,24 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const layerEdit = useMemo(() => (doc ? { doc, run: (what: string, fn: () => void) => cbRef.current.step(what, fn), undo: (dir: "undo" | "redo") => cbRef.current.undo(dir) } : null), [doc]);
   const highlightNodeIds = useCallback((ids: readonly string[]) => setHighlighted(ids.length ? [...new Set(ids)] : []), []);
   const fitFrame = (id: string, withInspector: boolean) => { const f = doc ? getFrame(doc, id) : null; if (f) setVp(fitViewport(nodeRect(f), size, insets(withInspector, f.makeType))); };
-  const createFrame = (makeType: Parameters<typeof newFrame>[1], presetId: string) => {
-    if (!doc || refuseHeld("New frame")) return;
-    run("New frame", () => { const id = newFrame(doc, makeType, presetId, viewCentre(), LOCAL); setSelected([id]); fitFrame(id, !narrow || inspectorOpen); });
+  const createFrame = (makeType: Parameters<typeof newFrame>[1], presetId: string): string | null => {
+    if (!doc || refuseHeld("New frame")) return null;
+    let id: string | null = null;
+    run("New frame", () => { id = newFrame(doc, makeType, presetId, viewCentre(), LOCAL); setSelected([id]); fitFrame(id, !narrow || inspectorOpen); });
+    return id;
   };
-  const createCard = (cardKind: CardKind) => {
+  const createCard = (cardKind: CardKind): string | null => {
     const label = cardKind === "note" ? "New note" : "New checklist";
-    if (!doc || refuseHeld(label)) return;
+    if (!doc || refuseHeld(label)) return null;
+    let id: string | null = null;
     run(label, () => {
-      const at = findFreeCentre(doc, { near: viewCentre(), ...CARD_SIZE[cardKind] }), id = addCard(doc, { cardKind, x: at.x, y: at.y }, LOCAL);
+      const at = findFreeCentre(doc, { near: viewCentre(), ...CARD_SIZE[cardKind] });
+      id = addCard(doc, { cardKind, x: at.x, y: at.y }, LOCAL);
       setSelected([id]);
-      requestAnimationFrame(() => hostRef.current?.querySelector<HTMLInputElement>(`[data-card-id="${CSS.escape(id)}"] [data-testid=canvas-card-title]`)?.focus());
+      const focusId = id;
+      requestAnimationFrame(() => hostRef.current?.querySelector<HTMLInputElement>(`[data-card-id="${CSS.escape(focusId)}"] [data-testid=canvas-card-title]`)?.focus());
     });
+    return id;
   };
   const insert = (kind: InsertKind) => {
     if (!doc || !activeFrame || refuseHeld("Add")) return;
@@ -1406,8 +1493,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
 
   // ---------- declarative chrome actions & client-command receiver ----------
-  const pinWidget = (title: string, artifactId: string, props?: Record<string, unknown>) => {
+  const pinWidget = (title: string, artifactId: string, props?: Record<string, unknown>, ids: readonly string[] = sel) => {
     if (!doc || refuseHeld("Pin widget")) return null;
+    const liveState = readLiveDoc(doc);
+    const targetFrame = liveState ? liveState.frameFor(ids) : frameOf([...ids]);
     let id: string | null = null;
     run("Pin widget", () => {
       const at = viewCentre();
@@ -1417,27 +1506,40 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         props,
         x: at.x,
         y: at.y,
-        targetIds: activeFrame ? [activeFrame.id] : [],
+        targetIds: targetFrame ? [targetFrame.id] : [],
       }, LOCAL);
       setSelected([id]);
     });
     return id;
   };
 
-  const runBuiltInAction = async (rawRef: string, args?: Record<string, unknown>, visited: Set<string> = new Set()): Promise<boolean> => {
+  const runBuiltInAction = async (
+    rawRef: string,
+    args?: Record<string, unknown>,
+    visited: Set<string> = new Set(),
+    workingSel?: { ids: string[] },
+  ): Promise<"ok" | "failed" | "unknown"> => {
     const rawNorm = rawRef.trim().toLowerCase().replace(/_/g, "-");
     const ref = normalizeBuiltInRef(rawRef);
+    const activeSel = workingSel ? workingSel.ids : sel;
+    const liveState = readLiveDoc(doc);
+    const activeOne = activeSel.length === 1 ? (liveState ? liveState.itemById.get(activeSel[0]!) : byId.get(activeSel[0]!)) : undefined;
+    const activeLockable = liveState ? liveState.lockable(activeSel) : lockableOf(activeSel);
+    const applySel = (next: string[]) => {
+      setSelected(next);
+      if (workingSel) workingSel.ids = [...next];
+    };
     switch (ref) {
       case "zoom-out":
         zoomBy(typeof args?.factor === "number" && args.factor > 0 ? 1 / args.factor : 1 / 1.25);
-        return true;
+        return "ok";
       case "zoom-in":
         zoomBy(typeof args?.factor === "number" && args.factor > 0 ? args.factor : 1.25);
-        return true;
+        return "ok";
       case "zoom":
       case "fit":
         fit();
-        return true;
+        return "ok";
       case "set-viewport":
         if (args?.fit) fit();
         else {
@@ -1447,7 +1549,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             zoom: typeof args?.zoom === "number" && args.zoom > 0 && Number.isFinite(args.zoom) ? clampZoom(args.zoom) : v.zoom,
           }));
         }
-        return true;
+        return "ok";
       case "snap":
         if (typeof args?.enabled === "boolean") {
           setSnapOn(args.enabled);
@@ -1455,164 +1557,215 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         } else {
           toggleSnap();
         }
-        return true;
-      case "new-frame":
-        createFrame(
+        return "ok";
+      case "new-frame": {
+        const id = createFrame(
           (typeof args?.makeType === "string" ? args.makeType : "board") as Parameters<typeof newFrame>[1],
           typeof args?.presetId === "string" ? args.presetId : "board-free",
         );
-        return true;
-      case "add-note":
-        createCard("note");
-        return true;
-      case "add-checklist":
-        createCard("checklist");
-        return true;
-      case "create-card":
-        createCard(args?.cardKind === "checklist" ? "checklist" : "note");
-        return true;
+        if (!id) return "failed";
+        if (workingSel) workingSel.ids = [id];
+        return "ok";
+      }
+      case "add-note": {
+        const id = createCard("note");
+        if (!id) return "failed";
+        if (workingSel) workingSel.ids = [id];
+        return "ok";
+      }
+      case "add-checklist": {
+        const id = createCard("checklist");
+        if (!id) return "failed";
+        if (workingSel) workingSel.ids = [id];
+        return "ok";
+      }
+      case "create-card": {
+        const id = createCard(args?.cardKind === "checklist" ? "checklist" : "note");
+        if (!id) return "failed";
+        if (workingSel) workingSel.ids = [id];
+        return "ok";
+      }
       case "recipe": {
         const recipeBtn = hostRef.current?.querySelector<HTMLButtonElement>('[data-testid="canvas-tool-recipe"]');
         if (recipeBtn) recipeBtn.click();
         else openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : "");
-        return true;
+        return "ok";
       }
-      case "delete":
-        deleteSelection();
-        return true;
-      case "duplicate":
-        if (doc && sel.length && !refuseHeld("Duplicate")) run("Duplicate", () => setSelected(duplicate(doc, sel, LOCAL)));
-        return true;
+      case "delete": {
+        const kept = deleteSelection(activeSel);
+        if (workingSel) workingSel.ids = kept;
+        return "ok";
+      }
+      case "duplicate": {
+        if (!doc || !activeSel.length || refuseHeld("Duplicate")) return "failed";
+        let created: string[] = [];
+        run("Duplicate", () => { created = duplicate(doc, activeSel, LOCAL); applySel(created); });
+        return created.length ? "ok" : "failed";
+      }
       case "group":
-        makeGroup();
-        return true;
+        return makeGroup(activeSel, workingSel) ? "ok" : "failed";
       case "tray":
         if (rawNorm === "open-tray") sidebar.show("assets");
         else sidebar.library();
-        return true;
+        return "ok";
       case "layers":
       case "open-layers":
         sidebar.show("layers");
-        return true;
+        return "ok";
       case "chats":
       case "open-chats":
         sidebar.show("chats");
-        return true;
+        return "ok";
       case "display":
-        if (one && doc && !one.locked && !refuseHeld("Display")) {
-          const nextDisplay = args?.display === "card" || args?.display === "sheet" ? args.display : one.display === "sheet" ? "card" : "sheet";
-          run("Display", () => ops.setDisplay(doc, one.id, nextDisplay, LOCAL));
+        if (activeOne && doc && !activeOne.locked && !refuseHeld("Display")) {
+          const nextDisplay = args?.display === "card" || args?.display === "sheet" ? args.display : activeOne.display === "sheet" ? "card" : "sheet";
+          run("Display", () => ops.setDisplay(doc, activeOne.id, nextDisplay, LOCAL));
         }
-        return true;
+        return "ok";
       case "explode": {
-        const id = typeof args?.nodeId === "string" ? args.nodeId : one?.id;
-        if (id && !refuseHeld("Explode")) await explodeNode(id);
-        return true;
+        const id = typeof args?.nodeId === "string" ? args.nodeId : activeOne?.id;
+        if (!id || refuseHeld("Explode")) return "failed";
+        return (await explodeNode(id, workingSel)) ? "ok" : "failed";
       }
       case "detach": {
-        const target = typeof args?.nodeId === "string" ? byId.get(args.nodeId) : one;
-        if (target) await detachPart(target);
-        return true;
+        const target = typeof args?.nodeId === "string"
+          ? (liveState ? liveState.itemById.get(args.nodeId) : byId.get(args.nodeId))
+          : activeOne;
+        if (!target) return "failed";
+        return (await detachPart(target, workingSel)) ? "ok" : "failed";
       }
       case "motion":
-        await makeMotion();
-        return true;
-      case "lock":
-        if (typeof args?.locked === "boolean" && doc && lockable.length) {
+        return (await makeMotion(activeSel, workingSel)) ? "ok" : "failed";
+      case "lock": {
+        if (typeof args?.locked === "boolean") {
+          if (!doc || !activeLockable.length) return "failed";
           const wantLock = args.locked;
-          step(wantLock ? "Lock" : "Unlock", () => setLocked(doc, lockable.map((n) => n.id), wantLock, LOCAL));
-        } else {
-          toggleLock();
+          let ok = false;
+          step(wantLock ? "Lock" : "Unlock", () => { setLocked(doc, activeLockable.map((n) => n.id), wantLock, LOCAL); ok = true; });
+          return ok ? "ok" : "failed";
         }
-        return true;
-      case "unlock":
-        if (doc && lockable.length) step("Unlock", () => setLocked(doc, lockable.map((n) => n.id), false, LOCAL));
-        return true;
+        return toggleLock(activeSel) ? "ok" : "failed";
+      }
+      case "unlock": {
+        if (!doc || !activeLockable.length) return "failed";
+        let ok = false;
+        step("Unlock", () => { setLocked(doc, activeLockable.map((n) => n.id), false, LOCAL); ok = true; });
+        return ok ? "ok" : "failed";
+      }
       case "front":
       case "forward":
       case "backward":
       case "back":
-        arrange(ref);
-        return true;
+        arrange(ref, activeSel);
+        return "ok";
       case "undo":
         stepUndo("undo");
-        return true;
+        return "ok";
       case "redo":
         stepUndo("redo");
-        return true;
-      case "select-all":
-        setSelected([...nodes, ...maker.frames, ...floats].filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
-        return true;
+        return "ok";
+      case "select-all": {
+        const all = liveState
+          ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+          : [...nodes, ...maker.frames, ...floats];
+        applySel(all.filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
+        return "ok";
+      }
       case "clear-selection":
       case "deselect":
-        setSelected([]);
-        return true;
-      case "focus-nodes":
-        if (Array.isArray(args?.ids)) focusNodes(args.ids.filter((x): x is string => typeof x === "string"));
-        return true;
-      case "open-inspector":
-        if (typeof args?.targetId === "string" && entityOf(args.targetId)) setSelected([args.targetId]);
+        applySel([]);
+        return "ok";
+      case "focus-nodes": {
+        if (!Array.isArray(args?.ids)) return "failed";
+        const ids = args.ids.filter((x): x is string => typeof x === "string");
+        if (!args.ids.length) {
+          applySel([]);
+          return "ok";
+        }
+        if (!ids.length) return "failed";
+        const out = focusOn(ids, true, activeSel);
+        if (!out) return "failed";
+        if (workingSel) workingSel.ids = [...out.selected];
+        return "ok";
+      }
+      case "open-inspector": {
+        if (typeof args?.targetId === "string") {
+          const exists = liveState ? !!liveState.entity(args.targetId) : !!entityOf(args.targetId);
+          if (!exists) return "failed";
+          applySel([args.targetId]);
+        }
         setInspectorOpen(args?.open !== false);
         if (args?.open !== false && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); }
-        return true;
+        return "ok";
+      }
       case "prompt":
       case "open-chat":
         openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : typeof args?.text === "string" ? args.text : "");
-        return true;
+        return "ok";
       case "widget":
-      case "pin-widget":
-        if (typeof args?.artifactId === "string" && args.artifactId) {
-          pinWidget(
-            typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
-            args.artifactId,
-            typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
-          );
-        }
-        return true;
+      case "pin-widget": {
+        if (typeof args?.artifactId !== "string" || !args.artifactId) return "failed";
+        const id = pinWidget(
+          typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
+          args.artifactId,
+          typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
+          activeSel,
+        );
+        if (!id) return "failed";
+        if (workingSel) workingSel.ids = [id];
+        return "ok";
+      }
       case "restore-toolbar":
       case "reset-chrome":
         await canvasChrome.resetChrome();
-        return true;
+        return "ok";
       case "chrome:refresh":
       case "refresh-chrome":
         canvasChrome.refresh();
-        return true;
+        return "ok";
       case "client-command":
       case "command": {
         const parsed = ClientCommandSchema.safeParse(args?.command);
-        if (!parsed.success) return false;
-        const res = await handleClientCommand(parsed.data, "macro", visited);
-        if (res?.ok === true) return true;
+        if (!parsed.success) return "failed";
+        const res = await handleClientCommand(parsed.data, "macro", visited, workingSel);
+        if (res?.ok === true) return "ok";
         if (res?.error) setError(res.error);
-        return false;
+        return "failed";
       }
       default:
-        return false;
+        return "unknown";
     }
   };
 
-  const runChromeTool = async (tool: CanvasToolDef, visited: Set<string> = new Set()): Promise<boolean> => {
+  const runChromeTool = async (
+    tool: CanvasToolDef,
+    visited: Set<string> = new Set(),
+    workingSel?: { ids: string[] },
+    args?: Record<string, unknown>,
+  ): Promise<boolean> => {
     if (visited.has(tool.id)) return false;
     visited.add(tool.id);
+    const nextSel = workingSel ?? { ids: [...sel] };
     try {
-      if (tool.action.kind === "builtin") return await runBuiltInAction(tool.action.ref, undefined, visited);
+      if (tool.action.kind === "builtin") return (await runBuiltInAction(tool.action.ref, args, visited, nextSel)) === "ok";
       if (tool.action.kind === "prompt") {
         openCanvasChat(canvasId, tool.action.prompt);
         return true;
       }
       if (tool.action.kind === "widget") {
-        pinWidget(tool.name, tool.action.artifactId);
+        const id = pinWidget(tool.name, tool.action.artifactId, undefined, nextSel.ids);
+        if (!id) return false;
+        nextSel.ids = [id];
         return true;
       }
       for (const macroStep of tool.action.steps) {
-        const ran = await runBuiltInAction(macroStep.command, macroStep.args, visited);
-        if (ran) continue;
-        const cmdNorm = normalizeBuiltInRef(macroStep.command);
-        if (cmdNorm === "client-command" || cmdNorm === "command") return false;
+        const status = await runBuiltInAction(macroStep.command, macroStep.args, visited, nextSel);
+        if (status === "ok") continue;
+        if (status === "failed") return false;
         const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
         if (!nested) return false;
         if (visited.has(nested.id)) continue;
-        if (!(await runChromeTool(nested, visited))) return false;
+        if (!(await runChromeTool(nested, visited, nextSel, macroStep.args))) return false;
       }
       return true;
     } catch (err) {
@@ -1623,21 +1776,33 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
   };
 
-  const handleClientCommand = (cmd: ClientCommand, commandId: string, visited: Set<string> = new Set()): ClientCommandResponse | Promise<ClientCommandResponse> | null => {
+  const handleClientCommand = (
+    cmd: ClientCommand,
+    commandId: string,
+    visited: Set<string> = new Set(),
+    workingSel?: { ids: string[] },
+  ): ClientCommandResponse | Promise<ClientCommandResponse> | null => {
+    const activeSel = workingSel ? workingSel.ids : sel;
     if (cmd.type === "focus_nodes") {
       if (!cmd.ids.length) {
-        if (cmd.select === true) setSelected([]);
-        return { ok: true, result: { focused: [], selected: cmd.select === true ? [] : sel } };
+        if (cmd.select === true) { setSelected([]); if (workingSel) workingSel.ids = []; }
+        return { ok: true, result: { focused: [], selected: cmd.select === true ? [] : [...activeSel] } };
       }
-      const result = focusOn(cmd.ids, cmd.select !== false);
+      const result = focusOn(cmd.ids, cmd.select !== false, activeSel);
+      if (result && cmd.select !== false && workingSel) workingSel.ids = [...result.selected];
       return result ? { ok: true, result } : { ok: false, error: "No matching nodes or groups found on canvas" };
     }
 
     if (cmd.type === "set_viewport") {
       if (cmd.fit) {
-        const rect = contentRect([...allNodes(), ...groups.map((g) => g.bounds)]);
+        const liveState = readLiveDoc(doc);
+        const liveNodes = liveState
+          ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+          : allNodes();
+        const liveGroups = liveState ? liveState.liveGroups : groups;
+        const rect = contentRect([...liveNodes, ...liveGroups.map((g) => g.bounds)]);
         const pad = insets(!!activeFrame && (!narrow || inspectorOpen));
-        if (groups.length) pad.top = Math.max(pad.top, 100);
+        if (liveGroups.length) pad.top = Math.max(pad.top, 100);
         const nextVp = rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 };
         setVp(nextVp);
         return { ok: true, result: { fit: true, viewport: nextVp } };
@@ -1652,9 +1817,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
 
     if (cmd.type === "open_inspector") {
+      const liveState = readLiveDoc(doc);
       if (cmd.targetId) {
-        if (!entityOf(cmd.targetId)) return { ok: false, error: `Target node ${cmd.targetId} not found` };
+        const exists = liveState ? !!liveState.entity(cmd.targetId) : !!entityOf(cmd.targetId);
+        if (!exists) return { ok: false, error: `Target node ${cmd.targetId} not found` };
         setSelected([cmd.targetId]);
+        if (workingSel) workingSel.ids = [cmd.targetId];
       }
       setInspectorOpen(cmd.open);
       if (cmd.open && !narrow) {
@@ -1662,7 +1830,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         setDockClose((n) => n + 1);
       }
       if (cmd.open && narrow) {
-        const targetFrame = cmd.targetId ? frameOf([cmd.targetId]) : activeFrame;
+        const targetFrame = cmd.targetId ? (liveState ? liveState.frameFor([cmd.targetId]) : frameOf([cmd.targetId])) : activeFrame;
         if (targetFrame) fitFrame(targetFrame.id, true);
       }
       return { ok: true, result: { open: cmd.open, targetId: cmd.targetId ?? null } };
@@ -1681,26 +1849,30 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           if (visited.has(tool.id)) {
             return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind, skipped: "cycle" } };
           }
-          const ran = await runChromeTool(tool, visited);
+          const ran = await runChromeTool(tool, visited, workingSel, cmd.payload);
           if (!ran) return { ok: false, error: `Action cycle or failure in tool: ${tool.id}` };
           return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };
         }
-        const ran = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload, visited);
-        if (!ran) return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
+        const status = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload, visited, workingSel);
+        if (status === "unknown") return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
+        if (status === "failed") return { ok: false, error: `Canvas action failed: ${cmd.actionId}` };
         return { ok: true, result: { actionId: cmd.actionId, kind: "builtin" } };
       })();
     }
 
     if (cmd.type === "interact_preview") {
       return interactWithPreview(hostRef.current, cmd, {
-        selectedIds: sel,
+        selectedIds: activeSel,
         commandId,
         resizeNode: (id, width, height) => {
-          const target = doc ? entityOf(id) : undefined;
-          if (!doc || !target || target.locked) return false;
+          const d = docRef.current;
+          if (!d || d.isDestroyed) return false;
+          const raw = (d.getMap("artboards").get(id) ?? d.getMap("sections").get(id)) as Y.Map<unknown> | undefined;
+          const target = raw?.toJSON() as { locked?: boolean; width?: number; height?: number } | undefined;
+          if (!target || target.locked || typeof target.width !== "number" || typeof target.height !== "number") return false;
           const nextW = width ?? target.width;
           const nextH = height ?? target.height;
-          run("Resize", () => setBounds(doc, id, { width: nextW, height: nextH }, LOCAL));
+          run("Resize", () => setBounds(d, id, { width: nextW, height: nextH }, LOCAL));
           return true;
         },
       });
@@ -1775,7 +1947,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "motion":
         return { name: "motion", label: motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion", disabled: !!motionWhy || motionReading, icon: <Film className="size-4" />, onClick: () => void makeMotion() };
       case "lock":
-        return { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: toggleLock };
+        return { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: () => toggleLock() };
       case "front":
       case "forward":
       case "backward":
@@ -2043,7 +2215,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
         <SelectionTools left={leftW} right={rightReserve} count={sel.length} selecting={selecting} toggle={() => setSelecting(!selecting)}
-          group={!selecting && selectedMaker?.type === "layer" ? undefined : makeGroup} note={reference && !selecting ? () => openReference(reference.id) : undefined}
+          group={!selecting && selectedMaker?.type === "layer" ? undefined : () => makeGroup()} note={reference && !selecting ? () => openReference(reference.id) : undefined}
           replace={one && !selecting && !replaceItemProblem(doc, one.id) ? () => openReference(one.id, true) : undefined} attachedPart={attachedPart}
           remove={groupedSelection && !setGroupProblem(doc, sel, null) ? () => !refuseHeld("Remove") && run("Remove", () => setGroup(doc, sel, null, LOCAL)) : undefined} />
       )}
@@ -2080,7 +2252,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           ) : null}
           open={inspectorOpen} yielded={inspectorYielded} dock={inspectorDock}
           onOpenChange={(o) => { setInspectorOpen(o); if (o && narrow) fitFrame(panelFrame.id, true); if (o && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); } }}
-          act={run} guarded={step} onSelect={setSelected} onArrange={arrange} onLock={toggleLock} />
+          act={run} guarded={step} onSelect={setSelected} onArrange={(w) => arrange(w)} onLock={() => toggleLock()} />
       )}
       {doc && <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={panelSel} focusNodes={focusNodesStable} />}
       {ghost && (

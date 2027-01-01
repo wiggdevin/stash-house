@@ -397,13 +397,12 @@ export async function restoreSiteRev(storeScope: StoreScope, makeId: string, inp
     if (input.restoreRev >= make.rev) throw new SiteHttpError(400, "pick an older version");
     const old = versionsOf(store, makeId).find((v) => v.rev === input.restoreRev);
     if (!old) throw new SiteHttpError(404, `no version ${input.restoreRev}`);
-    const from = siteRevDir(makeId, old.rev);
-    if (!existsSync(from)) throw new SiteHttpError(404, "that version's files are gone");
-    for (const f of readdirSync(from)) if (f.endsWith(".html") || f === "styles.css") cpSync(join(from, f), join(stage, f));
-    if (isScrollSiteDir(from)) writeRuntime(stage);
-    const prov = readProvenance(from), warnings = !prov ? [SITE_SPEC_KEPT_WARNINGS[0]] : prov.spec ? [] : [SITE_SPEC_KEPT_WARNINGS[1]];
+    const plan = duplicatePlan(makeId, old.rev, old.pages);
+    for (const f of plan.files) cpSync(join(plan.revDir, f.name), join(stage, f.name));
+    if (plan.scroll) writeRuntime(stage);
+    const prov = readProvenance(plan.revDir), warnings = !prov ? [SITE_SPEC_KEPT_WARNINGS[0]] : prov.spec ? [] : [SITE_SPEC_KEPT_WARNINGS[1]];
     return {
-      pages: old.pages, bytes: old.bytes, warnings: [...warnings, ...(prov?.siteWarnings ?? [])], note: `Restored version ${old.rev}`, fromRev: old.rev,
+      pages: old.pages, bytes: plan.bytes, warnings: [...warnings, ...(prov?.siteWarnings ?? [])], note: `Restored version ${old.rev}`, fromRev: old.rev,
       patch: prov ? { ...(prov.spec ? { spec: prov.spec } : {}), madeFrom: prov.madeFrom } : undefined,
       bindings: prov?.bindings ?? null, siteWarnings: prov?.siteWarnings ?? [], scrubFallback: prov?.scrubFallback, specSync: old.specSync === true && !!prov?.spec,
     };
@@ -491,6 +490,8 @@ export async function exportSiteRev(makeId: string, rev: number | undefined, sto
   return withMakeLock(makeId, async () => {
     const make = siteMake(makeId, store), target = rev ?? make.rev;
     if (target < 1 || target > make.rev) throw new SiteHttpError(make.rev < 1 ? 409 : 404, make.rev < 1 ? "build the site first" : `no version ${target}`);
+    const ver = versionsOf(store, makeId).find((v) => v.rev === target);
+    if (ver) duplicatePlan(makeId, target, ver.pages);
     const folder = siteExportDir(makeId, target);
     let out;
     try { out = exportSite(siteRevDir(makeId, target), siteMediaDir(makeId), folder); }

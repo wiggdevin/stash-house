@@ -116,6 +116,9 @@ function packedView(raw: unknown, q: ReadbackQuery): { ok: true; view: View } | 
   const r = PackedS.safeParse(rest);
   if (!r.success) return { ok: false, message: `the readback is malformed: ${r.error.issues[0]!.path.join(".")} ${r.error.issues[0]!.message}` };
   if (r.data.floats !== data.length) return { ok: false, message: `the readback is malformed: it says ${r.data.floats} numbers and has ${data.length}` };
+  for (let i = 0; i < data.length; i++) {
+    if (!Number.isFinite(data[i]!)) return { ok: false, message: `the readback is malformed: non-finite number at data[${i}]` };
+  }
   const members: View["members"] = {};
   const sized = new Set(q.sized ?? []);
   for (const [key, m] of Object.entries(r.data.members)) {

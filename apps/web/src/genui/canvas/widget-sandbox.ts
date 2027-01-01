@@ -1257,7 +1257,7 @@ const DECLARATIVE_RUNTIME = `(function(){
         } else if (typeof node.prop === "string" && "value" in node) {
           window.stashWidget.setProp(node.prop, node.value);
         } else if (typeof node.toggleProp === "string") {
-          window.stashWidget.setProp(node.toggleProp, !props[node.toggleProp]);
+          window.stashWidget.setProp(node.toggleProp, !window.stashWidget.getProps()[node.toggleProp]);
         }
         if (typeof node.emit === "string") {
           window.stashWidget.emit(node.emit, node.payload);
@@ -1350,21 +1350,83 @@ const DECLARATIVE_RUNTIME = `(function(){
     return el;
   }
 
+  function patchNode(cur, next) {
+    if (!cur || cur.nodeType !== next.nodeType) {
+      if (cur && cur.parentNode) cur.parentNode.replaceChild(next, cur);
+      return;
+    }
+    if (cur.nodeType === 3) {
+      if (cur.textContent !== next.textContent) cur.textContent = next.textContent;
+      return;
+    }
+    if (cur.nodeType !== 1 || cur.tagName !== next.tagName) {
+      if (cur.parentNode) cur.parentNode.replaceChild(next, cur);
+      return;
+    }
+    if (cur.className !== next.className) cur.className = next.className;
+    if (cur.style.cssText !== next.style.cssText) cur.style.cssText = next.style.cssText;
+    if (cur.tagName === "INPUT") {
+      if (cur.type !== next.type) {
+        if (cur.parentNode) cur.parentNode.replaceChild(next, cur);
+        return;
+      }
+      if (cur.type === "checkbox") {
+        if (cur.checked !== next.checked) cur.checked = next.checked;
+      } else if (cur.value !== next.value) {
+        cur.value = next.value;
+      }
+      return;
+    }
+    var curKids = cur.childNodes;
+    var nextKids = Array.prototype.slice.call(next.childNodes);
+    for (var i = 0; i < nextKids.length; i++) {
+      if (i < curKids.length) patchNode(curKids[i], nextKids[i]);
+      else cur.appendChild(nextKids[i]);
+    }
+    while (cur.childNodes.length > nextKids.length) cur.removeChild(cur.lastChild);
+  }
+
   window.__stashMountDeclarative = function(spec, container) {
     function draw() {
-      container.innerHTML = "";
-      container.appendChild(renderNode(spec, window.stashWidget.getProps()));
+      var next = renderNode(spec, window.stashWidget.getProps());
+      if (container.childNodes.length === 1) patchNode(container.firstChild, next);
+      else {
+        container.innerHTML = "";
+        container.appendChild(next);
+      }
     }
     draw();
     window.stashWidget.onProps(draw);
   };
 })();`;
 
+function readTemplatePath(props: Record<string, unknown>, path: string): { found: boolean; value: string } {
+  const format = (cur: unknown) => {
+    if (cur === null || cur === undefined) return { found: true, value: "" };
+    if (typeof cur === "object" && !Array.isArray(cur)) {
+      try { return { found: true, value: JSON.stringify(cur) }; } catch { return { found: true, value: "" }; }
+    }
+    return { found: true, value: String(cur) };
+  };
+  if (path !== "__proto__" && path !== "constructor" && path !== "prototype" && Object.prototype.hasOwnProperty.call(props, path)) {
+    return format(props[path]);
+  }
+  const parts = path.split(".");
+  let cur: unknown = props;
+  for (const k of parts) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") return { found: false, value: "" };
+    if (cur === null || cur === undefined || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) {
+      return { found: false, value: "" };
+    }
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  return format(cur);
+}
+
 function interpolateHtmlTemplate(html: string, props: Record<string, unknown>): string {
   return html.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
-    if (!Object.prototype.hasOwnProperty.call(props, key)) return _m;
-    const val = props[key];
-    return val === null || val === undefined ? "" : escapeHtml(String(val));
+    const res = readTemplatePath(props, key);
+    return res.found ? escapeHtml(res.value) : _m;
   });
 }
 
@@ -1384,6 +1446,102 @@ function unwrapFullHtmlDocument(code: string): { bodyHtml: string; extraCss: str
 const BASE_SANDBOX_CSS = `*,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;overscroll-behavior-x:none;width:100%;min-height:100%;background:#111113;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
 #stash-root{width:100%;min-height:100%;padding:12px}`;
+
+const HTML_TEMPLATE_PLACEHOLDER = /\{\{\s*[A-Za-z0-9_.-]+\s*\}\}/;
+
+function buildHtmlTemplateBindingScript(rawTemplateHtml: string): string {
+  return `(function(rawTpl){
+  var root = document.getElementById("stash-root");
+  if (!root || !window.stashWidget || typeof window.stashWidget.onProps !== "function") return;
+  var RE = /\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}/g;
+  var URL_ATTR = /^(href|src|action|formaction|xlink:href)$/i;
+  function safeUrl(v) {
+    var s = String(v || "").trim();
+    if (/^(?:javascript|vbscript):/i.test(s)) return false;
+    if (/^data:/i.test(s) && !/^data:image\\/(?:png|jpeg|jpg|gif|webp|avif);/i.test(s)) return false;
+    return true;
+  }
+  function readPath(obj, path) {
+    function fmt(v) {
+      if (v == null) return { found: true, value: "" };
+      if (typeof v === "object" && !Array.isArray(v)) { try { return { found: true, value: JSON.stringify(v) }; } catch (_) { return { found: true, value: "" }; } }
+      return { found: true, value: String(v) };
+    }
+    if (obj != null && typeof obj === "object" && path !== "__proto__" && path !== "constructor" && path !== "prototype" && Object.prototype.hasOwnProperty.call(obj, path)) {
+      return fmt(obj[path]);
+    }
+    var parts = path.split("."), cur = obj;
+    for (var i = 0; i < parts.length; i++) {
+      var k = parts[i];
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return { found: false, value: "" };
+      if (cur == null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) return { found: false, value: "" };
+      cur = cur[k];
+    }
+    return fmt(cur);
+  }
+  function interp(str, props) {
+    return String(str).replace(RE, function(m, path) {
+      var res = readPath(props, path);
+      return res.found ? res.value : m;
+    });
+  }
+  var tpl = document.createElement("template");
+  tpl.innerHTML = rawTpl;
+  var bindings = [];
+  function walk(tParent, lParent) {
+    var tKids = tParent.childNodes;
+    var lIdx = 0;
+    for (var i = 0; i < tKids.length; i++) {
+      var tn = tKids[i];
+      var ln = lParent.childNodes[lIdx];
+      if (tn.nodeType === 3) {
+        var tv = tn.nodeValue || "";
+        if (RE.test(tv)) {
+          RE.lastIndex = 0;
+          if (!ln || ln.nodeType !== 3) {
+            ln = document.createTextNode(interp(tv, window.STASH_PROPS || {}));
+            lParent.insertBefore(ln, lParent.childNodes[lIdx] || null);
+          }
+          bindings.push({ kind: "text", node: ln, tpl: tv });
+        }
+        if (ln && ln.nodeType === 3) lIdx++;
+      } else if (tn.nodeType === 1) {
+        while (ln && ln.nodeType !== 1) { lIdx++; ln = lParent.childNodes[lIdx]; }
+        if (!ln || ln.tagName !== tn.tagName) continue;
+        lIdx++;
+        if (tn.tagName === "SCRIPT" || tn.tagName === "STYLE") continue;
+        for (var a = 0; a < tn.attributes.length; a++) {
+          var attr = tn.attributes[a];
+          if (/^on/i.test(attr.name) || /^srcdoc$/i.test(attr.name)) continue;
+          if (RE.test(attr.value)) {
+            RE.lastIndex = 0;
+            bindings.push({ kind: "attr", node: ln, name: attr.name, tpl: attr.value, isUrl: URL_ATTR.test(attr.name) });
+          }
+        }
+        walk(tn, ln);
+      } else if (ln && ln.nodeType === tn.nodeType) {
+        lIdx++;
+      }
+    }
+  }
+  walk(tpl.content, root);
+  if (!bindings.length) return;
+  window.stashWidget.onProps(function(props) {
+    var p = props || {};
+    for (var i = 0; i < bindings.length; i++) {
+      var b = bindings[i];
+      var val = interp(b.tpl, p);
+      if (b.kind === "text") {
+        if (b.node.nodeValue !== val) b.node.nodeValue = val;
+      } else {
+        if (b.isUrl && !safeUrl(val)) continue;
+        if (b.node.getAttribute(b.name) !== val) b.node.setAttribute(b.name, val);
+        if (b.name === "value" && "value" in b.node && b.node.value !== val) b.node.value = val;
+      }
+    }
+  });
+})(${safeInlineJson(rawTemplateHtml)});`;
+}
 
 export function buildSandboxSrcDoc(
   artifact: Pick<ComponentArtifact, "id" | "title" | "runtime" | "code" | "css" | "version">,
@@ -1406,6 +1564,9 @@ export function buildSandboxSrcDoc(
     if (extracted.extraCss) extraCss = `${extraCss}\n${extracted.extraCss}`;
     const renderedHtml = interpolateHtmlTemplate(extracted.bodyHtml, safeProps);
     bodyContent = `<div id="stash-root">${renderedHtml}</div>`;
+    if (HTML_TEMPLATE_PLACEHOLDER.test(extracted.bodyHtml)) {
+      runtimeScript = buildHtmlTemplateBindingScript(extracted.bodyHtml);
+    }
   } else if (artifact.runtime === "declarative") {
     let parsedSpec: unknown = null;
     try {
@@ -1422,7 +1583,12 @@ export function buildSandboxSrcDoc(
 })();`;
     } else {
       const rendered = interpolateHtmlTemplate(artifact.code, safeProps);
-      bodyContent = `<div id="stash-root">${rendered.trim().startsWith("<") ? rendered : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(rendered)}</pre>`}</div>`;
+      const isMarkup = rendered.trim().startsWith("<");
+      bodyContent = `<div id="stash-root">${isMarkup ? rendered : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(rendered)}</pre>`}</div>`;
+      if (HTML_TEMPLATE_PLACEHOLDER.test(artifact.code)) {
+        const rawTpl = isMarkup ? artifact.code : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(artifact.code)}</pre>`;
+        runtimeScript = buildHtmlTemplateBindingScript(rawTpl);
+      }
     }
   } else {
     // "react" runtime: host-transpiled light JSX + inline micro-React runtime (no eval, strict CSP)

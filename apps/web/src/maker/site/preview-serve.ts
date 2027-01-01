@@ -10,7 +10,7 @@ import { siteMediaDir, siteRevDir } from "./paths";
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
-  ".mp4": "video/mp4", ".webm": "video/webm", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
+  ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
 };
 const PAGE_RE = /^[a-z0-9][a-z0-9-]{0,39}\.html$/, MEDIA_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/, REV_RE = /^[1-9]\d{0,6}$/;
 const RUNTIME_FILES = new Set(["scrollcraft.js", "scrollcraft.css", "boot.js"]);

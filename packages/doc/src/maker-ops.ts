@@ -457,7 +457,15 @@ export function setPages(doc: Y.Doc, frameIds: string[], origin: OpOrigin): void
   const frames = frameIds.map((id) => unlockedFrame(doc, id, MULTI_FRAME_MAKE_TYPES)), makeId = frames[0]!.makeId;
   if (!makeId || frames.some((f) => f.makeId !== makeId)) throw new Error("setPages: every frame must belong to one make");
   if (makeFrames(doc, makeId).length !== frames.length) throw new Error("setPages: list every frame of the make");
-  tx(doc, origin, () => { frameIds.forEach((id, page) => patch(doc, "artboards", id, { page })); touch(doc); });
+  tx(doc, origin, () => {
+    const map = arts(doc);
+    frameIds.forEach((id, page) => {
+      const m = map.get(id) as Y.Map<unknown> | undefined;
+      if (!m) throw new Error(`artboards/${id} not found`);
+      m.set("page", page);
+    });
+    touch(doc);
+  });
 }
 export function setLink(doc: Y.Doc, nodeId: string, toFrameId: string | null, origin: OpOrigin): void {
   const { frame } = unlockedChild(doc, nodeId);

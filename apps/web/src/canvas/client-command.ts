@@ -250,6 +250,9 @@ export function postAndAwaitIframeAck(
   });
 }
 
+const resizeSeqByEl = new WeakMap<Element, number>();
+const resizeSeqById = new Map<string, number>();
+
 export async function interactWithPreview(
   host: HTMLElement | null,
   cmd: InteractPreviewCmd,
@@ -275,18 +278,19 @@ export async function interactWithPreview(
   const channelId = iframe?.dataset.stashChannel;
 
   if (cmd.action === "resize") {
-    let docResized = false;
-    if (cmd.targetId && opts?.resizeNode && (cmd.width !== undefined || cmd.height !== undefined)) {
-      docResized = opts.resizeNode(cmd.targetId, cmd.width, cmd.height);
-    }
-    if (!container && !docResized) {
+    const canResizeDoc = Boolean(cmd.targetId && opts?.resizeNode && (cmd.width !== undefined || cmd.height !== undefined));
+    if (!container && !canResizeDoc) {
       return { ok: false, error: "No matching preview mounted" };
     }
     if (iframe) {
-      if (!docResized) {
-        if (cmd.width !== undefined) iframe.style.width = `${cmd.width}px`;
-        if (cmd.height !== undefined) iframe.style.height = `${cmd.height}px`;
-      }
+      const seqEl: Element = iframe;
+      const seqId = cmd.targetId;
+      const nextSeq = Math.max(
+        seqId ? (resizeSeqById.get(seqId) ?? 0) : 0,
+        resizeSeqByEl.get(seqEl) ?? 0,
+      ) + 1;
+      if (seqId) resizeSeqById.set(seqId, nextSeq);
+      resizeSeqByEl.set(seqEl, nextSeq);
       const ack = await postAndAwaitIframeAck(
         iframe,
         {
@@ -303,6 +307,14 @@ export async function interactWithPreview(
         cmd.targetId,
       );
       if (!ack.ok) return ack;
+      if ((seqId !== undefined && resizeSeqById.get(seqId) !== nextSeq) || resizeSeqByEl.get(seqEl) !== nextSeq) {
+        return { ok: false, error: "Superseded by a newer resize request" };
+      }
+      const docResized = canResizeDoc ? opts!.resizeNode!(cmd.targetId!, cmd.width, cmd.height) : false;
+      if (!docResized) {
+        if (cmd.width !== undefined) iframe.style.width = `${cmd.width}px`;
+        if (cmd.height !== undefined) iframe.style.height = `${cmd.height}px`;
+      }
       const ackResult = (ack.result && typeof ack.result === "object" ? ack.result : {}) as Record<string, unknown>;
       return {
         ok: true,
@@ -316,6 +328,10 @@ export async function interactWithPreview(
           hasIframe: true,
         },
       };
+    }
+    const docResized = canResizeDoc ? opts!.resizeNode!(cmd.targetId!, cmd.width, cmd.height) : false;
+    if (!container && !docResized) {
+      return { ok: false, error: "No matching preview mounted" };
     }
     if (container && !docResized) {
       if (cmd.width !== undefined) container.style.width = `${cmd.width}px`;

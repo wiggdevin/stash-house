@@ -36,7 +36,7 @@ interface FrameMove { frame: string; ids: Set<string>; carries: boolean }
 export interface RunEdits extends NodeEditInverse { kept?: string[]; moves?: FrameMove[]; stay?: Set<string>; older?: RunEdits[] }
 /** One thing a run did to the canvas: an edit, or a removal of nodes. */
 export type RunStep = { edit: NodeEditInverse; removal?: undefined } | { removal: NodeRemovalInverse; edit?: undefined };
-export type NodeCapture = ReadonlyMap<string, { id: string; map: MapName; json: Json }>;
+export type NodeCapture = ReadonlyMap<string, { id: string; map: MapName; json: Json; full?: Json }>;
 export interface EditSkip { id: string; keys: string[]; why: "changed" | "missing" | "locked" | "invalid" | "dependents" }
 export interface NodeEditRevert { reverted: string[]; removed: string[]; skipped: EditSkip[] }
 
@@ -59,12 +59,21 @@ const jsonOf = (value: Y.Map<unknown>): Json => {
   return structuredClone(json);
 };
 
-/** Every canvas node and group as plain data. Keys that hold a shared type or a subdocument are left out. */
+const fullJsonOf = (value: Y.Map<unknown>): Json => {
+  const json: Json = {};
+  for (const [k, v] of value.entries()) {
+    if (v instanceof Y.Doc) continue;
+    json[k] = v instanceof Y.AbstractType ? v.toJSON() : v;
+  }
+  return structuredClone(json);
+};
+
+/** Every canvas node and group as plain data. Keys that hold a shared type or a subdocument are left out of `json`, while `full` keeps nested shared types for added-node comparison. */
 export function captureNodes(doc: Y.Doc): NodeCapture {
-  const out = new Map<string, { id: string; map: MapName; json: Json }>();
+  const out = new Map<string, { id: string; map: MapName; json: Json; full: Json }>();
   for (const map of MAPS) for (const [id, value] of root(doc, map).entries()) {
     if (!(value instanceof Y.Map)) continue;
-    out.set(`${map}/${id}`, { id, map, json: jsonOf(value) });
+    out.set(`${map}/${id}`, { id, map, json: jsonOf(value), full: fullJsonOf(value) });
   }
   return out;
 }
@@ -73,9 +82,9 @@ export function captureNodes(doc: Y.Doc): NodeCapture {
 export function nodeEditInverse(before: NodeCapture, after: NodeCapture): NodeEditInverse | null {
   for (const key of before.keys()) if (!after.has(key)) return null;
   const edited: EditedNode[] = [], added: AddedNode[] = [];
-  for (const [key, { id, map, json }] of after) {
+  for (const [key, { id, map, json, full }] of after) {
     const was = before.get(key)?.json;
-    if (!was) { added.push({ id, map, after: json }); continue; }
+    if (!was) { added.push({ id, map, after: full ?? json }); continue; }
     const fields: EditedField[] = [];
     // A preset names a size, so a changed one holds both edges too: a size someone sets later keeps the preset as it is.
     const preset = !same(was.presetId, json.presetId);
@@ -327,7 +336,7 @@ export function revertNodeEdit(doc: Y.Doc, inverse: RunEdits, origin: OpOrigin):
       const children = parentIndex(doc);
       waiting = waiting.filter(({ id, map, after }) => {
         if (children.get(id)?.some((c) => node("artboards", c) || node("sections", c))) return true;
-        const current = jsonOf(node(map, id)!);
+        const current = fullJsonOf(node(map, id)!);
         if (!same(current, after)) { out.skipped.push({ id, keys: [], why: "changed" }); return false; }
         if (current.locked === true || containerLockProblem(doc, current.parentId)) { out.skipped.push({ id, keys: [], why: "locked" }); return false; }
         noteGroup(map, id);
@@ -405,13 +414,13 @@ function frameChildrenMoves(doc: Y.Doc, inverse: RunEdits, index: ReadonlyMap<st
     const stays = inverse.stay?.has(id) || !stands(id, "after") || same(boxOf(after), from);
     if (!stays) for (const c of index.get(id) ?? []) {
       const child = art(c), a = added.get(c);
-      if (!child || (a && child.get("locked") !== true && same(jsonOf(child), a.after))) continue; // the run's own, and it goes
+      if (!child || (a && child.get("locked") !== true && same(fullJsonOf(child), a.after))) continue; // the run's own, and it goes
       if (moreToCome(c)) continue;
       const then = next(c);
       if (then.parentId !== id) continue;
       const own = (placed.get(c)?.length ?? 0) > 0, back = own && !same(then, jsonOf(child));
       // It came with the frame each time the frame moved, and goes back with it: whole, or it may no longer fit there.
-      const whole = child.get("locked") !== true || placed.get(c)!.every(isPlace);
+      const whole = child.get("locked") !== true || (placed.get(c)?.every(isPlace) ?? false);
       if (its.length && back && whole && its.every((m) => m.ids.has(c))) continue;
       const leftBehind = !(own && stands(c, "before")) && its.some((m) => m.carries && !(back && m.ids.has(c)));
       const box = boxOf(jsonOf(child)), end = boxOf(then);

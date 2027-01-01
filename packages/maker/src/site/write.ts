@@ -9,7 +9,7 @@ import {
   withPlayable, type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
-import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
+import { attrVal, elementRecords, elementsInOrder, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { moveClash, MOVES, parseStashRef, pointerKey, type ElementSource, type MediaRef } from "./sanitize";
 import { SCENE_START_CSS, SCROLL_FONT_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
@@ -683,7 +683,10 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
         const x = oldPage.get(id), y = newPage.get(id);
         if (!x || !y || x.parent !== y.parent || x.el.tagName !== y.el.tagName) throw structural();
       }
-      const ids = [...next.docs[pi]!.html.matchAll(/data-stash-id="([^"]+)"/g)].map((m) => m[1]!);
+      const ids = elementsInOrder(parse(next.docs[pi]!.html) as unknown as HtmlNode, true).flatMap((el) => {
+        const sid = stashIdOf(el);
+        return sid ? [sid] : [];
+      });
       if (new Set(ids).size !== ids.length) throw structural("the change would give two elements one id");
     }
   };

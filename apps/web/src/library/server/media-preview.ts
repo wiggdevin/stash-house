@@ -272,7 +272,7 @@ async function ownFiles(home: string) {
 }
 
 const writerGone = (pid: number): boolean => {
-  if (pid === process.pid) return false;
+  if (!(pid > 1) || pid === process.pid) return false;
   try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
 };
 

@@ -706,6 +706,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (replyId) store.updateReply(conversationId, replyId, text, events);
     else { replyId = store.appendMessage({ conversationId, role: "assistant", text, events, context: null }).id; live.journal?.reply(replyId); }
   }, "could not store the reply");
+  const saveFinalReply = (text: string, events = stored): boolean => {
+    for (let attempt = 0; attempt < 3; attempt++) if (saveReply(text, events)) return true;
+    return false;
+  };
   const saveSession = (id: string | null) => safe(() => store.setAgentSession(conversationId, model, id), "could not store the session");
   const logRunEnd = (e: ChatEvent) => {
     const reason: RunEndReason = e.type === "done" ? "finished" : e.type === "error" && e.code === "timeout" ? (e.reason ?? "ceiling") : e.type === "error" && e.code === "stopped" ? "stopped" : "error";
@@ -772,24 +776,28 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     clearInterval(authorityTimer); clearTimeout(timer); clearTimeout(idleTimer);
     safe(() => endAgentRun(identity, runId), "run authority cleanup failed");
     if (credentialPath) safe(() => removeRunCredential(credentialPath!), "credential cleanup failed");
-    let settled: boolean;
+    let replySaved = false, flushed = false;
     if (e.type === "done") {
       if (panel) { panel.finish(e.answer); if (finished) return; logRunEnd(e); }
-      const flushed = flushReceipt();
+      flushed = flushReceipt();
       // With attachments the driver's own answer may be text from before the images were seen: only later text counts.
       const answer = panel ? "" : attachments.length ? lastText || visibleText() : e.answer || lastText || visibleText();
       e = { ...e, toolCalls, toolErrors: failedTools.length, failedTools, answer };
-      settled = saveReply(e.answer) && flushed;
+      replySaved = saveFinalReply(e.answer);
+      if (!replySaved) {
+        e = { type: "error", code: "agent_error", message: "The reply finished, but Stash House could not save it. Check the conversation before trying again." };
+      }
     } else {
       if (!bareCalls && !attachPending() && !holdToEnd) releaseHeld(); else held.length = 0;
-      const flushed = flushReceipt();
-      settled = saveReply(visibleText(), [...stored, e]) && flushed;
+      flushed = flushReceipt();
+      replySaved = saveFinalReply(visibleText(), [...stored, e]);
     }
+    const settled = replySaved && flushed;
     emit(e); finished = true;
     // Every outcome (done, failed, cancelled, timed out) releases the run's images; a resend uploads them again.
     if (attachments.length) releaseRunAttachments(runId);
     // Everything is stored: the journal goes. Otherwise it stays, so the next start stores what this run could not.
-    if (settled) live.journal?.discard(); else { live.journal?.keep(); if (live.journal) log("run journal kept for recovery"); }
+    if (settled) live.journal?.discard(); else { live.journal?.keep(replySaved); if (live.journal) log("run journal kept for recovery"); }
     if (e.type !== "done" && resume && !initDone) { if (launched && !startProblem && !(e.type === "error" && e.code === "stopped")) saveSession(null); }
     else if (panel || sessionId) saveSession(panel ? null : sessionId);
     for (const p of own) killGroup(p, "SIGKILL");

@@ -140,8 +140,8 @@ export interface RunJournal {
   receipt(receiptId: string, changes: number): void;
   /** The run ended and everything it recorded is stored: close and delete the journal. */
   discard(): void;
-  /** The run ended but something was not stored: mark the end and keep the file for recovery on the next start. */
-  keep(): void;
+  /** The run ended but something was not stored: keep the file for recovery on the next start (writing `end` only if the final reply saved). */
+  keep(ended?: boolean): void;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -292,7 +292,7 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
     child: (pid, start) => { if (isPid(pid)) write({ t: "child", pid, ...(isStart(start) ? { start } : {}) }, true); },
     receipt: (receiptId, changes) => write({ t: "receipt", receiptId, changes }, true),
     discard: () => close(true),
-    keep: () => { write({ t: "end" }, true); close(false); },
+    keep: (ended = true) => { if (ended) write({ t: "end" }, true); close(false); },
   };
 }
 

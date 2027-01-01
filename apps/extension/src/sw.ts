@@ -6,7 +6,7 @@ import { orderBoards } from "./board-menu.ts";
 import { PanelScanJobs } from "./jobs";
 import { Pairing, serialQueue } from "./pairing.ts";
 import { accessMissing, accessMissingPending, assertServerAccess, hasServerAccess, onPairedServer, OWN_PAGE, PAIR_AGAIN, PAIRING_CHANGED, releaseServer, ServerAccessError, serverPattern, TAB_UNSEEN, unpairFirst, withRelease, type AccessDeps, type Release } from "./server-access.ts";
-import { guardedGrab, guardedPick, tabGuard, tabWatch, type TabFacts, type TabGuard } from "./tab-guard.ts";
+import { guardedGrab, guardedPick, TabChanged, tabGuard, tabWatch, type TabFacts, type TabGuard } from "./tab-guard.ts";
 import { dropLine, type ScanVerdict } from "./scan-life.ts";
 import { fromBase64, MEDIA_THUMB_MAX_BYTES, MEDIA_TIMEOUT_MS, MediaError, fallbackAllowed, lengthMatched, mediaMaxFor, mediaUrlAllowed, readMedia, type MediaKind } from "./media";
 import { docAddress, fetchInPage, scanPage, scrollStep, svgToPng, type Candidate, type ScanResult } from "./scan";
@@ -62,8 +62,8 @@ type Target = { tabId: number; frameId?: number; documentId?: string };
 const injectAt = (t: Target) => (t.documentId ? { tabId: t.tabId, documentIds: [t.documentId] } : { tabId: t.tabId, frameIds: [t.frameId ?? 0] });
 const execAt = async <A extends unknown[], T>(t: Target, func: (...args: A) => T | Promise<T>, args?: A) =>
   (await chrome.scripting.executeScript({ target: injectAt(t), func, ...(args ? { args } : {}) }))[0]?.result;
-const inPage = async <A extends unknown[], T>(tabId: number, func: (...args: A) => T | Promise<T>, args: A) =>
-  (await chrome.scripting.executeScript({ target: { tabId }, func, args }))[0]?.result as Awaited<T>;
+const inPage = async <A extends unknown[], T>(tabId: number, func: (...args: A) => T | Promise<T>, args: A, documentId?: string) =>
+  (await chrome.scripting.executeScript({ target: documentId ? { tabId, documentIds: [documentId] } : { tabId }, func, args }))[0]?.result as Awaited<T>;
 const docAddressOf = (tabId: number) => execAt({ tabId }, docAddress).then((u) => (typeof u === "string" && u ? u : undefined), noop);
 async function refuseOwnPage(tabId: number): Promise<Stored> {
   const s = await load(), own = boundHttps(s);
@@ -147,15 +147,25 @@ function queryImageType(b: Uint8Array): string | null {
   if (ascii(4, 4) === "ftyp" && /^avi[fs]$/.test(ascii(8, 4))) return "image/avif";
   return null;
 }
+const badgeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const clearBadgeTimer = (tabId: number) => {
+  const timer = badgeTimers.get(tabId);
+  if (timer !== undefined) { clearTimeout(timer); badgeTimers.delete(tabId); }
+};
 async function badge(tabId: number | undefined, text: string, color: string, why?: string) {
   if (tabId === undefined) return;
+  clearBadgeTimer(tabId);
+  const defaultTitle = chrome.runtime.getManifest().action?.default_title ?? "Stash House Saver";
   await chrome.action.setBadgeBackgroundColor({ color, tabId });
   await chrome.action.setBadgeText({ text, tabId });
-  if (why) await chrome.action.setTitle({ title: `Stash House Saver: ${why.slice(0, 200)}`, tabId });
-  setTimeout(() => {
+  await chrome.action.setTitle({ title: why ? `Stash House Saver: ${why.slice(0, 200)}` : defaultTitle, tabId });
+  const timer = setTimeout(() => {
+    if (badgeTimers.get(tabId) !== timer) return;
+    badgeTimers.delete(tabId);
     void chrome.action.setBadgeText({ text: "", tabId });
-    if (why) void chrome.action.setTitle({ title: chrome.runtime.getManifest().action?.default_title ?? "Stash House Saver", tabId });
+    void chrome.action.setTitle({ title: defaultTitle, tabId });
   }, 3000);
+  badgeTimers.set(tabId, timer);
 }
 
 async function bytesOf(t: Target, url: string, kind: MediaKind, max = mediaMaxFor(kind), signal?: AbortSignal, timeoutMs = MEDIA_TIMEOUT_MS): Promise<Blob> {
@@ -190,7 +200,7 @@ const recordScan = (tabId: number, documentId: string | undefined, url: unknown)
     for (const old = Object.keys(m).sort((a, b) => m[a]!.at - m[b]!.at); old.length > 64; ) delete m[old.shift()!];
   });
 const forgetScan = (tabId: number) => editScanDocs((m) => void delete m[String(tabId)]);
-chrome.tabs.onRemoved.addListener((tabId) => void forgetScan(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => { clearBadgeTimer(tabId); void forgetScan(tabId); });
 chrome.tabs.onUpdated.addListener((tabId, c) => { if (c.url !== undefined || c.status === "loading") void forgetScan(tabId); });
 
 async function scannedDocUrl(tabId: number, documentId: unknown): Promise<string | undefined> {
@@ -229,30 +239,62 @@ class AccessError extends Error {
 const networkFailure = (e: unknown) => e instanceof Error && !(e instanceof MediaError) && /^Could not read the \w+ \((?!HTTP )/.test(e.message);
 
 const SVG_MAX_SIDE = 4096, PNG_MAX_BYTES = 25 * 1024 * 1024, PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const SVG_TIMEOUT_MS = 5000, SVG_ABANDONED_LOCK_MS = 15_000;
 let svgTail: Promise<void> = Promise.resolve();
 const svgRefused = () => new MediaError(SVG_REFUSED, true);
 type SvgSource = { index: number; hash: number } | { text: string };
 async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, signal?: AbortSignal): Promise<{ blob: Blob; w: number; h: number }> {
   const prev = svgTail;
   let release!: () => void, timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
+  let acquired = false, abandoned = false, timedOut = false;
+  let work: Promise<{ blob: Blob; w: number; h: number }> | undefined;
   svgTail = new Promise<void>((r) => (release = r));
-  const cancelled = new Promise<never>((_, rej) => { onAbort = () => rej(new MediaError("Cancelled: a newer scan", true)); if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true }); });
+  const cancelled = new Promise<never>((_, rej) => {
+    onAbort = () => { abandoned = true; rej(new MediaError("Cancelled: a newer scan", true)); };
+    if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true });
+  });
   cancelled.catch(noop);
   try {
     await Promise.race([prev, cancelled]);
-    const late = new Promise<never>((_, rej) => (timer = setTimeout(() => rej(svgRefused()), 5000))), work = drawSvg(t, source, size);
+    acquired = true;
+    const late = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => { timedOut = true; abandoned = true; rej(svgRefused()); }, SVG_TIMEOUT_MS);
+      (timer as { unref?: () => void }).unref?.();
+    });
+    work = drawSvg(t, source, size, () => abandoned);
     late.catch(noop); work.catch(noop);
     return await Promise.race([work, late, cancelled]);
-  } finally { clearTimeout(timer); if (onAbort) signal?.removeEventListener("abort", onAbort); release(); }
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    if (timedOut) release();
+    else if (work) {
+      let released = false;
+      let lockTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlock = () => {
+        if (released) return;
+        released = true;
+        clearTimeout(lockTimer);
+        release();
+      };
+      lockTimer = setTimeout(unlock, SVG_ABANDONED_LOCK_MS);
+      (lockTimer as { unref?: () => void }).unref?.();
+      void work.then(unlock, unlock);
+    } else if (acquired) release();
+    else void prev.then(release, release);
+  }
 }
-async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }) {
+async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, isAbandoned: () => boolean) {
+  if (isAbandoned()) throw svgRefused();
   const got = await execAt(t, rebuildSvg, "text" in source ? [-1, 0, source.text] : [source.index, source.hash, null]);
+  if (isAbandoned()) throw svgRefused();
   if (!got) throw new MediaError("Could not read the SVG: scan again", true);
   if ("error" in got) throw new MediaError(got.error, true);
   if ("refused" in got || svgRefusal(got.svg) || !(got.w > 0 && got.h > 0) || got.w > SVG_MAX_SIDE || got.h > SVG_MAX_SIDE) throw svgRefused();
   const want = size(got.w, got.h);
   if (want.w > 2048 || want.h > 2048) throw svgRefused();
   const png = await execAt(t, svgToPng, [got.svg, want.w, want.h]);
+  if (isAbandoned()) throw svgRefused();
   if (!png || "error" in png) throw new MediaError(png?.error ?? "Could not draw the SVG", true);
   if (typeof png.b64 !== "string" || png.b64.length > Math.ceil(PNG_MAX_BYTES / 3) * 4) throw svgRefused();
   const buf = fromBase64(png.b64), dims = imageSize(buf);
@@ -336,13 +378,18 @@ async function finishShot(c: OffscreenCanvas, scale: number, frames = 1, cut = f
   return { blob, width: Math.round(c.width * step.scale), height: Math.round(c.height * step.scale), scale: scale * step.scale, frames, cut };
 }
 async function captureFull(tabId: number, windowId: number, guard: TabGuard): Promise<Captured> {
-  const m = (await inPage(tabId, captureStep, ["begin", 0])) as PageMetrics;
+  await guard.check();
+  const m = (await inPage(tabId, captureStep, ["begin", 0], guard.documentId)) as PageMetrics | null | undefined;
+  if (!m) throw new TabChanged();
   try {
     let c: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | null = null, ys: number[] = [], drawn = 0, scale = 1, docH = m.docH;
     const reached: number[] = [];
     for (let i = 0; i === 0 || i < ys.length; i++) {
-      if (i === 1) await inPage(tabId, captureStep, ["hideFixed", 0]);
-      const y = (await inPage(tabId, captureStep, ["scroll", i === 0 ? 0 : ys[i]!])) as number, frame = await grab(windowId, guard);
+      await guard.check();
+      if (i === 1) await inPage(tabId, captureStep, ["hideFixed", 0], guard.documentId);
+      const y = await inPage(tabId, captureStep, ["scroll", i === 0 ? 0 : ys[i]!], guard.documentId);
+      if (typeof y !== "number") throw new TabChanged();
+      const frame = await grab(windowId, guard);
       try {
         if (i === 0) {
           scale = frame.height / m.viewH; docH = Math.min(m.docH, maxDocHeight(frame.width, scale)); ys = planFrames(docH, m.viewH);
@@ -356,7 +403,7 @@ async function captureFull(tabId: number, windowId: number, guard: TabGuard): Pr
       } finally { frame.close(); }
     }
     return finishShot(c!, scale, reached.length, docH < m.docH);
-  } finally { await inPage(tabId, captureStep, ["end", 0]).catch(noop); }
+  } finally { await inPage(tabId, captureStep, ["end", 0], guard.documentId).catch(noop); }
 }
 const drawShot = (frame: ImageBitmap, w: number, h: number, scale: number, sx = 0, sy = 0) => {
   const c = new OffscreenCanvas(w, h); c.getContext("2d")!.drawImage(frame, sx, sy, w, h, 0, 0, w, h); return finishShot(c, scale);

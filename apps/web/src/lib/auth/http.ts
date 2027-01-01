@@ -49,7 +49,8 @@ export async function googleCallback(req: Request) {
   if (!result.ok) return result.res;
   const { cfg } = result, flow = readFlow(req), params = new URL(req.url).searchParams, code = singleParam(params, "code"), state = singleParam(params, "state");
   const finish = (res: NextResponse) => { res.cookies.set(FLOW_COOKIE, "", { ...cookieOptions, maxAge: 0 }); return res; };
-  if (!flow || !state || state !== flow.state || !code || code.length > 2048 || params.has("error")) return finish(authError(400));
+  if (!flow || !state || state !== flow.state) return authError(400);
+  if (!code || code.length > 2048 || params.has("error")) return finish(authError(400));
   let identity: Awaited<ReturnType<typeof exchangeGoogleCode>>;
   try { identity = await exchangeGoogleCode(cfg, code, flow.verifier, flow.nonce); } catch { return finish(authError(401)); }
   const token = signInGoogle(getIdentityStore(), identity.subject, identity.email, cfg.ownerEmail, cookieValue(req, SESSION_COOKIE));
@@ -72,7 +73,7 @@ export async function authPost<T>(req: Request, schema: z.ZodType<T>) {
   if (!raw) return err(400);
   let body: unknown, csrf: unknown = req.headers.get("x-stash-csrf"), form = false;
   try {
-    const type = req.headers.get("content-type")?.split(";")[0], text = new TextDecoder().decode(raw);
+    const type = req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase(), text = new TextDecoder().decode(raw);
     if (type === "application/json") body = JSON.parse(text);
     else if (type === "application/x-www-form-urlencoded") {
       form = true;

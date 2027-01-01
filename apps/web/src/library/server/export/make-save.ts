@@ -104,13 +104,14 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   const snap = snaps.find((s) => s.frame.id === make.frameId) ?? null, title = input.title ?? make.title;
   const read = async (_canvasId: string, frameId: string) => snaps.find((s) => s.frame.id === frameId) ?? null;
   let prepared: Pick<Parameters<typeof buildMadeItem>[0], "payload" | "cover" | "links" | "size">;
-  let fallbackOutput: MakeOutput | null = null, checkedVideoPath: string | null = null, checkedMotion: MotionSpec | null = null;
+  let fallbackOutput: MakeOutput | null = null, checkedVideoPath: string | null = null, checkedMotion: MotionSpec | null = null, checkedImageFp: string | null = null;
   const sheet = SHEET_TYPES.has(make.makeType) ? [...make.outputs].reverse().find((o) => o.kind === "png" && isSheetOutput(o)) : undefined;
   if (sheet) checkSheetFresh(make, sheet, snaps);
 
   if (IMAGE_TYPES.has(make.makeType)) {
     const picked = sheet ? { output: sheet, fallback: false } : await imageOutput(storeScope, make, origin, { ...deps, makes, read }, SHEET_TYPES.has(make.makeType) ? snaps[0]?.frame.id : undefined, input.expectFrame);
     if (picked.fallback) fallbackOutput = picked.output;
+    checkedImageFp = picked.output.provenance?.fingerprint ?? picked.output.frameFingerprint ?? null;
     const media = { media: picked.output.media, width: picked.output.width, height: picked.output.height };
     prepared = { payload: media, cover: media, size: { width: media.width, height: media.height } };
   } else if (make.makeType === "brand-kit" || make.makeType === "site") {
@@ -162,6 +163,13 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     if (checkedMotion) {
       const liveSpec = motionSpec(live);
       if (!liveSpec || liveSpec.path !== checkedMotion.path || liveSpec.fingerprint !== checkedMotion.fingerprint) throw changed("motion graphic");
+    }
+    if (IMAGE_TYPES.has(make.makeType)) {
+      const liveImg = newest(live, ["png", "jpg"]);
+      const liveFp = liveImg?.provenance?.fingerprint ?? liveImg?.frameFingerprint ?? null;
+      const savedSince = live.updatedAt !== make.updatedAt || live.outputs.length !== make.outputs.length || live.itemId !== make.itemId;
+      const mediaPath = (o: typeof liveImg) => (o && o.media.root !== "remote" ? o.media.path : null);
+      if (savedSince && (checkedImageFp ? liveFp !== checkedImageFp : mediaPath(liveImg) !== mediaPath(fallbackOutput))) throw changed("frame");
     }
     const prior = live.itemId ? lookup(live.itemId) : null;
     if (prior && (prior.provenance.sourceMeta as { makeId?: unknown } | null | undefined)?.makeId !== make.id) throw new MakeSaveError("the item this make points at belongs to something else; it was not overwritten", 409);

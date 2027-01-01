@@ -2235,17 +2235,18 @@ function isElementVisible(el: HTMLElement): boolean {
 
 function findNonCanvasPreview(targetId?: string): { container: HTMLElement; iframe: HTMLIFrameElement | null } | null {
   if (typeof document === "undefined") return null;
+  const unsupportedSitePreview = (el: HTMLElement): boolean =>
+    Boolean(el.closest('[data-testid="site-editor"]') || el.dataset.testid?.startsWith("site-preview-"));
   if (targetId) {
     const esc = escapeAttr(targetId);
     const el =
       document.querySelector<HTMLElement>(`[data-artifact-id="${esc}"]`) ??
       document.querySelector<HTMLElement>(`[data-node-id="${esc}"]`) ??
       document.querySelector<HTMLElement>(`[data-live-panel-id="${esc}"]`) ??
-      document.querySelector<HTMLElement>(`[data-testid="site-preview-${esc}"]`) ??
       document.querySelector<HTMLElement>(`[data-testid="${esc}"]`);
-    if (!el || !isElementVisible(el)) return null;
+    if (!el || !isElementVisible(el) || unsupportedSitePreview(el)) return null;
     if (el instanceof HTMLIFrameElement) return { container: el, iframe: el };
-    const iframe = [...el.querySelectorAll<HTMLIFrameElement>("iframe")].find(isElementVisible) ?? null;
+    const iframe = [...el.querySelectorAll<HTMLIFrameElement>("iframe")].find((f) => isElementVisible(f) && !unsupportedSitePreview(f)) ?? null;
     return { container: el, iframe };
   }
 
@@ -2254,13 +2255,11 @@ function findNonCanvasPreview(targetId?: string): { container: HTMLElement; ifra
     'iframe[data-testid="component-widget-iframe"]',
     '[data-testid="component-widget-frame"] iframe',
     'iframe[data-testid="widget-iframe"]',
-    '[data-testid="site-editor"] iframe',
-    'iframe[data-testid^="site-preview-"]',
     "[data-artifact-id] iframe",
     "[data-live-panel-id] iframe",
   ];
   for (const selector of iframeSelectors) {
-    const iframe = [...document.querySelectorAll<HTMLIFrameElement>(selector)].find(isElementVisible);
+    const iframe = [...document.querySelectorAll<HTMLIFrameElement>(selector)].find((f) => isElementVisible(f) && !unsupportedSitePreview(f));
     if (iframe) return { container: iframe, iframe };
   }
 
@@ -2283,10 +2282,6 @@ async function interactWithNonCanvasPreview(
 
   const { container, iframe } = found;
   if (iframe) {
-    if (command.action === "resize") {
-      if (command.width !== undefined) iframe.style.width = `${command.width}px`;
-      if (command.height !== undefined) iframe.style.height = `${command.height}px`;
-    }
     const channelId = iframe.dataset.stashChannel;
     const res = await postAndAwaitIframeAck(
       iframe,
@@ -2316,6 +2311,10 @@ async function interactWithNonCanvasPreview(
     );
     if (!res.ok) {
       return failure(res.timedOut ? "preview_timeout" : "preview_failed", res.error ?? "Preview interaction failed.");
+    }
+    if (command.action === "resize") {
+      if (command.width !== undefined) iframe.style.width = `${command.width}px`;
+      if (command.height !== undefined) iframe.style.height = `${command.height}px`;
     }
     return handled(res.result);
   }

@@ -81,8 +81,12 @@ export class AgentStore {
   putJob(job: GenJob): GenJob {
     const j = GenJobSchema.parse(job);
     if (this.store.prepare("SELECT 1 FROM generation_spend WHERE workspace_id=:workspace AND job_id=? AND requester_id<>:actor").get(j.id)) throw new Error("job belongs to another actor");
-    if (j.canvasId) this.store.assertCanvasReference(j.canvasId);
-    for (const s of j.sources) this.store.assertItemReference(s.itemId);
+    const existing = this.store.prepare("SELECT requester_id, canvas_id, json FROM generation_jobs WHERE workspace_id=:workspace AND id=?").get(j.id) as Row | undefined;
+    if (existing && existing.requester_id !== this.store.scope.userId) throw new Error("job belongs to another actor");
+    const prev = existing ? (() => { try { return GenJobSchema.safeParse(JSON.parse(String(existing.json))); } catch { return null; } })() : null;
+    if (j.canvasId && (!existing || existing.canvas_id !== j.canvasId)) this.store.assertCanvasReference(j.canvasId);
+    const existingSources = new Set(prev?.success ? prev.data.sources.map((s) => s.itemId) : []);
+    for (const s of j.sources) if (!existing || !existingSources.has(s.itemId)) this.store.assertItemReference(s.itemId);
     if (!this.store.prepare(`INSERT INTO generation_jobs (workspace_id, requester_id, id, status, item_id, canvas_id, json, created_at, updated_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id, id) DO UPDATE SET status = excluded.status, item_id = excluded.item_id, canvas_id = excluded.canvas_id, json = excluded.json, updated_at = excluded.updated_at WHERE requester_id = :actor`)
       .run(j.id, j.status, j.itemId, j.canvasId ?? null, JSON.stringify(j), j.createdAt, j.updatedAt).changes) throw new Error("job belongs to another actor");

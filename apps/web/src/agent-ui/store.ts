@@ -557,7 +557,14 @@ export function stopChat(scope: AgentScope, frameRun?: FrameRun) {
 
 export interface SendTarget { pictures?: import("./dock/Pictures").ChatPicture[]; frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; autonomous?: boolean; conversationId: string | null; epoch: number; }
 export const sendTarget = (scope: AgentScope): SendTarget => ({ conversationId: getSession(scope).conversationId, epoch });
-interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; withdraw: () => void; }
+interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; reply?: AssistantTurn; withdraw: () => void; }
+const lastCompletedReply = new Map<string, AssistantTurn>();
+export const takeLastChatReply = (scope: AgentScope): AssistantTurn | null => {
+  const key = scopeKey(scope);
+  const reply = lastCompletedReply.get(key) ?? null;
+  lastCompletedReply.delete(key);
+  return reply;
+};
 
 export function startChat(scope: AgentScope, message: string, context: AgentContext, target?: SendTarget, pickedRefs?: number[]): Promise<SendResult> | null {
   const text = message.trim(), key = scopeKey(scope), s = getSession(scope), frame = target?.frame, live = s.frames.filter((r) => r.live);
@@ -572,12 +579,22 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
   return runChat(scope, req, s.stale, s.thread, userTurn, reply, ctl, target?.point, target?.accepted);
 }
-export const sendChat = (scope: AgentScope, message: string, context: AgentContext): Promise<SendResult["end"] | "refused"> =>
-  startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
+export const sendChat = Object.assign(
+  (scope: AgentScope, message: string, context: AgentContext): Promise<SendResult["end"] | "refused"> => {
+    const key = scopeKey(scope);
+    lastCompletedReply.delete(key);
+    return startChat(scope, message, context)?.then((r) => {
+      if (r.reply) lastCompletedReply.set(key, r.reply);
+      return r.end;
+    }) ?? Promise.resolve("refused");
+  },
+  { takeLastReply: takeLastChatReply },
+);
 
 async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"], onAccepted?: () => void): Promise<SendResult> {
   const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal, () => { confirmed = true; onConfirmed?.(); });
-  const result = (end: SendResult["end"]): SendResult => ({ end, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
+  let currentReply: AssistantTurn = reply;
+  const result = (end: SendResult["end"]): SendResult => ({ end, reply: currentReply, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
   let thread = req.conversationId ?? null, accepted = false, failed = false, completed = false, confirmed = false, onConfirmed: (() => void) | null = null;
   const acceptThread = (id: string) => {
     if (accepted || !mine() || (thread && thread !== id)) return;
@@ -607,9 +624,10 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
           if (e.type === "start") acceptThread(e.conversationId);
           dispatchSideEffects(scope, e, commands, turnKey);
           if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
-          if (getSession(scope).conversationId !== thread) continue;
           if (e.type === "done") done = true;
           else if (e.type === "error") failed = true;
+          currentReply = applyEvent(currentReply, e);
+          if (getSession(scope).conversationId !== thread) continue;
           updateRunning(scope, reply.id, (t) => applyEvent(t, e));
         }
         break;
@@ -620,13 +638,16 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
         if (ctl.signal.aborted) break;
       }
     }
-    if (mine()) updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
+    const finalStatus = ctl.signal.aborted ? "stopped" : "ended";
+    currentReply = finishTurn(currentReply, finalStatus);
+    if (mine()) updateRunning(scope, reply.id, (t) => finishTurn(t, finalStatus));
     completed = accepted && done && mine() && !ctl.signal.aborted;
     return { ...result("ended"), completed };
   } catch (err) {
     const msg = ctl.signal.aborted ? null : err instanceof AgentHttpError ? (err.status === 501 ? "The agent is not available yet." : err.message) : "The agent could not be reached.";
-    if (!mine()) return result("ended");
     const how = msg === null ? "stopped" : { error: msg }, refused = !ctl.signal.aborted;
+    currentReply = finishTurn(currentReply, how);
+    if (!mine()) return result("ended");
     updateRunning(scope, reply.id, (t) => finishTurn(t, how));
     if (refused && err instanceof AgentHttpError) {
       if (req.attachments && (err.status === 410 || err.status === 400)) return { ...result("invalid"), notice: err.status === 400 ? err.message : "Please check the pictures and send again.", refused };
@@ -745,7 +766,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
 export function resetAgentAuthority() {
   reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
-  [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
+  [controllers, stoppedAt, blanks, listReads, lastCompletedReply].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
   pendingClientCommands.length = 0; displacedClientCommands.length = 0; seenCommandIds.clear(); refusedCommandIds.clear(); seenCommandExpiry.length = 0; refuseNewCommandsUntil = -Infinity;
   autonomyHydrated = false; agentAutonomy.set(true); resetDrafts();
 }

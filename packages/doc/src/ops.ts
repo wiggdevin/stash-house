@@ -159,9 +159,18 @@ function itemNode(doc: Y.Doc, id: string): ItemNode {
 export const partsOf = (doc: Y.Doc, id: string): ItemNode[] =>
   values<ItemNode>(doc, "artboards").filter((n) => n.type === "item" && n.parentId === id && n.part != null && !n.detachedFrom).sort(byOrder);
 /** Every part attached to an item and, level by level, the parts attached to those parts (a part can hold parts of its own item). */
-export function attachedPartIds(doc: Y.Doc, id: string): string[] {
+export function attachedPartIds(doc: Y.Doc, id: string, index?: Map<string, string[]>): string[] {
   const out: string[] = [], seen = new Set([id]), queue = [id];
-  while (queue.length) for (const p of partsOf(doc, queue.shift()!)) if (!seen.has(p.id)) { seen.add(p.id); out.push(p.id); queue.push(p.id); }
+  while (queue.length) {
+    const cur = queue.shift()!;
+    const kids = index
+      ? (index.get(cur) ?? [])
+          .map((cid) => get<ItemNode>(doc, "artboards", cid))
+          .filter((n): n is ItemNode => !!n && n.type === "item" && n.parentId === cur && n.part != null && !n.detachedFrom)
+          .sort(byOrder)
+      : partsOf(doc, cur);
+    for (const p of kids) if (!seen.has(p.id)) { seen.add(p.id); out.push(p.id); queue.push(p.id); }
+  }
   return out;
 }
 export const FRAME_DUPLICATE_GAP = 80;
@@ -492,9 +501,12 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
           renamed.set(m.id, mc.id);
           if (mc.type === "frame") shifts.set(m.id, clampFrameCopy(doc, m, mc, dx, dy));
           copies.push(mc);
-          if (mc.type === "item") for (const pid of index.get(m.id) ?? []) {
+          if (mc.type === "item") for (const pid of attachedPartIds(doc, m.id, index)) {
             const p = get<Json>(doc, "artboards", pid);
-            if (p?.type === "item" && p.part != null && !p.detachedFrom) copies.push(shifted(p, mc.id));
+            if (!p) continue;
+            const pc = shifted(p, renamed.get(p.parentId as string) ?? mc.id);
+            renamed.set(p.id, pc.id);
+            copies.push(pc);
           }
         }
         for (const mc of copies) {

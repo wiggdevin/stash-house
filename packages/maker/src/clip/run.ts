@@ -25,21 +25,41 @@ export const lastLines = (s: string, n = 3): string => s.split(/\r?\n/).map((l) 
 export function runTool(bin: string, args: readonly string[], opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   if (!isAbsolute(bin)) return Promise.reject(new ToolRunError("tool path must be absolute", "failed", ""));
   return new Promise((resolve, reject) => {
+    let settled = false, callbackErr: unknown = null;
+    const finishResolve = (val: { stdout: string; stderr: string }) => { if (!settled) { settled = true; resolve(val); } };
+    const finishReject = (err: unknown) => { if (!settled) { settled = true; reject(err); } };
     const child = execFile(bin, [...args], { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
-      if (!err) return resolve({ stdout, stderr });
+      if (callbackErr !== null) return finishReject(callbackErr);
+      if (!err) return finishResolve({ stdout, stderr });
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return failed(err, stderr);
       // A cancel only asks the program to end, and until it is gone it can still write. So it is killed and waited for, but not without end.
       const over = setTimeout(() => failed(err, stderr), 5_000);
       child.once("exit", () => { clearTimeout(over); failed(err, stderr); }); child.kill("SIGKILL");
     });
     const failed = (err: Error, stderr: string) => {
+      if (callbackErr !== null) return finishReject(callbackErr);
       const tail = lastLines(String(stderr ?? ""));
-      if (opts.signal?.aborted) return reject(new ToolRunError("render cancelled", "aborted", tail));
+      if (opts.signal?.aborted) return finishReject(new ToolRunError("render cancelled", "aborted", tail));
       const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
-      if (e.killed && e.signal === "SIGKILL") return reject(new ToolRunError("render timed out", "timeout", tail));
-      reject(new ToolRunError(tail || e.message, "failed", tail));
+      if (e.killed && e.signal === "SIGKILL") return finishReject(new ToolRunError("render timed out", "timeout", tail));
+      finishReject(new ToolRunError(tail || e.message, "failed", tail));
     };
-    if (opts.onStdout) child.stdout?.on("data", (c: Buffer | string) => opts.onStdout!(String(c)));
+    if (opts.onStdout) {
+      child.stdout?.on("data", (c: Buffer | string) => {
+        if (callbackErr !== null || settled) return;
+        try { opts.onStdout!(String(c)); }
+        catch (e) {
+          callbackErr = e;
+          if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+            const over = setTimeout(() => finishReject(e), 5_000);
+            child.once("exit", () => { clearTimeout(over); finishReject(e); });
+            try { child.kill("SIGKILL"); } catch { clearTimeout(over); finishReject(e); }
+          } else {
+            finishReject(e);
+          }
+        }
+      });
+    }
   });
 }
 

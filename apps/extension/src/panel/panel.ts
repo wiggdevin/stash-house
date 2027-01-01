@@ -231,7 +231,7 @@ function scanMoreRow(): Node {
         begin: () => step("begin"), step: () => step("step"), wait: () => new Promise<void>((r) => setTimeout(r, 700)),
         collect: async (isLive) => {
           const r = await ask<ScanResult | { needsClick: true }>({ type: "scan", tabId: s.tabId, cap: CAP });
-          if ("needsClick" in r || r.documentId !== s.documentId) throw new Error("The page changed or closed");
+          if ("needsClick" in r || r.documentId !== s.documentId || r.pageUrl !== s.pageUrl) throw new Error("The page changed or closed");
           if (scan !== s) throw new Error("A new scan replaced this one");
           if (!isLive()) return 0;
           const have = new Set(s.items.map(rowKey)), fresh = r.items.filter((c) => !have.has(rowKey(c))).slice(0, Math.max(0, CAP - s.items.length));

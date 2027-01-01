@@ -16,6 +16,7 @@ export function checkOutput(probe: MediaProbe, bytes: number, t: ClipTimeline, e
   if (!probe.hasAudio || probe.audioCodec !== "aac") return "the render has no AAC audio stream";
   if (probe.width !== t.width || probe.height !== t.height) return `the render is ${probe.width}x${probe.height}, expected ${t.width}x${t.height}`;
   if (probe.durationS === null || Math.abs(probe.durationS - expectedS) > durationTolerance(t.fps)) return `the render is ${probe.durationS?.toFixed(2) ?? "?"} s long, expected ${expectedS.toFixed(2)} s`;
+  if (probe.pictureS != null && Math.abs(probe.pictureS - expectedS) > durationTolerance(t.fps)) return `the video stream is ${probe.pictureS.toFixed(2)} s long, expected ${expectedS.toFixed(2)} s`;
   return bytes <= 0 || bytes >= maxBytes ? `the render is ${bytes} bytes, over the ${maxBytes} byte limit` : null;
 }
 
