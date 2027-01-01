@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 it("each paired browser shows when it was paired, and Revoke names it by that time", async () => {
-  const tok = (id: string, createdAt: string) => ({ id, name: "Stash House Saver", browser: "chrome", createdAt, lastUsedAt: null, expiresAt: "2027-01-07T00:00:00Z", revokedAt: null });
+  const tok = (id: string, createdAt: string) => ({ id, name: "Stash House Saver", browser: "chrome", createdAt, lastUsedAt: null, expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString(), revokedAt: null });
   vi.stubGlobal("fetch", async () => Response.json({ pending: [], tokens: [tok("cr_a", "2026-12-08T02:09:00Z"), tok("cr_b", "2026-12-08T02:11:00Z")] }));
   render(<ConnectExtension />);
   await waitFor(() => expect(screen.getAllByTestId("paired-browser")).toHaveLength(2));

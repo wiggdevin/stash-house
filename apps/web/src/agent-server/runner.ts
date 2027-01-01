@@ -204,6 +204,9 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
     ...(req.context.siteSelection?.region || req.context.siteSelection?.device
       ? ["`context.siteSelection` may include `device` (desktop/tablet/phone) and `region` (document rect, viewport, scrollY, touched sections, overlapping elements from a click-and-drag across an area or seam): for visual, layout, transition, responsive or cross-section changes there, inspect with read_site/view_frame and update with change_site on the selected site frame."]
       : []),
+    ...(req.context.annotations?.length
+      ? ["`context.annotations` lists numbered canvas click/drag notes (each with `note`, `world` coordinates, optional `frameId`/`makeType`/`makeId`, frame-local `local` coordinates, and intersecting `nodeIds`/`layerIds`): inspect the annotated frames or regions (view_frame/read_site/get_canvas) and apply every numbered note in order, reporting each change by number."]
+      : []),
     vision
       ? "Before you answer a question about the references, or design, generate or remix from them, call view_items on the relevant ones and look at the images. Name the references you used in your reply."
       : "This model cannot see images here and has no view_items tool. Answer from the inspiration digest, get_item and get_canvas (titles, tags, colours, typefaces), say that you answered from those and not from the images, and name the references you used.",

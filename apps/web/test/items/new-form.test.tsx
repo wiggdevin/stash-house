@@ -239,7 +239,7 @@ describe("/new races, retries & ConnectExtension", () => {
     fail = false; await waitFor(() => expect(screen.queryByRole("alert")).toBeNull(), { timeout: 4000 });
     cleanup();
 
-    const pendingPair = [{ pairId: "p1", userCode: "ABCD-EFGH", clientName: "Saver", browser: "chrome", expiresAt: "2027-01-01T00:00:00Z" }];
+    const pendingPair = [{ pairId: "p1", userCode: "ABCD-EFGH", clientName: "Saver", browser: "chrome", expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }];
     vi.stubGlobal("fetch", async (_u: string, init?: RequestInit) => init?.method === "POST" ? Response.json({ error: "That code expired." }, { status: 409 }) : Response.json({ pending: pendingPair, tokens: [] }));
     render(<ConnectExtension />);
     await waitFor(() => expect(screen.getByTestId("pair-request")).toBeTruthy());

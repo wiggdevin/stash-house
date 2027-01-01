@@ -6,7 +6,7 @@ import { MEDIA_THUMB_MAX_BYTES } from "../src/media.ts";
 import { fillCache } from "../src/panel/cache.ts";
 import * as access from "../src/server-access.ts";
 import {
-  gate, json, LOOP, mountPanel, OTHER, OTHER_PATTERN, paired, pairedOld, pending, PNG,
+  FUTURE_EXPIRES, gate, json, LOOP, mountPanel, OTHER, OTHER_PATTERN, paired, pairedOld, pending, PNG,
   REMOTE, REMOTE_PATTERN, settle, src, tick, TOKEN, TOKEN_2, tokenBody, worker,
 } from "./helpers.ts";
 
@@ -130,11 +130,11 @@ test("worker pair lifecycle: permissions, loopback, unpair revoke-before-release
   assert.equal(swBack.perms.has(REMOTE_PATTERN), false);
 
   for (const approveUrl of ["javascript:alert(1)", "https://evil.example.test/x", "data:text/html,x", "/elsewhere"]) {
-    const w = await worker({ perms: [REMOTE_PATTERN], api: (u) => (u.pathname === "/api/ext/pair/start" ? json({ pairId: "pr_1", userCode: "ABCD-EF23", approveUrl, expiresAt: "2027-01-01T00:00:00Z" }) : undefined) });
+    const w = await worker({ perms: [REMOTE_PATTERN], api: (u) => (u.pathname === "/api/ext/pair/start" ? json({ pairId: "pr_1", userCode: "ABCD-EF23", approveUrl, expiresAt: FUTURE_EXPIRES }) : undefined) });
     assert.equal((await w.panel({ type: "pair", server: REMOTE })).ok, true);
     assert.deepEqual(w.log.filter((l) => l.startsWith("tab ")), [`tab ${REMOTE}/connect-extension`]);
   }
-  for (const body of [{ pairId: "pr_1", approveUrl: "x", expiresAt: "2027-01-01T00:00:00Z" }, { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "x", expiresAt: "not a date" }, { pairId: "", userCode: "ABCD-EF23", approveUrl: "x", expiresAt: "2027-01-01T00:00:00Z" }]) {
+  for (const body of [{ pairId: "pr_1", approveUrl: "x", expiresAt: FUTURE_EXPIRES }, { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "x", expiresAt: "not a date" }, { pairId: "", userCode: "ABCD-EF23", approveUrl: "x", expiresAt: FUTURE_EXPIRES }]) {
     const w = await worker({ perms: [REMOTE_PATTERN], api: (u) => (u.pathname === "/api/ext/pair/start" ? json(body) : undefined) });
     assert.equal((await w.panel({ type: "pair", server: REMOTE })).ok, false);
     assert.equal(w.store.pair, undefined);
@@ -362,7 +362,7 @@ test("worker own-page, fail-closed hidden tabs, access loss, grant release, hove
 test("panel remote-pair: access-loss refresh, draftServer survives Deny/failure, and Cancel suppresses late closed poll", async () => {
   const ok = (data: unknown) => ({ ok: true, data });
   const NO_ACCESS = "Saver has no access to stash.example.test:5690 in Chrome. Allow it again, or Cancel.";
-  const pend = (noAccess: boolean) => ({ paired: false, server: REMOTE, defaultBoardId: null, pairing: { userCode: "ABCD-EF23", expiresAt: "2027-01-01T00:00:00Z" }, hover: false, ...(noAccess ? { noAccess: true, note: NO_ACCESS } : {}) });
+  const pend = (noAccess: boolean) => ({ paired: false, server: REMOTE, defaultBoardId: null, pairing: { userCode: "ABCD-EF23", expiresAt: FUTURE_EXPIRES }, hover: false, ...(noAccess ? { noAccess: true, note: NO_ACCESS } : {}) });
 
   let lost = false;
   const p1 = await mountPanel({ worker: (m) => (m.type === "status" ? ok(pend(lost)) : m.type === "pollPair" ? { ok: false, error: NO_ACCESS, status: 0, noServerAccess: true } : ok({})) });
@@ -407,7 +407,7 @@ test("panel remote-pair: access-loss refresh, draftServer survives Deny/failure,
   // Cancel while poll is in flight shows no "denied or timed out"
   let pairing = true, answer!: (v: unknown) => void;
   const p6 = await mountPanel({
-    worker: (m) => m.type === "status" ? ok({ paired: false, server: LOOP, defaultBoardId: null, pairing: pairing ? { userCode: "ABCD-EF23", expiresAt: "2027-01-01T00:00:00Z" } : null, hover: false })
+    worker: (m) => m.type === "status" ? ok({ paired: false, server: LOOP, defaultBoardId: null, pairing: pairing ? { userCode: "ABCD-EF23", expiresAt: FUTURE_EXPIRES } : null, hover: false })
       : m.type === "pollPair" ? new Promise((r) => (answer = r))
       : m.type === "cancelPair" ? ((pairing = false), ok({})) : ok({}),
   });

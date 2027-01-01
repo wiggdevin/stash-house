@@ -1,10 +1,12 @@
 "use client";
-import { AGENT_MESSAGE_MAX, unscopedPath, type AgentContext, type AgentScope, type Conversation } from "@stash/schema";
-import { Columns2, Crosshair, ImagePlus, Loader2, Maximize2, Repeat2, Square, X } from "lucide-react";
+import { AGENT_MESSAGE_MAX, unscopedPath, type AgentContext, type AgentScope, type CanvasAnnotation, type Conversation } from "@stash/schema";
+import { Columns2, Crosshair, ImagePlus, Loader2, Maximize2, MessageSquarePlus, Plus, Repeat2, Send, Square, X } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig, useIsPresent, useMotionValue, useReducedMotion } from "motion/react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { formatAnnotationsMessage, toAgentAnnotations, type CanvasNote } from "@/canvas/annotations";
+import type { AnnotationsControl, SubmittedNoteRef } from "@/canvas/CanvasAnnotations";
 import type { PointControl } from "@/canvas/FramePoint";
 import { markLabel } from "@/canvas/point-mark";
 import { VIEW_ON_CANVAS_EVENT } from "@/genui/canvas/view-event";
@@ -61,8 +63,8 @@ interface DockShellProps {
   librarySearch?: boolean;
   agentEnabled?: boolean;
   libraryDraft?: RefObject<DraftInput | null>;
-  frame?: FrameChoice; point?: PointControl; scope: AgentScope; title: string;
-  getContext: (excluded: ReadonlySet<string>, checkedSiteSelection?: SiteSelectionContext | null) => AgentContext;
+  frame?: FrameChoice; point?: PointControl; annotations?: AnnotationsControl; scope: AgentScope; title: string;
+  getContext: (excluded: ReadonlySet<string>, checkedSiteSelection?: SiteSelectionContext | null, submittedAnnotations?: readonly CanvasAnnotation[]) => AgentContext;
   checkSend?: () => null | Promise<SendCheck>; suggestions?: readonly string[]; stubs?: readonly Stub[]; contextLine?: ReactNode; countLabel?: string | null;
   placeholder: string; anchorRef?: RefObject<HTMLElement | null>; insetLeft?: number; bottom: { wide: number; narrow: number };
   canPin?: boolean; hidden?: boolean; trapOver?: string; make?: MakeConfig; inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -137,7 +139,7 @@ function Scrim({ origin, transition }: { origin: { left: number; top: number }; 
 }
 
 export function DockShell(props: DockShellProps) {
-  const { scope, title, getContext, checkSend, point, suggestions = [], stubs = [], contextLine, countLabel, placeholder, anchorRef, insetLeft = 0, bottom, canPin = false, hidden = false, trapOver, make, confirm, status, kbd, openRequest = 0, onOpenChange, onPinnedChange, closeRequest = 0, makeRequest = 0, hotkey = false, onViewPlaced, autonomy } = props;
+  const { scope, title, getContext, checkSend, point, annotations, suggestions = [], stubs = [], contextLine, countLabel, placeholder, anchorRef, insetLeft = 0, bottom, canPin = false, hidden = false, trapOver, make, confirm, status, kbd, openRequest = 0, onOpenChange, onPinnedChange, closeRequest = 0, makeRequest = 0, hotkey = false, onViewPlaced, autonomy } = props;
   const { librarySearch = false, agentEnabled = true } = props;
   const followOn = useFollowAgent();
   const reduced = !!useReducedMotion(), [state, dispatch, stateRef] = useDockState(undefined, librarySearch), open = isOpen(state), [everOpened, setEverOpened] = useState(false);
@@ -146,7 +148,7 @@ export function DockShell(props: DockShellProps) {
   useLayoutEffect(() => {
     if (librarySearch && state.view === "focus") dispatch({ type: "close" });
   }, [librarySearch, state.view, dispatch]);
-  const ctl = useChatController(scope, agentEnabled && (everOpened || open)), { session, notice, setNotice } = ctl;
+  const ctl = useChatController(scope, agentEnabled && (everOpened || open || !!annotations?.notes.length)), { session, notice, setNotice } = ctl;
   const loopCanvas = props.loopTargetExists && scope.type === "canvas" ? scope.canvasId : undefined, loop = useDesignLoop(loopCanvas, ctl.models);
   const busy = session.busy || loop.busy, composingLoop = loop.open && (loop.busy || !loop.progress.seats.length);
   const collection = useCollection(session), currentCollection = useRef(collection); currentCollection.current = collection;
@@ -239,17 +241,22 @@ export function DockShell(props: DockShellProps) {
   const blocked = sendBlocked(session), checking = useRef(false), waitingRef = useRef<SendTarget | null>(null), [waiting, setWaiting] = useState(false);
   const cancelWaiting = useCallback(() => { waitingRef.current = null; checking.current = false; setWaiting(false); }, []);
 
-  const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget) => {
+  const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget, batchSnapshot?: { annotations: readonly CanvasAnnotation[]; refs: readonly SubmittedNoteRef[] }, rawDraft = text) => {
     const problem = point?.check();
     if (problem) return setNotice(problem);
     if (point?.mark) target.point = { mark: point.mark, check: point.check, accepted: point.clear };
+    if (batchSnapshot?.refs.length && !target.frame) {
+      const prevAccepted = target.accepted;
+      const refs = batchSnapshot.refs;
+      target.accepted = () => { prevAccepted?.(); annotations?.removeSubmitted(refs); };
+    }
     // Always said, so the server never answers for the header: off here is off, whatever its own default is.
     target.autonomous = autonomy?.on === true;
-    const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
+    const run = startChat(scope, text, getContext(excluded, checked, batchSnapshot?.annotations), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
     if (target.pictures?.length) pictures.sent();
     setNotice(null);
-    if (!target.frame) { ctl.setDraft((d) => (d === text ? "" : d)); setExcluded(new Set()); }
+    if (!target.frame) { ctl.setDraft((d) => (d === rawDraft ? "" : d)); setExcluded(new Set()); }
     ctl.setView("thread");
     const focus = dispatch({ type: "send" });
     // An async selection check may already have changed the focused Send into Stop.
@@ -264,29 +271,39 @@ export function DockShell(props: DockShellProps) {
         if (n) setNotice(n);
         return;
       }
-      if (end === "ended") { point?.mark && point.clear(); return; }
+      if (end === "ended") {
+        if (point?.mark) point.clear();
+        if (completed && batchSnapshot?.refs.length) annotations?.removeSubmitted(batchSnapshot.refs);
+        return;
+      }
       const back = !live.current.text.trim();
       if (back && !pictures.hasDraft()) {
-        withdraw(); ctl.setDraft(text);
+        withdraw(); ctl.setDraft(rawDraft);
         if (target.pictures?.length) pictures.add(target.pictures.map(p => p.file));
       }
       if (end === "invalid") return setNotice(n ?? "Check your picks.");
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
   };
-  const send = (text = ctl.draft, continuing = false, attach = false) => {
-    if ((attach && pictures.blocked) || (!text.trim() && !(attach && pictures.ready.length)) || codePointLength(text) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
+  const send = (text = ctl.draft, continuing = false, attach = false, overrideNotes?: readonly CanvasNote[]) => {
+    const batchNotes = overrideNotes ? [...overrideNotes] : attach && !continuing && annotations?.notes.length ? [...annotations.notes] : [];
+    const batchSnapshot = batchNotes.length
+      ? { annotations: toAgentAnnotations(batchNotes), refs: batchNotes.map((n) => ({ id: n.id, rev: n.rev })) }
+      : undefined;
+    const outgoing = batchNotes.length ? formatAnnotationsMessage(batchNotes, text) : text;
+    if ((attach && pictures.blocked) || (!outgoing.trim() && !(attach && pictures.ready.length)) || codePointLength(outgoing) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
     const target = sendTarget(scope);
     if (attach) target.pictures = pictures.ready;
-    if ((continuing ? continueHere : choice.on) && frame) Object.assign(target, { frame, newFrameThread: !continuing && choice.newThread, checkFrame: choice.check, accepted: () => { choice.clear(); ctl.setDraft((d) => (d === text ? "" : d)); setNotice(null); setExcluded(new Set()); } });
+    // Multi-note canvas annotations run on the main canvas agent rather than a single-frame parallel fence.
+    if (!batchSnapshot && (continuing ? continueHere : choice.on) && frame) Object.assign(target, { frame, newFrameThread: !continuing && choice.newThread, checkFrame: choice.check, accepted: () => { choice.clear(); ctl.setDraft((d) => (d === text ? "" : d)); setNotice(null); setExcluded(new Set()); } });
     const check = checkSend?.();
-    if (!check) return sendNow(text, checkSend ? null : undefined, target);
+    if (!check) return sendNow(outgoing, checkSend ? null : undefined, target, batchSnapshot, text);
     checking.current = true; waitingRef.current = target; setWaiting(true);
     const done = () => (waitingRef.current === target ? (cancelWaiting(), true) : false);
     void check.then((r) => { if (!done()) return; const line = r.ok ? r.confirm() : r.line; if (line) setNotice(line); else if (r.ok) {
       // A picture removed while this waited stays removed; with nothing left to say, nothing is sent.
       if (target.pictures) target.pictures = pictures.held(target.pictures);
-      if (text.trim() || target.pictures?.length) sendNow(text, r.selection, target);
+      if (outgoing.trim() || target.pictures?.length) sendNow(outgoing, r.selection, target, batchSnapshot, text);
     } }, () => void done());
   };
 
@@ -353,6 +370,28 @@ export function DockShell(props: DockShellProps) {
     requestAnimationFrame(step);
   });
   useBump(closeRequest, () => { if (stateRef.current.pinned) { setInstantExit(true); dispatch({ type: "unpin" }); } apply(dispatch({ type: "close" }), false); });
+  const pendingBatchSubmit = useRef<{ draft: string; notes: CanvasNote[] } | null>(null);
+  useBump(annotations?.submitRequest ?? 0, () => {
+    if (!annotations?.notes.length) return;
+    loop.setOpen(false);
+    if (imageOpen) closeImage();
+    setInstantExit(false);
+    dispatch({ type: "open", via: "pointer", thread: true });
+    const snapshot = { draft: ctl.draft, notes: [...annotations.notes] };
+    if (sendBlocked(getSession(scope))) {
+      pendingBatchSubmit.current = snapshot;
+      return;
+    }
+    send(snapshot.draft, false, true, snapshot.notes);
+  });
+  useEffect(() => {
+    const queued = pendingBatchSubmit.current;
+    if (!queued) return;
+    if (!annotations?.notes.length) { pendingBatchSubmit.current = null; return; }
+    if (blocked || busy || waiting) return;
+    pendingBatchSubmit.current = null;
+    send(queued.draft, false, true, queued.notes);
+  });
   useEffect(() => (hotkey ? onOpenAgentDock(() => { setInstantExit(false); apply(dispatch({ type: "open", via: "key", thread: hasThread() })); }) : undefined), [hotkey, dispatch, apply, hasThread]);
   useLayoutEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
   useLayoutEffect(() => { onPinnedChange?.(sidePin); }, [sidePin, onPinnedChange]);
@@ -397,7 +436,7 @@ export function DockShell(props: DockShellProps) {
     const onDown = (e: PointerEvent) => {
       const s = stateRef.current, t = e.target;
       if (s.pinned || (s.view !== "focus" && s.view !== "thread") || !(t instanceof Element)) return;
-      if (asideRef.current?.contains(t) || t.closest('[data-hotkey-boundary], [data-testid="canvas-point-surface"]')) return;
+      if (asideRef.current?.contains(t) || t.closest('[data-hotkey-boundary], [data-testid="canvas-point-surface"], [data-testid="canvas-annotate-surface"]')) return;
       apply(dispatch({ type: "outside", draftEmpty: !live.current.text.trim() && !(live.current.imageOpen && !!live.current.make?.value.trim()) }), false);
     };
     document.addEventListener("keydown", onKey, true); document.addEventListener("pointerdown", onDown, true);
@@ -558,6 +597,20 @@ export function DockShell(props: DockShellProps) {
   };
 
   const composerTools: ComposerTool[] = !composingLoop ? [
+    ...(annotations ? [{
+      id: "annotate",
+      testId: "agent-annotate-tool",
+      label: "Comment on canvas",
+      shortLabel: "Comment",
+      icon: MessageSquarePlus,
+      onSelect: () => {
+        if (imageOpen) closeImage();
+        if (point?.armed) point.clear();
+        if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
+        annotations.arm();
+        anchorRef?.current?.closest<HTMLElement>('[data-testid="canvas-host"]')?.focus({ preventScroll: true });
+      },
+    }] : []),
     ...(make ? [{
       id: "image",
       testId: "agent-image-toggle",
@@ -642,13 +695,46 @@ export function DockShell(props: DockShellProps) {
                     <LeavingSnapshot>
                       {pillKind === "capsule" ? <>
                         <Button variant="quiet" ref={toggleRef} type="button" data-testid="agent-dock-toggle" aria-label="Open agent chat" aria-expanded={false} data-pill-ring onClick={() => { setInstantExit(false); apply(dispatch({ type: "open", via: "pointer", thread: hasThread() })); }} className="absolute inset-0 w-full rounded-control bg-transparent! outline-none" />
-                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : pictures.entries.length ? `${pictures.entries.length} attached` : placeholder}</span>
+                        <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : annotations?.notes.length ? `${annotations.notes.length} ${annotations.notes.length === 1 ? "note" : "notes"} ready to send` : pictures.entries.length ? `${pictures.entries.length} attached` : placeholder}</span>
+                        {annotations && annotations.notes.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            icon={Send}
+                            type="button"
+                            data-testid="agent-annotations-pill-send"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              annotations.requestSubmit();
+                            }}
+                            className="relative z-10 mr-1 shrink-0"
+                          >
+                            Send {annotations.notes.length}
+                          </Button>
+                        )}
+                        {annotations && (
+                          <IconButton
+                            icon={MessageSquarePlus}
+                            size="sm"
+                            type="button"
+                            data-testid="agent-annotate-pill"
+                            label={annotations.armed ? "Stop commenting on canvas" : "Comment on canvas"}
+                            shortcut="C"
+                            pressed={annotations.armed}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (point?.armed) point.clear();
+                              annotations.toggle();
+                            }}
+                            className="relative z-10 mr-1 shrink-0"
+                          />
+                        )}
                         {countLabel && <span aria-live="polite" className="pointer-events-none mr-1.5 max-w-[55%] shrink-0 truncate rounded-control bg-raised px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span>}
                         {kbd && !narrow ? <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-row border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd> : <span className="w-3" />}
                       </> : pillKind === "working" ? <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
                         : pillKind === "done" ? <DonePill caption={loop.open ? loop.label : freshChat ? "New chat" : undefined} outcome={outcome} placed={ended.placed} narrow={narrow} showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0} onView={() => { if (outcome === "done" && onViewPlaced && ended.placedIds.length) { onViewPlaced(ended.placedIds); dispatch({ type: "doneTimeout" }); apply("capsule"); } else apply(dispatch({ type: "openThread" })); }} />
                         : morphedImage && make ? <ImageForm make={make} autoFocus inputRef={inputRef} onBack={() => { closeImage(); apply("composer"); }} />
-                        : <Input mode={mode} model={!composingLoop && <ModelPicker scope={scope} ctl={ctl} />} pictures={composingLoop ? undefined : pictures} tools={composerTools} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : pinned || narrow ? "Ask the agent" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
+                        : <Input mode={mode} model={!composingLoop && <ModelPicker scope={scope} ctl={ctl} />} pictures={composingLoop ? undefined : pictures} tools={composerTools} canSendEmpty={!composingLoop && !!annotations?.notes.length} value={ctl.draft} setValue={ctl.setDraft} loop={composingLoop} stopping={loop.stopping} busy={composingLoop ? loop.busy : showStop || waiting} sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)} blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled} placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : annotations?.notes.length ? "Add a note, or send queued…" : pinned || narrow ? "Ask the agent" : placeholder} inputRef={inputRef} reduced={reduced} onStop={stop} onSend={() => { if (composingLoop) return void loop.start(text, () => ctl.setDraft((d) => (d === text ? "" : d))); loop.setOpen(false); send(text, false, true); }} onEmptyBackspace={() => { const lastStub = visible.at(-1); if (!composingLoop && lastStub) exclude(lastStub.id); }} onRecall={() => {
                           if (composingLoop || pictures.entries.length) return;
                           const last = session.turns.findLast(t => t.role === "user");
                           if (last?.role === "user" && last.files) pictures.add(last.files);
@@ -723,11 +809,49 @@ export function DockShell(props: DockShellProps) {
                           {scope.type === "canvas" && lastTurn && continueOffered(session, lastTurn) && <p className="px-1 text-xs text-gray-300">{continueHere ? "Continue keeps the same text and style limits on this frame." : "Continue will use all tools."}</p>}
                           <FrameRequests session={session} choice={choice} open={(row) => { loop.setOpen(false); if (row.conversationId !== session.conversationId && openFrameRun(scope, row)) { point?.clear(); choice.clear(); setNotice(null); if (row.conversationId) switchDraft(session.conversationId, row.conversationId); } ctl.setView("thread"); apply(dispatch({ type: "openThread" })); }} />
                           {notice && <p role="status" className="px-1 text-sm leading-[18px] text-foreground" data-testid="agent-send-notice">{notice}</p>}
-                          {(point || !panelTall) && <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 pointer-coarse:[&_select]:min-h-11">
+                          {annotations && annotations.notes.length > 0 && (
+                            <AnnotationQueue
+                              annotations={annotations}
+                              busy={busy || waiting || !!blocked}
+                              onAddMore={() => {
+                                if (point?.armed) point.clear();
+                                if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
+                                annotations.arm();
+                              }}
+                              onSubmit={() => {
+                                loop.setOpen(false);
+                                send(ctl.draft, false, true);
+                              }}
+                            />
+                          )}
+                          {(point || annotations || !panelTall) && <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 pointer-coarse:[&_select]:min-h-11">
+                            {annotations && (
+                              <Tooltip label={annotations.armed ? "Stop commenting on canvas" : "Click or drag any area on the canvas to log notes (C)"}>
+                                <Button
+                                  variant="quiet"
+                                  size="sm"
+                                  type="button"
+                                  data-testid="agent-annotate"
+                                  aria-pressed={annotations.armed}
+                                  onClick={() => {
+                                    setNotice(null);
+                                    if (annotations.armed) return annotations.disarm();
+                                    if (point?.armed) point.clear();
+                                    if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
+                                    annotations.arm();
+                                    anchorRef?.current?.closest<HTMLElement>('[data-testid="canvas-host"]')?.focus({ preventScroll: true });
+                                  }}
+                                  className={cn("flex h-8 min-w-0 items-center gap-1.5 rounded-control px-2.5 text-xs hover:bg-gray-700 hover:text-white focus-visible:outline-2 focus-visible:outline-white/30 max-sm:h-11", annotations.armed ? "bg-gray-800 text-white" : "text-gray-300")}
+                                >
+                                  <MessageSquarePlus aria-hidden className="size-4" />
+                                  <span>{annotations.armed ? "Commenting" : annotations.notes.length ? `Notes (${annotations.notes.length})` : "Comment"}</span>
+                                </Button>
+                              </Tooltip>
+                            )}
                             <span className="flex-1" />
                             {point && (
                               <Tooltip label={point.mark ? "Remove mark" : "Click for a point or drag for a box. Escape cancels."}><Button variant="quiet" size="sm" type="button" data-testid={point.mark ? "agent-point-chip" : "agent-point"} aria-pressed={point.mark ? undefined : point.armed} aria-label={point.mark ? `Remove ${point.mark.kind === "box" ? "box" : "point"} at ${markLabel(point.mark)}` : point.armed ? "Cancel Point" : "Point"}
-                                onClick={() => { setNotice(null); if (point.armed || point.mark) return point.clear(); if (!pinned && state.view === "thread") dispatch({ type: "collapse" }); point.arm(); anchorRef?.current?.closest<HTMLElement>('[data-testid="canvas-host"]')?.focus({ preventScroll: true }); }}
+                                onClick={() => { setNotice(null); if (point.armed || point.mark) return point.clear(); if (annotations?.armed) annotations.disarm(); if (!pinned && state.view === "thread") dispatch({ type: "collapse" }); point.arm(); anchorRef?.current?.closest<HTMLElement>('[data-testid="canvas-host"]')?.focus({ preventScroll: true }); }}
                                 className={cn("flex h-8 min-w-0 items-center gap-1.5 rounded-control px-2.5 text-xs tabular-nums hover:bg-gray-700 hover:text-white focus-visible:outline-2 focus-visible:outline-white/30 max-sm:h-11", point.armed || point.mark ? "bg-gray-800 text-white" : "text-gray-300")}>
                                 <Crosshair aria-hidden className="size-4" />{point.mark?.kind === "box" && narrow ? <span className="leading-4">{point.mark.x}, {point.mark.y}<br />{point.mark.w} × {point.mark.h}</span> : point.mark ? markLabel(point.mark) : point.armed ? "Tap or drag" : "Point"}{(point.armed || point.mark) && <X aria-hidden className="size-3.5" />}
                               </Button></Tooltip>
@@ -774,6 +898,76 @@ function LeavingSnapshot({ children }: { children: ReactNode }) {
   const present = useIsPresent(), ref = useRef<HTMLDivElement>(null), html = useRef("");
   useLayoutEffect(() => { if (present && ref.current) html.current = picture(ref.current); });
   return present ? <div ref={ref} className="contents">{children}</div> : <div aria-hidden inert className="contents" dangerouslySetInnerHTML={{ __html: html.current }} />;
+}
+
+function AnnotationQueue({ annotations, busy, onAddMore, onSubmit }: {
+  annotations: AnnotationsControl;
+  busy: boolean;
+  onAddMore: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div data-testid="agent-annotations-queue" className="flex flex-col gap-1.5 rounded-card bg-raised/90 p-2 inner-rim">
+      <div className="flex items-center gap-1.5 px-1">
+        <span className="text-xs font-medium text-white tabular-nums">
+          {annotations.notes.length} {annotations.notes.length === 1 ? "canvas note" : "canvas notes"}
+        </span>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          · {annotations.notes.length}/{annotations.max}
+        </span>
+        <span className="flex-1" />
+        {annotations.notes.length < annotations.max && (
+          <Button size="sm" variant="quiet" icon={Plus} type="button" data-testid="agent-annotations-add" onClick={onAddMore}>
+            Add
+          </Button>
+        )}
+        <Button size="sm" variant="quiet" type="button" data-testid="agent-annotations-clear" onClick={annotations.clearAll}>
+          Clear
+        </Button>
+        <Button size="sm" variant="primary" icon={Send} type="button" disabled={busy} data-testid="agent-annotations-send" onClick={onSubmit}>
+          Send {annotations.notes.length}
+        </Button>
+      </div>
+      <ul className="flex max-h-36 flex-col gap-1 overflow-y-auto overscroll-contain">
+        {annotations.notes.map((item, idx) => (
+          <li
+            key={item.id}
+            data-testid={`agent-annotation-item-${idx + 1}`}
+            onPointerEnter={() => annotations.setHovered(item.id)}
+            onPointerLeave={() => annotations.setHovered(null)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-row px-1.5 py-1 text-xs transition-colors duration-over",
+              annotations.hoveredId === item.id ? "bg-gray-800/90" : "bg-page/50",
+            )}
+          >
+            <Button
+              type="button"
+              variant="quiet"
+              size="sm"
+              onClick={() => annotations.edit(item.id)}
+              className="h-auto min-h-7 min-w-0 flex-1 justify-start gap-2 px-1 py-0.5 text-left"
+            >
+              <span className="grid size-5 shrink-0 place-items-center rounded-control bg-paper text-xs font-semibold text-black tabular-nums">
+                {idx + 1}
+              </span>
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-medium text-white">{item.note}</span>
+                <span className="text-muted-foreground"> · {item.targetLabel}</span>
+              </span>
+            </Button>
+            <IconButton
+              icon={X}
+              size="sm"
+              type="button"
+              data-testid={`agent-annotation-remove-${idx + 1}`}
+              label={`Remove note ${idx + 1}`}
+              onClick={() => annotations.remove(item.id)}
+            />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function Stubs({ stubs, onExclude, reduced }: { stubs: readonly Stub[]; onExclude: (id: string) => void; reduced: boolean }) {

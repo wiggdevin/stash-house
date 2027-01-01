@@ -34,7 +34,7 @@ export interface ComposerProps {
     onBlur: FocusEventHandler<HTMLFormElement>;
   };
 
-  model?: ReactNode; pictures?: Pictures; tools?: readonly ComposerTool[]; value: string; setValue: (v: string) => void; busy: boolean; loop?: boolean; stopping?: boolean; sending?: boolean; blocked?: boolean; placeholder: string; inputRef: RefObject<HTMLTextAreaElement | null>; onSend: () => void; onStop: () => void; onEmptyBackspace: () => void; onRecall: () => void; reduced: boolean;
+  model?: ReactNode; pictures?: Pictures; tools?: readonly ComposerTool[]; canSendEmpty?: boolean; value: string; setValue: (v: string) => void; busy: boolean; loop?: boolean; stopping?: boolean; sending?: boolean; blocked?: boolean; placeholder: string; inputRef: RefObject<HTMLTextAreaElement | null>; onSend: () => void; onStop: () => void; onEmptyBackspace: () => void; onRecall: () => void; reduced: boolean;
 }
 
 function ComposerAccordion({ open, setOpen, pictures, tools, reduced }: { open: boolean; setOpen: (v: boolean | ((cur: boolean) => boolean)) => void; pictures?: Pictures; tools: readonly ComposerTool[]; reduced: boolean }) {
@@ -182,7 +182,7 @@ function ComposerAccordion({ open, setOpen, pictures, tools, reduced }: { open: 
   );
 }
 
-export function Composer({ search, model, pictures, tools, value, setValue, busy, loop = false, stopping, sending = false, blocked = false, placeholder, inputRef, onSend, onStop, onEmptyBackspace, onRecall, reduced }: ComposerProps) {
+export function Composer({ search, model, pictures, tools, canSendEmpty = false, value, setValue, busy, loop = false, stopping, sending = false, blocked = false, placeholder, inputRef, onSend, onStop, onEmptyBackspace, onRecall, reduced }: ComposerProps) {
   const id = useId(), limit = loop ? promptLimitText(value, LOOP_BRIEF_MAX, codePointLength(value.trim())) : promptLimitText(value, AGENT_MESSAGE_MAX);
   const composing = useRef(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -191,7 +191,7 @@ export function Composer({ search, model, pictures, tools, value, setValue, busy
     if (search || (!pictures?.blocked && !blocked && !limit.over)) onSend();
   };
   const [actionFocused, setActionFocused] = useState(false);
-  const unavailable = busy ? !!stopping : blocked || pictures?.blocked || limit.over || (!value.trim() && !pictures?.ready.length);
+  const unavailable = busy ? !!stopping : blocked || pictures?.blocked || limit.over || (!value.trim() && !pictures?.ready.length && !canSendEmpty);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (search) return search.field.onKeyDown?.(e);
