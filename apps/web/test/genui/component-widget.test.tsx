@@ -771,17 +771,19 @@ function Widget() {
       phase === 0 ? h(Row, { key: "a", name: "A" }) : null,
       h(Row, { key: phase < 2 ? "b" : "b2", name: phase < 2 ? "B" : "B2" }),
     ),
+    h("input", { id: "nullval", value: null }),
     h("button", {
       id: "act",
       className: phase === 0 ? "active" : null,
       onClick: phase === 0 ? () => { window.__hits = (window.__hits || 0) + 1; } : null,
     }, "Act"),
+    h("div", { id: "early" }, phase === 1 ? h("em", { ref: cbRef }, "moved") : null),
+    h("div", { id: "late" }, phase === 0 ? h("span", { ref: cbRef }, "orig") : null),
     phase === 0
       ? h("span", { id: "r1", ref: sharedRef }, "one")
       : phase === 1
         ? h("em", { id: "r2", ref: sharedRef }, "two")
         : null,
-    phase === 0 ? h("i", { ref: cbRef }, "cb") : null,
   );
 }`,
     });
@@ -797,28 +799,33 @@ function Widget() {
     const tick = () => new Promise((r) => setTimeout(r, 10));
     await tick();
 
+    const nullInput = win.document.getElementById("nullval") as HTMLInputElement;
+    nullInput.value = "typed";
     const act = win.document.getElementById("act") as HTMLButtonElement;
     expect(act.className).toBe("active");
     act.click();
     expect(win.__hits).toBe(1);
     expect(win.__sharedRef?.current?.id).toBe("r1");
 
-    // Phase 1: remove keyed A inside Fragment, null out onClick & className, replace ref host, unmount cbRef host
+    // Phase 1: remove keyed A inside Fragment, null out onClick & className, keep typed value with value={null},
+    // replace shared object ref host, and move shared callback ref from later parent to earlier parent
     win.__setPhase!(1);
     await tick();
     expect(win.__cleaned).toEqual(["A"]);
     expect(win.document.querySelector('[data-row="B"]')?.textContent).toBe("B");
+    expect(nullInput.value).toBe("typed");
     expect(act.className).toBe("");
     act.click();
     expect(win.__hits).toBe(1);
     expect(win.__sharedRef?.current?.id).toBe("r2");
-    expect(win.__cbRef).toEqual(["I", null]);
+    expect(win.__cbRef).toEqual(["SPAN", null, "EM"]);
 
-    // Phase 2: change surviving Row's key (remounts) and unmount sharedRef host
+    // Phase 2: change surviving Row's key (remounts) and unmount sharedRef & cbRef hosts
     win.__setPhase!(2);
     await tick();
     expect(win.__cleaned).toEqual(["A", "B"]);
     expect(win.document.querySelector('[data-row="B2"]')?.textContent).toBe("B2");
     expect(win.__sharedRef?.current).toBeNull();
+    expect(win.__cbRef).toEqual(["SPAN", null, "EM", null]);
   });
 });

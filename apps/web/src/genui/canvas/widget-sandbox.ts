@@ -816,6 +816,7 @@ const MICRO_REACT_RUNTIME = `(function(){
   var Fragment = Symbol("Fragment");
   var rootComponent = null, rootContainer = null, rootInst = null;
   var currentInst = null, hookIdx = 0, pendingEffects = [], renderScheduled = false;
+  var pendingRefDetach = [], pendingRefAttach = [];
 
   function flatten(arr, out) {
     for (var i = 0; i < arr.length; i++) {
@@ -941,9 +942,17 @@ const MICRO_REACT_RUNTIME = `(function(){
     var pkeys = Object.keys(prev);
     for (var i = 0; i < pkeys.length; i++) {
       var pk = pkeys[i];
-      if (pk === "children" || pk === "key" || (next[pk] !== undefined && next[pk] !== null)) continue;
+      if (
+        pk === "children" ||
+        pk === "key" ||
+        prev[pk] === undefined ||
+        prev[pk] === null ||
+        (next[pk] !== undefined && next[pk] !== null)
+      ) {
+        continue;
+      }
       if (pk === "ref") {
-        setRef(prev[pk], null, el);
+        pendingRefDetach.push({ ref: prev[pk], node: el });
       } else if (pk === "className") {
         if (SVG_TAGS[tag]) el.removeAttribute("class");
         else el.className = "";
@@ -963,8 +972,10 @@ const MICRO_REACT_RUNTIME = `(function(){
       if (k === "children" || k === "key" || val === undefined || val === null) continue;
       if (k === "ref") {
         if (val !== prev.ref) {
-          if (prev.ref !== undefined && prev.ref !== null) setRef(prev.ref, null, el);
-          setRef(val, el, null);
+          if (prev.ref !== undefined && prev.ref !== null) {
+            pendingRefDetach.push({ ref: prev.ref, node: el });
+          }
+          pendingRefAttach.push({ ref: val, node: el });
         }
       } else if (k === "className") {
         if (val !== prev.className) {
@@ -1036,7 +1047,7 @@ const MICRO_REACT_RUNTIME = `(function(){
       inst.cleanups = [];
     } else if (inst.kind === "host") {
       for (var h = 0; h < inst.children.length; h++) unmount(inst.children[h]);
-      if (inst.props && inst.props.ref) setRef(inst.props.ref, null, inst.node);
+      if (inst.props && inst.props.ref) pendingRefDetach.push({ ref: inst.props.ref, node: inst.node });
     } else if (inst.children) {
       for (var c = 0; c < inst.children.length; c++) unmount(inst.children[c]);
     }
@@ -1145,6 +1156,8 @@ const MICRO_REACT_RUNTIME = `(function(){
   function renderRoot() {
     if (!rootComponent || !rootContainer) return;
     pendingEffects = [];
+    pendingRefDetach = [];
+    pendingRefAttach = [];
     try {
       var props = window.stashWidget.getProps();
       var merged = Object.assign({}, props, {
@@ -1155,8 +1168,10 @@ const MICRO_REACT_RUNTIME = `(function(){
       });
       var nextTree = reconcileChildren(rootContainer, rootInst ? [rootInst] : [], [createElement(rootComponent, merged)], null);
       rootInst = nextTree[0] || null;
-      var effects = pendingEffects;
-      pendingEffects = [];
+      var detaches = pendingRefDetach, attaches = pendingRefAttach, effects = pendingEffects;
+      pendingRefDetach = []; pendingRefAttach = []; pendingEffects = [];
+      for (var d = 0; d < detaches.length; d++) setRef(detaches[d].ref, null, detaches[d].node);
+      for (var a = 0; a < attaches.length; a++) setRef(attaches[a].ref, attaches[a].node, null);
       for (var i = 0; i < effects.length; i++) {
         var eff = effects[i];
         if (typeof eff.inst.cleanups[eff.idx] === "function") {
