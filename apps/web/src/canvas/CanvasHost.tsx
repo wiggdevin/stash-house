@@ -482,26 +482,29 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     step(lockedNow ? "Unlock" : "Lock", () => setLocked(doc, targets.map((n) => n.id), !lockedNow, LOCAL));
   };
   const motionWhy = sel.length === 1 ? motionBlock(one) : "select one image or video card";
-  const makeMotion = async (ids: readonly string[] = sel, workingSel?: { ids: string[] }) => {
+  const makeMotion = async (ids: readonly string[] = sel, workingSel?: { ids: string[] }): Promise<boolean> => {
     const liveState = readLiveDoc(doc);
     const n = ids.length === 1 ? (liveState ? liveState.itemById.get(ids[0]!) : byId.get(ids[0]!)) : undefined;
-    if (!doc || !n || motionBlock(n) || motionBusy.current || undoBusy.current) return;
-    if (ownsCapture(drag.current)) return setError(`Make motion ${HELD_NOTICE}`);
+    if (!doc || !n || motionBlock(n) || motionBusy.current || undoBusy.current) return false;
+    if (ownsCapture(drag.current)) { setError(`Make motion ${HELD_NOTICE}`); return false; }
     motionBusy.current = true; setMotionReading(true);
     try {
       const item = await fetchItem(n.itemId);
-      if (!live() || undoBusy.current || ownsCapture(drag.current)) return;
+      if (!live() || undoBusy.current || ownsCapture(drag.current)) return false;
       const cur = workingSel ? workingSel.ids : cbRef.current.sel, now = artboards(doc).get(n.id)?.toJSON() as ItemNode | undefined;
-      if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || (now.parentId != null && !liveGroupOf(doc, now.parentId) && !deletedGroup(doc, now.parentId)) || motionBlock(now)) return;
-      if (!item) return setError("Make motion: the item is no longer in the library");
+      if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || (now.parentId != null && !liveGroupOf(doc, now.parentId) && !deletedGroup(doc, now.parentId)) || motionBlock(now)) return false;
+      if (!item) { setError("Make motion: the item is no longer in the library"); return false; }
+      let ok = false;
       step("Make motion", () => {
         const { frameId, layerId } = cardToMotion(doc, now, item);
         setSelected([layerId]);
         if (workingSel) workingSel.ids = [layerId];
         if (cbRef.current.narrow) setInspectorOpen(true);
         fitFrame(frameId, true);
+        ok = true;
       });
-    } catch (e) { if (docRef.current === doc) setError(`Make motion: ${errMsg(e)}`); }
+      return ok;
+    } catch (e) { if (docRef.current === doc) setError(`Make motion: ${errMsg(e)}`); return false; }
     finally { motionBusy.current = false; if (mounted.current) setMotionReading(false); }
   };
   const arrangeKey = (e: KeyboardEvent) => {
@@ -1074,14 +1077,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const openReference = (id: string, replacing = false) => { if (!refuseHeld("Reference")) (setSelecting(false), setSelected([id]), setEditor({ id, replacing })); };
   const closeReference = () => { setEditor(null); hostRef.current?.focus({ preventScroll: true }); };
   const startTitle = (g: GroupInfo) => { setRenaming(g.id); setVp((v) => titleInView(v, size, g, leftW)); };
-  const makeGroup = (ids: readonly string[] = sel, workingSel?: { ids: string[] }) => {
-    if (!doc || !ids.length || refuseHeld("Group")) return;
+  const makeGroup = (ids: readonly string[] = sel, workingSel?: { ids: string[] }): boolean => {
+    if (!doc || !ids.length || refuseHeld("Group")) return false;
     const liveState = readLiveDoc(doc);
     const idSet = new Set(ids);
+    let created = false;
     run("Group", () => {
       const id = groupNodes(doc, ids.filter((nid) => !idSet.has((liveState ? liveState.itemById.get(nid)?.parentId : byId.get(nid)?.parentId) ?? "")), undefined, LOCAL);
       setSelecting(false); setSelected([]); if (workingSel) workingSel.ids = []; startTitle(listGroups(doc).find((g) => g.id === id)!);
+      created = true;
     });
+    return created;
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!doc || sidebarSheet) return;
@@ -1370,8 +1376,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   }, [chromeM.chrome]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fit = () => {
-    const rect = contentRect([...allNodes(), ...groups.map((g) => g.bounds)]), pad = insets(!!activeFrame && (!narrow || inspectorOpen));
-    if (groups.length) pad.top = Math.max(pad.top, 100);
+    const liveState = readLiveDoc(doc);
+    const liveNodes = liveState
+      ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+      : allNodes();
+    const liveGroups = liveState ? liveState.liveGroups : groups;
+    const rect = contentRect([...liveNodes, ...liveGroups.map((g) => g.bounds)]), pad = insets(!!activeFrame && (!narrow || inspectorOpen));
+    if (liveGroups.length) pad.top = Math.max(pad.top, 100);
     setVp(rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 });
   };
   // A group is not a node: show its outline, and select what is in it.
@@ -1505,7 +1516,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     args?: Record<string, unknown>,
     visited: Set<string> = new Set(),
     workingSel?: { ids: string[] },
-  ): Promise<boolean> => {
+  ): Promise<"ok" | "failed" | "unknown"> => {
     const rawNorm = rawRef.trim().toLowerCase().replace(/_/g, "-");
     const ref = normalizeBuiltInRef(rawRef);
     const activeSel = workingSel ? workingSel.ids : sel;
@@ -1519,14 +1530,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     switch (ref) {
       case "zoom-out":
         zoomBy(typeof args?.factor === "number" && args.factor > 0 ? 1 / args.factor : 1 / 1.25);
-        return true;
+        return "ok";
       case "zoom-in":
         zoomBy(typeof args?.factor === "number" && args.factor > 0 ? args.factor : 1.25);
-        return true;
+        return "ok";
       case "zoom":
       case "fit":
         fit();
-        return true;
+        return "ok";
       case "set-viewport":
         if (args?.fit) fit();
         else {
@@ -1536,7 +1547,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             zoom: typeof args?.zoom === "number" && args.zoom > 0 && Number.isFinite(args.zoom) ? clampZoom(args.zoom) : v.zoom,
           }));
         }
-        return true;
+        return "ok";
       case "snap":
         if (typeof args?.enabled === "boolean") {
           setSnapOn(args.enabled);
@@ -1544,84 +1555,85 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         } else {
           toggleSnap();
         }
-        return true;
+        return "ok";
       case "new-frame": {
         const id = createFrame(
           (typeof args?.makeType === "string" ? args.makeType : "board") as Parameters<typeof newFrame>[1],
           typeof args?.presetId === "string" ? args.presetId : "board-free",
         );
-        if (!id) return false;
+        if (!id) return "failed";
         if (workingSel) workingSel.ids = [id];
-        return true;
+        return "ok";
       }
       case "add-note": {
         const id = createCard("note");
-        if (!id) return false;
+        if (!id) return "failed";
         if (workingSel) workingSel.ids = [id];
-        return true;
+        return "ok";
       }
       case "add-checklist": {
         const id = createCard("checklist");
-        if (!id) return false;
+        if (!id) return "failed";
         if (workingSel) workingSel.ids = [id];
-        return true;
+        return "ok";
       }
       case "create-card": {
         const id = createCard(args?.cardKind === "checklist" ? "checklist" : "note");
-        if (!id) return false;
+        if (!id) return "failed";
         if (workingSel) workingSel.ids = [id];
-        return true;
+        return "ok";
       }
       case "recipe": {
         const recipeBtn = hostRef.current?.querySelector<HTMLButtonElement>('[data-testid="canvas-tool-recipe"]');
         if (recipeBtn) recipeBtn.click();
         else openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : "");
-        return true;
+        return "ok";
       }
       case "delete": {
         const kept = deleteSelection(activeSel);
         if (workingSel) workingSel.ids = kept;
-        return true;
+        return "ok";
       }
-      case "duplicate":
-        if (doc && activeSel.length && !refuseHeld("Duplicate")) run("Duplicate", () => applySel(duplicate(doc, activeSel, LOCAL)));
-        return true;
+      case "duplicate": {
+        if (!doc || !activeSel.length || refuseHeld("Duplicate")) return "failed";
+        let created: string[] = [];
+        run("Duplicate", () => { created = duplicate(doc, activeSel, LOCAL); applySel(created); });
+        return created.length ? "ok" : "failed";
+      }
       case "group":
-        makeGroup(activeSel, workingSel);
-        return true;
+        return makeGroup(activeSel, workingSel) ? "ok" : "failed";
       case "tray":
         if (rawNorm === "open-tray") sidebar.show("assets");
         else sidebar.library();
-        return true;
+        return "ok";
       case "layers":
       case "open-layers":
         sidebar.show("layers");
-        return true;
+        return "ok";
       case "chats":
       case "open-chats":
         sidebar.show("chats");
-        return true;
+        return "ok";
       case "display":
         if (activeOne && doc && !activeOne.locked && !refuseHeld("Display")) {
           const nextDisplay = args?.display === "card" || args?.display === "sheet" ? args.display : activeOne.display === "sheet" ? "card" : "sheet";
           run("Display", () => ops.setDisplay(doc, activeOne.id, nextDisplay, LOCAL));
         }
-        return true;
+        return "ok";
       case "explode": {
         const id = typeof args?.nodeId === "string" ? args.nodeId : activeOne?.id;
-        if (!id || refuseHeld("Explode")) return false;
-        return await explodeNode(id, workingSel);
+        if (!id || refuseHeld("Explode")) return "failed";
+        return (await explodeNode(id, workingSel)) ? "ok" : "failed";
       }
       case "detach": {
         const target = typeof args?.nodeId === "string"
           ? (liveState ? liveState.itemById.get(args.nodeId) : byId.get(args.nodeId))
           : activeOne;
-        if (!target) return false;
-        return await detachPart(target, workingSel);
+        if (!target) return "failed";
+        return (await detachPart(target, workingSel)) ? "ok" : "failed";
       }
       case "motion":
-        await makeMotion(activeSel, workingSel);
-        return true;
+        return (await makeMotion(activeSel, workingSel)) ? "ok" : "failed";
       case "lock":
         if (typeof args?.locked === "boolean" && doc && activeLockable.length) {
           const wantLock = args.locked;
@@ -1629,92 +1641,92 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         } else {
           toggleLock(activeSel);
         }
-        return true;
+        return "ok";
       case "unlock":
         if (doc && activeLockable.length) step("Unlock", () => setLocked(doc, activeLockable.map((n) => n.id), false, LOCAL));
-        return true;
+        return "ok";
       case "front":
       case "forward":
       case "backward":
       case "back":
         arrange(ref, activeSel);
-        return true;
+        return "ok";
       case "undo":
         stepUndo("undo");
-        return true;
+        return "ok";
       case "redo":
         stepUndo("redo");
-        return true;
+        return "ok";
       case "select-all": {
         const all = liveState
           ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
           : [...nodes, ...maker.frames, ...floats];
         applySel(all.filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
-        return true;
+        return "ok";
       }
       case "clear-selection":
       case "deselect":
         applySel([]);
-        return true;
+        return "ok";
       case "focus-nodes": {
-        if (!Array.isArray(args?.ids)) return false;
+        if (!Array.isArray(args?.ids)) return "failed";
         const ids = args.ids.filter((x): x is string => typeof x === "string");
         if (!args.ids.length) {
           applySel([]);
-          return true;
+          return "ok";
         }
-        if (!ids.length) return false;
+        if (!ids.length) return "failed";
         const out = focusOn(ids, true, activeSel);
-        if (!out) return false;
+        if (!out) return "failed";
         if (workingSel) workingSel.ids = [...out.selected];
-        return true;
+        return "ok";
       }
       case "open-inspector": {
         if (typeof args?.targetId === "string") {
           const exists = liveState ? !!liveState.entity(args.targetId) : !!entityOf(args.targetId);
-          if (!exists) return false;
+          if (!exists) return "failed";
           applySel([args.targetId]);
         }
         setInspectorOpen(args?.open !== false);
         if (args?.open !== false && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); }
-        return true;
+        return "ok";
       }
       case "prompt":
       case "open-chat":
         openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : typeof args?.text === "string" ? args.text : "");
-        return true;
+        return "ok";
       case "widget":
       case "pin-widget": {
-        if (typeof args?.artifactId !== "string" || !args.artifactId) return false;
+        if (typeof args?.artifactId !== "string" || !args.artifactId) return "failed";
         const id = pinWidget(
           typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
           args.artifactId,
           typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
           activeSel,
         );
-        if (!id) return false;
+        if (!id) return "failed";
         if (workingSel) workingSel.ids = [id];
-        return true;
+        return "ok";
       }
       case "restore-toolbar":
       case "reset-chrome":
         await canvasChrome.resetChrome();
-        return true;
+        return "ok";
       case "chrome:refresh":
       case "refresh-chrome":
         canvasChrome.refresh();
-        return true;
+        return "ok";
       case "client-command":
       case "command": {
         const parsed = ClientCommandSchema.safeParse(args?.command);
-        if (!parsed.success) return false;
+        if (!parsed.success) return "failed";
         const res = await handleClientCommand(parsed.data, "macro", visited, workingSel);
-        if (res?.ok === true) return true;
+        if (res?.ok === true) return "ok";
         if (res?.error) setError(res.error);
-        return false;
+        return "failed";
       }
       default:
-        return false;
+        return "unknown";
     }
   };
 
@@ -1727,7 +1739,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     visited.add(tool.id);
     const nextSel = workingSel ?? { ids: [...sel] };
     try {
-      if (tool.action.kind === "builtin") return await runBuiltInAction(tool.action.ref, undefined, visited, nextSel);
+      if (tool.action.kind === "builtin") return (await runBuiltInAction(tool.action.ref, undefined, visited, nextSel)) === "ok";
       if (tool.action.kind === "prompt") {
         openCanvasChat(canvasId, tool.action.prompt);
         return true;
@@ -1739,11 +1751,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return true;
       }
       for (const macroStep of tool.action.steps) {
-        const ran = await runBuiltInAction(macroStep.command, macroStep.args, visited, nextSel);
-        if (ran) continue;
-        const cmdNorm = normalizeBuiltInRef(macroStep.command);
-        if (cmdNorm === "client-command" || cmdNorm === "command") return false;
-        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command && t.action.kind !== "builtin");
+        const status = await runBuiltInAction(macroStep.command, macroStep.args, visited, nextSel);
+        if (status === "ok") continue;
+        if (status === "failed") return false;
+        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
         if (!nested) return false;
         if (visited.has(nested.id)) continue;
         if (!(await runChromeTool(nested, visited, nextSel))) return false;
@@ -1834,8 +1845,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           if (!ran) return { ok: false, error: `Action cycle or failure in tool: ${tool.id}` };
           return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };
         }
-        const ran = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload, visited, workingSel);
-        if (!ran) return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
+        const status = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload, visited, workingSel);
+        if (status === "unknown") return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
+        if (status === "failed") return { ok: false, error: `Canvas action failed: ${cmd.actionId}` };
         return { ok: true, result: { actionId: cmd.actionId, kind: "builtin" } };
       })();
     }

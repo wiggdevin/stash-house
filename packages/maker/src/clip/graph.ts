@@ -40,7 +40,7 @@ export function buildClipArgs(t: ClipTimeline, segs: readonly SegmentInput[], ov
 
   t.segments.forEach((s, i) => {
     const src = segs[i]!, b = bounds[i]!, d = b.durS;
-    args.push(...(src.kind === "video" ? ["-ss", num(s.inS), "-t", num(Math.max(s.durationS, d)), "-protocol_whitelist", "file", "-i", fileArg(src.path)] : imageInput(src.path, fps, Math.max(s.durationS, d))));
+    args.push(...(src.kind === "video" ? ["-ss", num(s.inS), "-t", num(s.durationS), "-protocol_whitelist", "file", "-i", fileArg(src.path)] : imageInput(src.path, fps, Math.max(s.durationS, d))));
     graph.push(`[${i}:v]${fitChain(t, s.fit)},setsar=1,fps=${fps},settb=1/${fps},format=yuv420p,tpad=stop_mode=clone:stop_duration=${num(d + 1 / fps)},trim=start_frame=0:end_frame=${b.frames},setpts=PTS-STARTPTS[v${i}]`);
     graph.push(src.kind === "video" && src.hasAudio && !s.muted
       ? `[${i}:a]aresample=48000,${aform},apad=whole_dur=${num(d)},atrim=duration=${num(d)},asetpts=PTS-STARTPTS[a${i}]`

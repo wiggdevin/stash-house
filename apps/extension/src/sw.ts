@@ -239,6 +239,7 @@ class AccessError extends Error {
 const networkFailure = (e: unknown) => e instanceof Error && !(e instanceof MediaError) && /^Could not read the \w+ \((?!HTTP )/.test(e.message);
 
 const SVG_MAX_SIDE = 4096, PNG_MAX_BYTES = 25 * 1024 * 1024, PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const SVG_TIMEOUT_MS = 5000, SVG_ABANDONED_LOCK_MS = 15_000;
 let svgTail: Promise<void> = Promise.resolve();
 const svgRefused = () => new MediaError(SVG_REFUSED, true);
 type SvgSource = { index: number; hash: number } | { text: string };
@@ -257,7 +258,7 @@ async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number)
     await Promise.race([prev, cancelled]);
     acquired = true;
     const late = new Promise<never>((_, rej) => {
-      timer = setTimeout(() => { timedOut = true; abandoned = true; rej(svgRefused()); }, 5000);
+      timer = setTimeout(() => { timedOut = true; abandoned = true; rej(svgRefused()); }, SVG_TIMEOUT_MS);
       (timer as { unref?: () => void }).unref?.();
     });
     work = drawSvg(t, source, size, () => abandoned);
@@ -267,8 +268,19 @@ async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number)
     clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
     if (timedOut) release();
-    else if (work) void work.then(release, release);
-    else if (acquired) release();
+    else if (work) {
+      let released = false;
+      let lockTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlock = () => {
+        if (released) return;
+        released = true;
+        clearTimeout(lockTimer);
+        release();
+      };
+      lockTimer = setTimeout(unlock, SVG_ABANDONED_LOCK_MS);
+      (lockTimer as { unref?: () => void }).unref?.();
+      void work.then(unlock, unlock);
+    } else if (acquired) release();
     else void prev.then(release, release);
   }
 }

@@ -380,7 +380,8 @@ export function ComponentWidgetFrame({
   }, [artifact]);
 
   const srcDoc = useMemo(
-    () => (artifact ? buildSandboxSrcDoc(artifact, docProps, { channelId }) : ""),
+    () => (artifact ? buildSandboxSrcDoc(artifact, propsStateRef.current, { channelId }) : ""),
+    // Deliberately keyed on artifact/docProps/channelId so live prop edits keep srcDoc stable while refreshes preserve current propsState.
     [artifact, docProps, channelId],
   );
 

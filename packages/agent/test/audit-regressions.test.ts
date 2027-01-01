@@ -10,39 +10,70 @@ import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("agent audit regressions", () => {
-  it("B17: gallery closes modal on view replacement and guards large-preview updates by active view/item", async () => {
+  it("B17: gallery closes modal on view replacement and paints resolved large preview in a replacement view containing the same item", async () => {
     const html = galleryHtml();
-    expect(html).toContain("const cur = activeBoxItem();");
-    expect(html).toContain("if (box.open && cur && cur.id === it.id) { boxState.large = true; setPic(url); }");
-    expect(html).toContain("if (box.open) box.close()");
-    type DomEl = { open: boolean; showModal(): void; close(): void; click(): void };
+    type DomEl = { open: boolean; showModal(): void; close(): void; click(): void; querySelector(sel: string): { src?: string } | null };
     type DomWin = {
-      parent: unknown;
+      parent: { postMessage(msg: unknown): void };
       MessageEvent: new (type: string, init: { data: unknown; source: unknown }) => Event;
       dispatchEvent(ev: Event): boolean;
       document: { querySelector(sel: string): DomEl | null };
       close(): void;
     };
+    const posted: Array<{ id?: number; method?: string; params?: { name?: string; arguments?: { size?: string; ids?: string[] } } }> = [];
+    const fakeParent = { postMessage: (msg: (typeof posted)[number]) => { posted.push(msg); } };
     let JSDOM: new (html: string, opts: object) => { window: DomWin };
     try { JSDOM = createRequire(import.meta.url)("jsdom").JSDOM; } catch { return; }
-    const dom = new JSDOM(html, { runScripts: "dangerously", url: "http://127.0.0.1:5340/" });
+    const dom = new JSDOM(html, {
+      runScripts: "dangerously",
+      url: "http://127.0.0.1:5340/",
+      beforeParse(w: DomWin) {
+        Object.defineProperty(w, "parent", { value: fakeParent, configurable: true });
+      },
+    });
     try {
       const win = dom.window;
       const dlg = win.document.querySelector("dialog")!;
       dlg.showModal = () => { dlg.open = true; };
       dlg.close = () => { dlg.open = false; };
-      const send = (data: unknown) => win.dispatchEvent(new win.MessageEvent("message", { data, source: win.parent }));
-      send({
+      const send = (data: unknown) => win.dispatchEvent(new win.MessageEvent("message", { data, source: fakeParent }));
+      const initReq = posted.find((m) => m.method === "ui/initialize");
+      expect(initReq?.id).toBeDefined();
+      send({ jsonrpc: "2.0", id: initReq!.id, result: { hostCapabilities: { serverTools: {} }, hostContext: { availableDisplayModes: ["inline"] } } });
+      await new Promise((r) => setTimeout(r, 10));
+
+      const viewOf = (heading: string, items: Array<{ id: string; title: string }>) => ({
         jsonrpc: "2.0", method: "ui/notifications/tool-result",
-        params: { structuredContent: { stashGallery: { v: 1, origin: "http://127.0.0.1:5340", heading: "View 1", source: null, total: 1, nextCursor: null, items: [{ id: "it_1", title: "One", kind: "image", colors: [], width: 100, height: 100 }], unknown: [] } } },
+        params: {
+          structuredContent: {
+            stashGallery: {
+              v: 1, origin: "http://127.0.0.1:5340", heading, source: null, total: items.length, nextCursor: null,
+              items: items.map((it) => ({ ...it, kind: "image", colors: [], width: 100, height: 100 })), unknown: [],
+            },
+          },
+        },
       });
+      // View 1: open modal on it_1, triggering a pending size="large" RPC.
+      send(viewOf("View 1", [{ id: "it_1", title: "One" }]));
       win.document.querySelector("button.tile")!.click();
       expect(dlg.open).toBe(true);
-      send({
-        jsonrpc: "2.0", method: "ui/notifications/tool-result",
-        params: { structuredContent: { stashGallery: { v: 1, origin: "http://127.0.0.1:5340", heading: "View 2", source: null, total: 1, nextCursor: null, items: [{ id: "it_2", title: "Two", kind: "image", colors: [], width: 100, height: 100 }], unknown: [] } } },
-      });
+      const largeReq = posted.find((m) => m.method === "tools/call" && m.params?.arguments?.size === "large");
+      expect(largeReq?.id).toBeDefined();
+
+      // View 2 replaces View 1 while large preview is still pending -> modal closes.
+      send(viewOf("View 2", [{ id: "it_1", title: "One (Refreshed)" }]));
       expect(dlg.open).toBe(false);
+
+      // Reopen it_1 in View 2 before largeReq resolves -> resolving largeReq paints the large preview in View 2!
+      win.document.querySelector("button.tile")!.click();
+      expect(dlg.open).toBe(true);
+      const b64Png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      send({
+        jsonrpc: "2.0", id: largeReq!.id,
+        result: { structuredContent: { thumbnails: { previews: "on", images: [{ id: "it_1", mimeType: "image/png", data: b64Png }] } } },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(dlg.querySelector("#pic img")?.src).toContain(b64Png);
     } finally {
       dom.window.close();
     }

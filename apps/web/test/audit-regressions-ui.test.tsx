@@ -62,6 +62,25 @@ describe("web UI audit regressions", () => {
       expect(resizeNode).not.toHaveBeenCalled();
       expect(iframe.style.width).toBe("");
       expect(iframe.style.height).toBe("");
+
+      // Concurrent resize acks arriving out of order must not let older width 500 overwrite newer width 700.
+      const pendingAcks: Array<{ id: string }> = [];
+      postMessage.mockImplementation((msg: { commandId: string }) => {
+        pendingAcks.push({ id: msg.commandId });
+      });
+      const rOld = interactWithPreview(host, { type: "interact_preview", targetId: "lp_1", action: "resize", width: 500 }, { resizeNode, timeoutMs: 400 });
+      const rNew = interactWithPreview(host, { type: "interact_preview", targetId: "lp_1", action: "resize", width: 700 }, { resizeNode, timeoutMs: 400 });
+      expect(pendingAcks).toHaveLength(2);
+      const sendAck = (id: string) => window.dispatchEvent(new MessageEvent("message", {
+        data: { source: "stash-widget", type: "preview-interact-ack", commandId: id, channelId: "ch_test", ok: true },
+        source: iframe.contentWindow,
+      }));
+      sendAck(pendingAcks[1]!.id);
+      expect((await rNew).ok).toBe(true);
+      sendAck(pendingAcks[0]!.id);
+      expect((await rOld).ok).toBe(false);
+      expect(resizeNode).toHaveBeenCalledTimes(1);
+      expect(resizeNode).toHaveBeenLastCalledWith("lp_1", 700, undefined);
     } finally {
       host.remove();
     }
@@ -426,6 +445,45 @@ describe("web UI audit regressions", () => {
                   ],
                 },
               },
+              {
+                id: "new-frame",
+                name: "Shadow Prompt Named new-frame",
+                icon: "sparkles",
+                placement: "more",
+                order: 34,
+                action: { kind: "prompt", prompt: "Should never run when builtin new-frame fails" },
+              },
+              {
+                id: "my-duplicate",
+                name: "Alias Duplicate",
+                icon: "sparkles",
+                placement: "more",
+                order: 35,
+                action: { kind: "builtin", ref: "duplicate" },
+              },
+              {
+                id: "macro-alias-dup",
+                name: "Use Builtin Alias",
+                icon: "sparkles",
+                placement: "rail",
+                order: 36,
+                action: { kind: "macro", steps: [{ command: "focus-nodes", args: { ids: [id1] } }, { command: "my-duplicate" }] },
+              },
+              {
+                id: "macro-bad-motion-delete",
+                name: "Bad Motion Then Delete",
+                icon: "sparkles",
+                placement: "rail",
+                order: 37,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "focus-nodes", args: { ids: [id1] } },
+                    { command: "motion" },
+                    { command: "delete" },
+                  ],
+                },
+              },
             ],
           },
         });
@@ -442,10 +500,22 @@ describe("web UI audit regressions", () => {
     renderHost(doc);
     await waitFor(() => expect(loadedChrome).toBe(true));
 
-    // P1-1: incompatible makeType "ad" with default "board-free" preset fails new-frame and aborts before delete.
+    // P1-1 & P1-2: incompatible makeType "ad" fails new-frame, does NOT fall through to custom prompt id="new-frame", and aborts before delete.
     const badFrame = await runAction("macro-bad-frame");
     expect(badFrame.ok).toBe(false);
     expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([id1]);
+
+    // P1-1: failed motion (site-template is unsupported for motion) aborts macro before delete.
+    const badMotion = await runAction("macro-bad-motion-delete");
+    expect(badMotion.ok).toBe(false);
+    expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([id1]);
+
+    // P2-1: custom alias "my-duplicate" -> builtin "duplicate" still works inside macros.
+    const aliasDup = await runAction("macro-alias-dup");
+    expect(aliasDup.ok).toBe(true);
+    expect(ops.listItemNodes(doc)).toHaveLength(2);
+    const aliasCopy = ops.listItemNodes(doc).find((n) => n.id !== id1)!;
+    ops.deleteNodes(doc, [aliasCopy.id], LOCAL);
 
     // P1-2a: duplicate -> explode -> lock explodes live duplicate and locks the resulting part, not its parent.
     const dupExplodeLock = await runAction("macro-dup-explode-lock");
@@ -485,34 +555,42 @@ describe("web UI audit regressions", () => {
       title: "Launch CTA",
       version: 1,
       runtime: "html",
-      code: '<button id="cta" data-label="{{label}}">{{label}}</button><script>document.getElementById("cta").onclick = () => window.stashWidget.setProp("clicks", (window.STASH_PROPS.clicks || 0) + 1);</script>',
+      code: '<button id="cta" data-label="{{label}}">{{label}} · {{meta.tag}} · {{tags}}</button><img id="pic" src="{{img}}" /><script>document.getElementById("cta").onclick = () => window.stashWidget.setProp("clicks", (window.STASH_PROPS.clicks || 0) + 1);</script>',
       css: "",
       propsSchema: {
         type: "object",
         properties: { label: { type: "string", title: "Label", default: "Launch" } },
       },
-      defaultProps: { label: "Launch" },
+      defaultProps: { label: "Launch", meta: { tag: "v1" }, tags: ["a", "b"], img: "/one.png" },
       sourceItemId: null,
       interactionModel: null,
       createdAt: "2027-01-01T00:00:00.000Z",
       updatedAt: "2027-01-01T00:00:00.000Z",
     };
-    const srcDoc = buildSandboxSrcDoc(artifact, { label: "Launch" }, { channelId: "ch_html_live" });
+    const srcDoc = buildSandboxSrcDoc(artifact, artifact.defaultProps, { channelId: "ch_html_live" });
     const dom = new JSDOM(srcDoc, { runScripts: "dangerously", pretendToBeVisual: true });
     try {
       const doc = dom.window.document;
       const btn = doc.getElementById("cta")!;
-      expect(btn.textContent).toBe("Launch");
+      const img = doc.getElementById("pic")!;
+      expect(btn.textContent).toBe("Launch · v1 · a,b");
       expect(btn.getAttribute("data-label")).toBe("Launch");
+      expect(img.getAttribute("src")).toBe("/one.png");
 
-      // Host sends live prop update without reloading document.
+      // Host sends live prop update without reloading document (dotted keys, arrays, safe image src).
       dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
-        data: { source: "stash-host", channelId: "ch_html_live", type: "props", props: { label: "Ship It" } },
+        data: {
+          source: "stash-host",
+          channelId: "ch_html_live",
+          type: "props",
+          props: { label: "Ship It", meta: { tag: "v2" }, tags: ["x", "y"], img: "https://cdn.example/two.png" },
+        },
         source: dom.window.parent,
       }));
       expect(doc.getElementById("cta")).toBe(btn);
-      expect(btn.textContent).toBe("Ship It");
+      expect(btn.textContent).toBe("Ship It · v2 · x,y");
       expect(btn.getAttribute("data-label")).toBe("Ship It");
+      expect(img.getAttribute("src")).toBe("https://cdn.example/two.png");
 
       // Inline script click handler remains attached after live template update.
       btn.click();
@@ -521,13 +599,15 @@ describe("web UI audit regressions", () => {
       dom.window.close();
     }
 
-    // ComponentWidgetFrame keeps srcDoc stable while sending live props.
-    const { container } = render(<ComponentWidgetFrame artifact={artifact} />);
+    // ComponentWidgetFrame keeps srcDoc stable on live edits, and preserves edited props across artifact refresh.
+    const { container, rerender } = render(<ComponentWidgetFrame artifact={artifact} />);
     const iframe = container.querySelector("iframe")!;
     const initialSrcDoc = iframe.getAttribute("srcdoc");
     fireEvent.click(screen.getByTestId("widget-toggle-props"));
     fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Ship It" } });
     expect(iframe.getAttribute("srcdoc")).toBe(initialSrcDoc);
+    rerender(<ComponentWidgetFrame artifact={{ ...artifact, version: 2 }} />);
+    expect(iframe.getAttribute("srcdoc")).toContain("Ship It");
   });
 
   it("DockShell open-dock annotation submit queues during upload, survives Retry, and omits removed notes", async () => {

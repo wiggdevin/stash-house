@@ -163,3 +163,40 @@ test("svgPng mutex: aborting the active render holds the lock past 5s and preven
     t.mock.timers.reset();
   }
 });
+
+test("svgPng mutex: permanently hung cancelled render releases lock within bounded recovery window", async (t) => {
+  const okSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>';
+  const neverResolves = new Promise<never>(() => {});
+  let hungEntered = 0;
+  const wHung = await worker({
+    store: paired(LOOP),
+    perms: ["http://127.0.0.1/*", "http://localhost/*"],
+    inject: {
+      rebuildSvg: async () => {
+        hungEntered++;
+        if (hungEntered === 1) return await neverResolves;
+        return { svg: okSvg, w: 1, h: 1 };
+      },
+      svgToPng: async () => ({ b64: b64(PNG), w: 1, h: 1 }),
+    },
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const p3 = "66666666-6666-4666-8666-666666666666";
+    const p4 = "77777777-7777-4777-8777-777777777777";
+    const req3 = wHung.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:0:1", svg: { index: 0, hash: 1 }, panel: p3, scanId: 1 });
+    for (let i = 0; i < 20 && hungEntered < 1; i++) await Promise.resolve();
+    const req4 = wHung.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:1:2", svg: { index: 1, hash: 2 }, panel: p4, scanId: 1 });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await wHung.panel({ type: "cancelThumbs", panel: p3, scanId: 2 });
+    await req3;
+    t.mock.timers.tick(5100);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(hungEntered, 1);
+    t.mock.timers.tick(10_100);
+    await req4;
+    assert.equal(hungEntered, 2);
+  } finally {
+    t.mock.timers.reset();
+  }
+});

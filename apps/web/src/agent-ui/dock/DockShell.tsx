@@ -239,6 +239,8 @@ export function DockShell(props: DockShellProps) {
   }, [agentEnabled, scope, composingLoop, ctl, pictures, dispatch, apply]);
 
   const blocked = sendBlocked(session), checking = useRef(false), waitingRef = useRef<SendTarget | null>(null), [waiting, setWaiting] = useState(false);
+  const liveNotesRef = useRef(annotations?.notes);
+  liveNotesRef.current = annotations?.notes;
   const cancelWaiting = useCallback(() => { waitingRef.current = null; checking.current = false; setWaiting(false); }, []);
 
   const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget, batchSnapshot?: { annotations: readonly CanvasAnnotation[]; refs: readonly SubmittedNoteRef[] }, rawDraft = text) => {
@@ -305,9 +307,18 @@ export function DockShell(props: DockShellProps) {
     checking.current = true; waitingRef.current = target; setWaiting(true);
     const done = () => (waitingRef.current === target ? (cancelWaiting(), true) : false);
     void check.then((r) => { if (!done()) return; const line = r.ok ? r.confirm() : r.line; if (line) setNotice(line); else if (r.ok) {
-      // A picture removed while this waited stays removed; with nothing left to say, nothing is sent.
+      // A picture or note removed while this waited stays removed; with nothing left to say, nothing is sent.
       if (target.pictures) target.pictures = pictures.held(target.pictures);
-      if (outgoing.trim() || target.pictures?.length) sendNow(outgoing, r.selection, target, batchSnapshot, text);
+      let finalOutgoing = outgoing, finalBatchSnapshot = batchSnapshot;
+      if (batchNotes.length) {
+        const allowed = new Set(batchNotes.map((n) => n.id));
+        const liveBatch = (liveNotesRef.current ?? []).filter((n) => allowed.has(n.id));
+        finalBatchSnapshot = liveBatch.length
+          ? { annotations: toAgentAnnotations(liveBatch), refs: liveBatch.map((n) => ({ id: n.id, rev: n.rev })) }
+          : undefined;
+        finalOutgoing = liveBatch.length ? formatAnnotationsMessage(liveBatch, text) : text;
+      }
+      if (finalOutgoing.trim() || target.pictures?.length) sendNow(finalOutgoing, r.selection, target, finalBatchSnapshot, text);
     } }, () => void done());
   };
 

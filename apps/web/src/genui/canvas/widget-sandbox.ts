@@ -1400,11 +1400,33 @@ const DECLARATIVE_RUNTIME = `(function(){
   };
 })();`;
 
+function readTemplatePath(props: Record<string, unknown>, path: string): { found: boolean; value: string } {
+  const format = (cur: unknown) => {
+    if (cur === null || cur === undefined) return { found: true, value: "" };
+    if (typeof cur === "object" && !Array.isArray(cur)) {
+      try { return { found: true, value: JSON.stringify(cur) }; } catch { return { found: true, value: "" }; }
+    }
+    return { found: true, value: String(cur) };
+  };
+  if (path !== "__proto__" && path !== "constructor" && path !== "prototype" && Object.prototype.hasOwnProperty.call(props, path)) {
+    return format(props[path]);
+  }
+  const parts = path.split(".");
+  let cur: unknown = props;
+  for (const k of parts) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") return { found: false, value: "" };
+    if (cur === null || cur === undefined || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) {
+      return { found: false, value: "" };
+    }
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  return format(cur);
+}
+
 function interpolateHtmlTemplate(html: string, props: Record<string, unknown>): string {
   return html.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
-    if (!Object.prototype.hasOwnProperty.call(props, key)) return _m;
-    const val = props[key];
-    return val === null || val === undefined ? "" : escapeHtml(String(val));
+    const res = readTemplatePath(props, key);
+    return res.found ? escapeHtml(res.value) : _m;
   });
 }
 
@@ -1432,20 +1454,36 @@ function buildHtmlTemplateBindingScript(rawTemplateHtml: string): string {
   var root = document.getElementById("stash-root");
   if (!root || !window.stashWidget || typeof window.stashWidget.onProps !== "function") return;
   var RE = /\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}/g;
+  var URL_ATTR = /^(href|src|action|formaction|xlink:href)$/i;
+  function safeUrl(v) {
+    var s = String(v || "").trim();
+    if (/^(?:javascript|vbscript):/i.test(s)) return false;
+    if (/^data:/i.test(s) && !/^data:image\\/(?:png|jpeg|jpg|gif|webp|avif);/i.test(s)) return false;
+    return true;
+  }
   function readPath(obj, path) {
+    function fmt(v) {
+      if (v == null) return { found: true, value: "" };
+      if (typeof v === "object" && !Array.isArray(v)) { try { return { found: true, value: JSON.stringify(v) }; } catch (_) { return { found: true, value: "" }; } }
+      return { found: true, value: String(v) };
+    }
+    if (obj != null && typeof obj === "object" && path !== "__proto__" && path !== "constructor" && path !== "prototype" && Object.prototype.hasOwnProperty.call(obj, path)) {
+      return fmt(obj[path]);
+    }
     var parts = path.split("."), cur = obj;
     for (var i = 0; i < parts.length; i++) {
       var k = parts[i];
-      if (k === "__proto__" || k === "constructor" || k === "prototype") return "";
-      if (cur == null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) return "";
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return { found: false, value: "" };
+      if (cur == null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) return { found: false, value: "" };
       cur = cur[k];
     }
-    if (cur == null) return "";
-    if (typeof cur === "object") { try { return JSON.stringify(cur); } catch (_) { return ""; } }
-    return String(cur);
+    return fmt(cur);
   }
   function interp(str, props) {
-    return String(str).replace(RE, function(_, path) { return readPath(props, path); });
+    return String(str).replace(RE, function(m, path) {
+      var res = readPath(props, path);
+      return res.found ? res.value : m;
+    });
   }
   var tpl = document.createElement("template");
   tpl.innerHTML = rawTpl;
@@ -1474,10 +1512,10 @@ function buildHtmlTemplateBindingScript(rawTemplateHtml: string): string {
         if (tn.tagName === "SCRIPT" || tn.tagName === "STYLE") continue;
         for (var a = 0; a < tn.attributes.length; a++) {
           var attr = tn.attributes[a];
-          if (/^on/i.test(attr.name) || /^(href|src|srcdoc|action|formaction|xlink:href)$/i.test(attr.name)) continue;
+          if (/^on/i.test(attr.name) || /^srcdoc$/i.test(attr.name)) continue;
           if (RE.test(attr.value)) {
             RE.lastIndex = 0;
-            bindings.push({ kind: "attr", node: ln, name: attr.name, tpl: attr.value });
+            bindings.push({ kind: "attr", node: ln, name: attr.name, tpl: attr.value, isUrl: URL_ATTR.test(attr.name) });
           }
         }
         walk(tn, ln);
@@ -1496,6 +1534,7 @@ function buildHtmlTemplateBindingScript(rawTemplateHtml: string): string {
       if (b.kind === "text") {
         if (b.node.nodeValue !== val) b.node.nodeValue = val;
       } else {
+        if (b.isUrl && !safeUrl(val)) continue;
         if (b.node.getAttribute(b.name) !== val) b.node.setAttribute(b.name, val);
         if (b.name === "value" && "value" in b.node && b.node.value !== val) b.node.value = val;
       }
