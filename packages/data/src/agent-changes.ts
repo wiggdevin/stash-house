@@ -942,7 +942,7 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const itemsBackAt = new Map(items.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!.identity]));
   const saveItemIdentity = new Map((change.saveItems ?? []).map((i) => [i.id, i.identity]));
   const coverItemIdentity = new Map((change.coverItems ?? []).map((i) => [i.id, i.identity]));
-  const pickItemIdentity = new Map((change.pickItems ?? []).map((i) => [i.id, i.identity]));
+  const pickItemIdentity = new Map((change.pickItems ?? []).flatMap((i) => (i.identity !== undefined ? [[i.id, i.identity] as const] : [])));
   const itemReplaced = (recorded: Map<string, string>, id: string) => {
     const was = recorded.get(id);
     return was !== undefined && (itemsBackAt.has(id) ? itemsBackAt.get(id) : readItemRow(store, id)?.identity) !== was;
