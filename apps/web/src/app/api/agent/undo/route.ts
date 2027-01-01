@@ -4,7 +4,7 @@ import {
   ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
   type Store,
 } from "@stash/data";
-import { EXACT_RESTORES, SERVER } from "@stash/doc";
+import { createCanvasDoc, EXACT_RESTORES, SERVER } from "@stash/doc";
 import {
   boardRowKey, chromeRowKey, itemRowKey, membershipRowKey, parseAgentChange, pickRowKey, saveRowKey, StoreAgentChangeSchema,
   type AgentReceipt, type RowDiffSet, type StoreAgentChange, type UndoConflict,
@@ -317,16 +317,31 @@ function itemsDeletedBy(chain: readonly StoreAgentChange[]): Set<string> {
   return new Set([...left].filter(([id, there]) => there && !end.get(id)).map(([id]) => id));
 }
 
+/** The items undoing a receipt's typed store changes would delete: present after the run and absent before it. */
+function itemsDeletedByUndo(changes: readonly Record<string, unknown>[]): Set<string> {
+  const had = new Map<string, boolean>(), end = new Map<string, boolean>();
+  for (const raw of changes) {
+    const p = parseAgentChange(raw);
+    if (p.version !== 2 || p.change.kind !== "store") continue;
+    for (const d of p.change.rows.items) {
+      const id = itemRowKey((d.after ?? d.before)!);
+      had.set(id, d.after !== null);
+      if (!end.has(id)) end.set(id, d.before !== null);
+    }
+  }
+  return new Set([...had].filter(([id, after]) => after && !end.get(id)).map(([id]) => id));
+}
+
 /**
  * Every canvas that may hold a node, the undo's own first: each live canvas of the workspace and each canvas the sync
  * server stored a document for (`stored`), soft-deleted ones included, since restoring one brings its document back
  * as it was (review of #5 at 244d71b, WARN 1). The rest in order of their newest stored update, newest first.
  */
-function canvasesToCheck(store: Store, canvasId: string, stored: ReadonlyMap<string, { lastSeq: number }>): { ids: string[]; live: ReadonlySet<string> } {
+function canvasesToCheck(store: Store, canvasId: string | null, stored: ReadonlyMap<string, { lastSeq: number }>): { ids: string[]; live: ReadonlySet<string> } {
   const live = new Set((store.listCanvases() as { id: string }[]).map((c) => c.id));
   const newest = (id: string) => stored.get(id)?.lastSeq ?? 0;
   const others = [...new Set([...live, ...stored.keys()])].filter((id) => id !== canvasId).sort((a, b) => newest(b) - newest(a) || (a < b ? -1 : a > b ? 1 : 0));
-  return { ids: [canvasId, ...others], live };
+  return { ids: canvasId === null ? others : [canvasId, ...others], live };
 }
 
 /**
@@ -338,25 +353,43 @@ function canvasesToCheck(store: Store, canvasId: string, stored: ReadonlyMap<str
  * that commits. A canvas that cannot be told (stored updates too large to read, or a node that is not a shared map) is
  * one conflict on that canvas.
  *
- * `scans` holds the stored canvases as read before the transaction (scanForPutBack): the transaction reads every
- * canvas's revision at once and reads again only the canvases stored to since (stored-canvas.ts), applying what was
- * appended to the document the scan kept. A node bound since the scan is named as such too.
+ * `scans` holds the stored canvases as read before the transaction (scanForPutBack / scanForItems): the transaction
+ * reads every canvas's revision at once and reads again only the canvases stored to since (stored-canvas.ts), applying
+ * what was appended to the document the scan kept. A node bound since the scan is named as such too.
  */
-function itemsShownOnCanvases(store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string }, scans?: PutBackScans): UndoConflict[] {
+function itemsShownOnCanvases(
+  store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string; afterDoc?: Y.Doc } | null, scans?: PutBackScans, mode: "put-back" | "undo" = "put-back",
+): UndoConflict[] {
   if (itemIds.size === 0) return [];
   const workspaceId = store.scope.workspaceId, revisions = storedCanvases(workspaceId);
-  const { ids, live } = canvasesToCheck(store, canvas.canvasId, revisions);
-  const label = (canvasId: string) => (canvasId === canvas.canvasId || live.has(canvasId) ? `canvas ${canvasId}` : `canvas ${canvasId} (deleted, and restorable with its nodes)`);
+  const { ids, live } = canvasesToCheck(store, canvas?.canvasId ?? null, revisions);
+  const label = (canvasId: string) => (canvasId === canvas?.canvasId || live.has(canvasId) ? `canvas ${canvasId}` : `canvas ${canvasId} (deleted, and restorable with its nodes)`);
+  const verb = mode === "undo" ? "undoing the run's changes" : "putting the run's changes back";
+  const noneDone = mode === "undo" ? "nothing was undone" : "nothing was put back";
   const cannotTell = (canvasId: string, why: string): UndoConflict => ({
     entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "changed",
-    message: `${label(canvasId)} ${why}, so it cannot be told whether a node binds an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+    message: `${label(canvasId)} ${why}, so it cannot be told whether a node binds an item ${verb} would delete; ${noneDone}`.slice(0, 500),
   });
   const out: UndoConflict[] = [];
   for (const canvasId of ids) {
     let stored: { bound: BoundNode[]; since: string[] } | null, shown: BoundNode[];
+    const removedBySameUndo = new Set<string>();
     try {
       stored = storedCanvasItemNodes(workspaceId, canvasId, itemIds, scans?.get(canvasId), revisions.get(canvasId) ?? NOTHING_STORED);
-      shown = canvasId === canvas.canvasId ? nodesShowingItems(canvas.doc, itemIds) : [];
+      if (canvas && canvasId === canvas.canvasId) {
+        if (canvas.afterDoc) {
+          shown = nodesShowingItems(canvas.afterDoc, itemIds);
+          const remaining = new Set(shown.map((n) => `${n.binding}:${n.node}:${n.itemId}`));
+          for (const n of nodesShowingItems(canvas.doc, itemIds)) {
+            const k = `${n.binding}:${n.node}:${n.itemId}`;
+            if (!remaining.has(k)) removedBySameUndo.add(k);
+          }
+        } else {
+          shown = nodesShowingItems(canvas.doc, itemIds);
+        }
+      } else {
+        shown = [];
+      }
     } catch (e) {
       if (!(e instanceof UnreadableNodeError)) throw e;
       out.push(cannotTell(canvasId, `holds node ${e.node}, which is not a shared map`));
@@ -364,25 +397,36 @@ function itemsShownOnCanvases(store: Store, itemIds: ReadonlySet<string>, canvas
     }
     if (stored === null) { out.push(cannotTell(canvasId, "holds more stored edits than an undo reads")); continue; }
     const seen = new Map<string, BoundNode>();
-    for (const n of [...shown, ...stored.bound]) if (!seen.has(`${n.binding}:${n.node}`)) seen.set(`${n.binding}:${n.node}`, n);
+    for (const n of [...shown, ...stored.bound]) {
+      if (removedBySameUndo.has(`${n.binding}:${n.node}:${n.itemId}`)) continue;
+      if (!seen.has(`${n.binding}:${n.node}`)) seen.set(`${n.binding}:${n.node}`, n);
+    }
     for (const { node, itemId, binding } of seen.values()) {
       out.push({
         entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
-        message: `node ${node} on ${label(canvasId)} ${binding === "fontItemId" ? "sets its type in font item" : "shows item"} ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+        message: `node ${node} on ${label(canvasId)} ${binding === "fontItemId" ? "sets its type in font item" : "shows item"} ${itemId}, which ${verb} would delete; ${noneDone}`.slice(0, 500),
       });
     }
     for (const itemId of stored.since) {
       out.push({
         entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
-        message: `an edit stored on ${label(canvasId)} while this undo was checked binds item ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+        message: `an edit stored on ${label(canvasId)} while this undo was checked binds item ${itemId}, which ${verb} would delete; ${noneDone}`.slice(0, 500),
       });
     }
   }
   return out.slice(0, 200);
 }
 
-/** The stored canvases a put-back would check, read before the store transaction for the items it would delete, by canvas. */
+/** The stored canvases a put-back or undo would check, read before the store transaction for the items it would delete, by canvas. */
 type PutBackScans = ReadonlyMap<string, StoredScan | null>;
+
+function scanForItems(store: Store, itemIds: ReadonlySet<string>, canvasId: string | null): PutBackScans | undefined {
+  if (itemIds.size === 0) return undefined;
+  const workspaceId = store.scope.workspaceId, budget = { bytes: KEPT_DOCUMENTS_MAX_BYTES };
+  let revisions: ReadonlyMap<string, { lastSeq: number }>;
+  try { revisions = storedCanvases(workspaceId); } catch { revisions = new Map(); }
+  return new Map(canvasesToCheck(store, canvasId, revisions).ids.map((id) => [id, scanStoredCanvas(workspaceId, id, itemIds, budget)]));
+}
 
 /**
  * Reads, before the store transaction, every stored canvas a refused resume's put-back would check for the items it
@@ -402,10 +446,7 @@ function scanForPutBack(store: Store, putBack: readonly Record<string, unknown>[
   }
   const itemIds = itemsDeletedBy(typed);
   if (itemIds.size === 0 || !likelyPutBack()) return undefined;
-  const workspaceId = store.scope.workspaceId, budget = { bytes: KEPT_DOCUMENTS_MAX_BYTES };
-  let revisions: ReadonlyMap<string, { lastSeq: number }>;
-  try { revisions = storedCanvases(workspaceId); } catch { revisions = new Map(); }
-  return new Map(canvasesToCheck(store, canvasId, revisions).ids.map((id) => [id, scanStoredCanvas(workspaceId, id, itemIds, budget)]));
+  return scanForItems(store, itemIds, canvasId);
 }
 
 function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {
@@ -449,10 +490,14 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
   if (receipt.changes.some(isCanvasChange)) return undoCanvasReceipt(req, store, receipts, receipt, trashId, preview);
   const created = await createdCanvasRefusal(req, store, receipt, preview, couldNot);
   if ("refused" in created) return created.refused;
+  const deletedItems = itemsDeletedByUndo(receipt.changes);
+  const deleteScans = scanForItems(store, deletedItems, null);
   try {
     const restored = store.transaction(() => {
       // Re-read inside the transaction, so a receipt is never undone twice.
       if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+      const shown = itemsShownOnCanvases(store, deletedItems, null, deleteScans, "undo");
+      if (shown.length > 0) throw new UndoAbortedError([], shown);
       const out = undoDataChanges(store, receipts, receipt.changes, trashId, created.scans).restored;
       if (preview) throw new DryRun(out);
       receipts.markUndone(receipt.id);
@@ -652,6 +697,8 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
   const { store, receipts, receipt } = u, count = receipt.changes.length;
   // Assigned inside the canvas callback, so kept on an object the type checker does not narrow.
   const at: { done: Committed | null } = { done: null };
+  const deletedItems = itemsDeletedByUndo(u.dataChanges);
+  const deleteScans = scanForItems(store, deletedItems, u.canvasId);
   try {
     await withGrantedCanvas(u.grant, (doc) => {
       const done = at.done = store.transaction((): Committed => {
@@ -660,6 +707,18 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         const data = undoDataChanges(store, receipts, u.dataChanges, u.trashId, u.createdScans);
         const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
+        if (deletedItems.size > 0) {
+          let afterDoc: Y.Doc | undefined;
+          if (plan.update) {
+            afterDoc = createCanvasDoc();
+            Y.applyUpdate(afterDoc, Y.encodeStateAsUpdate(doc));
+            Y.applyUpdate(afterDoc, plan.update, SERVER);
+          }
+          try {
+            const shown = itemsShownOnCanvases(store, deletedItems, { doc, afterDoc, canvasId: u.canvasId }, deleteScans, "undo");
+            if (shown.length > 0) throw new UndoAbortedError([], shown);
+          } finally { afterDoc?.destroy(); }
+        }
         if (plan.update && !provesDelivery(plan.update)) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
         const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack, u.trashId, { id: u.attempt, earlier: [] }, plan.skipped.map((s) => s.id)) : null;

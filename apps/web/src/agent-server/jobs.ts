@@ -1,4 +1,4 @@
-import { buildUserItem, deleteUploads, getApprovalRecord, getIdentityStore, getStore, recoverOutstandingGeneration, retireApprovalRecord, saveApprovalRecord, saveUpload, UploadError, type GenerationFollowContext } from "@stash/data";
+import { buildUserItem, deleteUploads, findApprovalRetiredBy, getApprovalRecord, getIdentityStore, getStore, recoverOutstandingGeneration, releaseSyncGrant, retireApprovalRecord, saveApprovalRecord, saveUpload, UploadError, type GenerationFollowContext } from "@stash/data";
 import { agentEditRefusal, completeGeneration, frameChildren, generationTarget, landGeneration, listItemNodes, placedSize, placeGenerationPlaceholder, SERVER, setGenerationStatus, type OpOrigin } from "@stash/doc";
 import {
   CANVAS_ID_PATTERN, CreateItemInputSchema, generatedRights, GenEstimateRequestSchema, isFinalGenStatus, mediaUrl,
@@ -85,15 +85,18 @@ function checkReferences(req: { mode: "generate" | "remix"; sources: readonly un
   if (!provider.acceptsReferences("generate")) throw err(422, `the ${provider.name} image provider cannot take reference images for generate; generate without sources, or remix them instead`, "references_unsupported");
 }
 
+async function withReleasedPeer<T>(grant: { documentName: string; token: string }, fn: Parameters<typeof withCanvasPeer<T>>[1]): Promise<T> {
+  try { return await withCanvasPeer(grant.documentName, fn, { token: grant.token }); }
+  finally { try { releaseSyncGrant(getIdentityStore(), grant.token); } catch {} }
+}
+
 async function canvasWrite(canvasId: string, fn: Parameters<typeof withCanvasPeer>[1]): Promise<boolean> {
-  try { const grant = openCanvasPeerGrant(canvasId); await withCanvasPeer(grant.documentName, fn, { token: grant.token }); return true; }
+  try { await withReleasedPeer(openCanvasPeerGrant(canvasId), fn); return true; }
   catch (e) { console.warn("[generate] canvas write failed:", e instanceof Error ? e.name : "error"); return false; }
 }
 
-const withJobPeer = <T>(storeScope: StoreScope, canvasId: string, jobId: string, fn: (doc: Parameters<Parameters<typeof withCanvasPeer>[1]>[0]) => T) => {
-  const grant = openJobCanvasPeerGrant(storeScope, canvasId, jobId);
-  return withCanvasPeer(grant.documentName, fn, { token: grant.token });
-};
+const withJobPeer = <T>(storeScope: StoreScope, canvasId: string, jobId: string, fn: (doc: Parameters<Parameters<typeof withCanvasPeer>[1]>[0]) => T) =>
+  withReleasedPeer(openJobCanvasPeerGrant(storeScope, canvasId, jobId), fn);
 
 function recordJobFailure(
   storeScope: StoreScope, jobId: string, code: GenErrorCode,
@@ -124,7 +127,8 @@ export function recoverOpenJobs(storeScope: StoreScope): void {
     for (const { workspaceId, userId, job } of recovered) {
       if (workspaceId !== storeScope.workspaceId || userId !== storeScope.userId) continue;
       try {
-        if (job.providerJobId) {
+        const hasSaved = getStore(storeScope).getItem(job.itemId)?.provenance.generation?.jobId === job.id;
+        if (job.providerJobId || hasSaved) {
           if (g.jobs.has(job.id)) continue;
           const context = agentStore(storeScope).getFollowContext(job.id);
           if (!context) throw new Error("accepted generation has no recovery context");
@@ -150,7 +154,7 @@ interface Quote extends GenApproval {
   readonly canvasId: string | null; readonly frameId: string | null; readonly state: string | null;
   readonly authority: "run" | "owner"; readonly levelNamed: boolean;
 }
-interface Approval extends Quote { starting: Promise<GenJob> | null; }
+interface Approval extends Quote { readonly expiresAt: number; starting: Promise<GenJob> | null; }
 interface Book { approvals: Map<string, Approval>; slots: Set<string>; retired: Map<string, StoreScope>; next: Map<string, string>; }
 
 const BOOK = Symbol.for("stash.gen-approvals");
@@ -163,15 +167,26 @@ const trim = <K, V>(m: Map<K, V>, keep?: (value: V) => boolean) => { for (const 
 const slotOf = (canvasId: string, frameId: string) => `${canvasId}\u0000${frameId}`;
 const sourcesKey = (sources: readonly { itemId: string; part?: string | null }[]) => JSON.stringify(sources.map((s) => [s.itemId, s.part ?? null]));
 const sameActor = (a: StoreScope | undefined, b: StoreScope) => a?.workspaceId === b.workspaceId && a.userId === b.userId;
+function persistedRetiredBy(storeScope: StoreScope, key: string): string | null {
+  try {
+    const rec = getApprovalRecord<Quote>(getStore(storeScope), key);
+    return rec && rec.retiredBy !== null && sameActor(rec.quote, storeScope) ? rec.retiredBy : null;
+  } catch { return null; }
+}
 function scopeOf(k: string, storeScope: StoreScope): Approval | null {
   const b = book();
   const cached = b.approvals.get(k);
-  if (cached) return sameActor(cached, storeScope) ? cached : null;
+  if (cached) {
+    if (!sameActor(cached, storeScope)) return null;
+    if (cached.expiresAt <= Date.now() && !cached.starting) { b.approvals.delete(k); return null; }
+    return cached;
+  }
   if (b.retired.has(k)) return null;
   try {
     const rec = getApprovalRecord<Quote>(getStore(storeScope), k);
-    if (!rec || rec.retiredBy !== null || Date.parse(rec.expiresAt) <= Date.now() || !sameActor(rec.quote, storeScope)) return null;
-    const hydrated: Approval = { ...rec.quote, starting: null };
+    const expiresAt = rec ? Date.parse(rec.expiresAt) : NaN;
+    if (!rec || rec.retiredBy !== null || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || !sameActor(rec.quote, storeScope)) return null;
+    const hydrated: Approval = { ...rec.quote, expiresAt, starting: null };
     b.approvals.set(k, hydrated);
     trim(b.approvals, (a) => a.starting !== null);
     return hydrated;
@@ -185,12 +200,11 @@ const refuseBusySlot = (canvasId: string, frameId: string) => { if (book().slots
 async function readTarget(canvasId: string, frameId: string, agent?: { origin: OpOrigin; selected: readonly string[] }) {
   let t: ReturnType<typeof generationTarget>, refusal: string | null = null;
   try {
-    const grant = openCanvasPeerGrant(canvasId);
-    t = await withCanvasPeer(grant.documentName, (doc) => {
+    t = await withReleasedPeer(openCanvasPeerGrant(canvasId), (doc) => {
       const target = generationTarget(doc, frameId);
       if (target.ok && agent) refusal = agentEditRefusal(doc, frameId, agent.origin, agent.selected);
       return target;
-    }, { token: grant.token });
+    });
   } catch { throw err(503, "the canvas sync server is not reachable, so the frame cannot be read; nothing was spent", "internal"); }
   if (!t.ok) throw err(422, t.reason);
   if (refusal) throw err(403, `${refusal}; the agent may target only a frame it made or one the user selected`);
@@ -206,9 +220,14 @@ async function jobOfKey(storeScope: StoreScope, key: string): Promise<GenJob | n
 
 function nextKeys(storeScope: StoreScope, key: string): string[] | null {
   const b = book();
-  if (!sameActor(b.retired.get(key), storeScope)) return null;
+  const inMemory = sameActor(b.retired.get(key), storeScope);
+  const first = (inMemory ? b.next.get(key) : undefined) ?? persistedRetiredBy(storeScope, key);
+  if (!inMemory && !first) return null;
   const seen = new Set([key]), out: string[] = [];
-  for (let k = b.next.get(key); k && !seen.has(k); k = b.next.get(k)) { seen.add(k); out.push(k); }
+  for (let k: string | null = first; k && !seen.has(k); ) {
+    seen.add(k); out.push(k);
+    k = b.next.get(k) ?? persistedRetiredBy(storeScope, k);
+  }
   return out;
 }
 
@@ -235,16 +254,24 @@ export function jobForApprovalKey(storeScope: StoreScope, key: string): GenJob |
 }
 
 export function approvalKeysBefore(storeScope: StoreScope, key: string): string[] {
-  const b = book(), prev = new Map<string, string>(), out: string[] = [];
+  const b = book(), prev = new Map<string, string>(), out: string[] = [], seen = new Set([key]);
   for (const [old, later] of b.next) prev.set(later, old);
-  for (let k = prev.get(key); k && !out.includes(k) && k !== key; k = prev.get(k)) if (sameActor(b.retired.get(k), storeScope)) out.push(k);
+  const priorOf = (k: string): string | null => {
+    const hit = prev.get(k);
+    if (hit && sameActor(b.retired.get(hit), storeScope)) return hit;
+    try {
+      const rec = findApprovalRetiredBy<Quote>(getStore(storeScope), k);
+      return rec && sameActor(rec.quote, storeScope) ? rec.key : null;
+    } catch { return null; }
+  };
+  for (let k = priorOf(key); k && !seen.has(k); k = priorOf(k)) { seen.add(k); out.push(k); }
   return out;
 }
 
 function retire(storeScope: StoreScope, key: string) {
   const b = book(), old = scopeOf(key, storeScope);
   if (old?.starting || agentStore(storeScope).findJobByApprovalKey(key)) throw err(409, "This estimate already made a picture. Ask for a new estimate.");
-  if (sameActor(b.retired.get(key), storeScope)) throw err(409, "This estimate was already priced again in another place. Ask for a new estimate.");
+  if (sameActor(b.retired.get(key), storeScope) || persistedRetiredBy(storeScope, key)) throw err(409, "This estimate was already priced again in another place. Ask for a new estimate.");
   if (!old) throw err(409, "This estimate expired. Ask for a new one in the chat.");
   b.retired.set(key, storeScope); trim(b.retired);
   return { old, release: () => b.retired.delete(key) };
@@ -300,13 +327,16 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
       width: priced.width ?? null, height: priced.height ?? null, credits: priced.credits, canvasId, frameId,
       state: target?.state ?? null, authority: run ? "run" : "owner", levelNamed,
     };
-    approvals.set(key, { ...quote, starting: null });
+    const expiresAtMs = Date.now() + APPROVAL_TTL_MS, expiresAt = new Date(expiresAtMs).toISOString();
+    const store = getStore(storeScope);
+    store.transaction(() => {
+      saveApprovalRecord(store, { key, quote, expiresAt });
+      if (replaces && !retireApprovalRecord(store, replaces, key)) {
+        throw err(409, "This estimate was already priced again in another place. Ask for a new estimate.");
+      }
+    });
+    approvals.set(key, { ...quote, expiresAt: expiresAtMs, starting: null });
     trim(approvals, (a) => a.starting !== null);
-    try {
-      const store = getStore(storeScope);
-      saveApprovalRecord(store, { key, quote, expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString() });
-      if (replaces) retireApprovalRecord(store, replaces, key);
-    } catch {}
     if (replaces) { book().next.set(replaces, key); trim(book().next); }
     const estimate: GenEstimate = { ...priced, approvalKey: key, issuedAt: Date.now() };
     run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args, choice, estimate, levelNamed) });
@@ -338,6 +368,13 @@ function approvalMismatch(a: GenApproval, e: GenEstimate): string | null {
 interface Claim { key: string; quote: Quote; slot: string | null; }
 type Submission = { choice: GenChoice; sources: ResolvedSource[]; runId?: string; stillApproved?: () => boolean; cleanup?: () => Promise<void>; };
 
+function settleOrphanedInitiated(storeScope: StoreScope, job: GenJob): GenJob {
+  if (job.status !== "initiated" || job.providerJobId || agentGlobals().jobs.has(job.id)) return job;
+  const failed = recordJobFailure(storeScope, job.id, "internal", { refund: true, frameId: job.frameId });
+  if (failed?.canvasId && !failed.frameId) void canvasWrite(failed.canvasId, (doc) => setGenerationStatus(doc, failed.id, "failure", "internal", SERVER));
+  return failed ?? job;
+}
+
 export async function startJob(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions): Promise<GenJob> {
   recoverOpenJobs(storeScope);
   const key = req.approved?.key ?? null;
@@ -348,16 +385,21 @@ export async function startJob(storeScope: StoreScope, req: GenerateRequest, opt
   const a = scopeOf(key, storeScope);
   if (a?.starting) return a.starting;
   const prior = agentStore(storeScope).findJobByApprovalKey(key);
-  if (prior) return prior;
+  if (prior) return settleOrphanedInitiated(storeScope, prior);
+  if (book().retired.has(key) || persistedRetiredBy(storeScope, key)) throw err(409, "this estimate was priced again; run the new one", "estimate_changed");
   if (!a) throw err(409, "this estimate has expired; check the price again", "estimate_changed");
-  if (book().retired.has(key)) throw err(409, "this estimate was priced again; run the new one", "estimate_changed");
   const moved = quoteMismatch(a, req);
   if (moved) throw changed(`${moved} is not what this estimate priced`);
   const slot = a.canvasId && a.frameId ? slotOf(a.canvasId, a.frameId) : null;
   if (slot) { refuseBusySlot(a.canvasId!, a.frameId!); book().slots.add(slot); }
   const started = startClaimed(storeScope, req, opts, { key, quote: a, slot });
   a.starting = started;
-  try { return await started; } catch (e) { if (slot) book().slots.delete(slot); throw e; } finally { a.starting = null; }
+  try {
+    const result = await started;
+    if (slot && !agentGlobals().jobs.has(result.id)) book().slots.delete(slot);
+    return result;
+  } catch (e) { if (slot) book().slots.delete(slot); throw e; }
+  finally { a.starting = null; }
 }
 
 async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, claim: Claim | null): Promise<GenJob> {
@@ -433,19 +475,22 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
         opts.onReserve?.(job);
         return null;
       });
-      if (existing) return existing;
+      if (existing) return settleOrphanedInitiated(storeScope, existing);
 
       if (req.canvas && !frameId) {
         const node = placedSize({ cache: { title: "", cover: null, ...size } }), canvas = req.canvas;
         const x = canvas.x !== undefined && canvas.align === "left" ? canvas.x + node.width / 2 : canvas.x;
         try {
           job.nodeId = await withJobPeer(storeScope, canvas.canvasId, job.id, (doc) => placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...node, x, y: canvas.y }, origin));
+          store.putJob(job);
         } catch {
-          store.refundSpend(job.id); store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
+          const placed = job.nodeId !== null;
+          try { recordJobFailure(storeScope, job.id, "internal", { refund: true }); } catch {}
           void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
-          throw err(503, "the canvas sync server is not reachable; nothing was spent", "internal");
+          throw placed
+            ? err(500, "internal error", "internal")
+            : err(503, "the canvas sync server is not reachable; nothing was spent", "internal");
         }
-        store.putJob(job);
       }
 
       if (run) { if (job.provider !== "mock") run.sourceItemIds.add(job.itemId); run.push({ type: "generation", job }); }
@@ -472,7 +517,10 @@ function trackJob(storeScope: StoreScope, job: GenJob, context: GenerationFollow
   if (slot) book().slots.add(slot);
   const done = Promise.resolve().then(() => finish(storeScope, job, context, submission))
     .catch((e) => console.warn("[generate] background job failed:", e instanceof Error ? e.name : "error"))
-    .finally(async () => { await submission?.cleanup?.(); if (g.jobs.get(job.id) === done) { g.jobs.delete(job.id); if (slot) book().slots.delete(slot); } });
+    .finally(async () => {
+      try { await submission?.cleanup?.(); } catch {}
+      if (g.jobs.get(job.id) === done) { g.jobs.delete(job.id); if (slot) book().slots.delete(slot); }
+    });
   g.jobs.set(job.id, done);
 }
 

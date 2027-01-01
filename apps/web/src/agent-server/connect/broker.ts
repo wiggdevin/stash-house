@@ -9,7 +9,7 @@ import { bearerHash, chainGate, ConnectError, globalState, makeToken, newId, own
 
 export { ConnectError };
 
-const DAY = 24 * 60 * 60_000, JOB_TTL = 15 * 60_000, MINUTE = 60_000, MAKER_WINDOW = 15 * MINUTE;
+const DAY = 24 * 60 * 60_000, JOB_TTL = 15 * 60_000, DELIVERY_LEASE_MS = 10_000, MINUTE = 60_000, MAKER_WINDOW = 15 * MINUTE;
 const HEX32 = z.string().regex(/^[a-f0-9]{32}$/), ACTIVE_JOB = new Set(["queued", "awaiting", "running"]);
 export const CANVAS_MCP_SITE_TOOLS = ["build_site", "read_site", "change_site", "rebuild_site_section"] as const satisfies readonly AgentToolName[];
 export const CONNECT_TOOLS = [
@@ -34,7 +34,7 @@ export const WORKER = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("finish"), jobId: HEX32, ok: z.boolean(), text: z.string().max(32000) }),
 ]);
 
-type Job = { id: string; message: string; status: "queued" | "awaiting" | "running" | "done" | "error" | "cancelled"; text: string; expires: number; runHash?: string };
+type Job = { id: string; message: string; status: "queued" | "awaiting" | "running" | "done" | "error" | "cancelled"; text: string; expires: number; deliveredAt?: number; runHash?: string };
 const makerKeys = ["siteBuilds", "siteEdits", "nodes"] as const;
 const freshUsage = () => ({ requests: [] as number[], calls: [] as number[], views: [] as number[], siteBuilds: [] as number[], siteEdits: [] as number[], nodes: [] as number[] });
 type Usage = ReturnType<typeof freshUsage>;
@@ -72,7 +72,7 @@ function sweep() {
   const now = Date.now();
   for (const [cid, c] of connections()) {
     if (c.expires <= now) { connections().delete(cid); endConnection(c, "expired"); forgetLive(c); continue; }
-    if (c.job && c.job.expires <= now && ACTIVE_JOB.has(c.job.status)) { endConnection(c, "expired"); c.job.status = "error"; c.job.text = "Connection request expired."; delete c.job.runHash; }
+    if (c.job && c.job.expires <= now && ACTIVE_JOB.has(c.job.status)) { endConnection(c, "expired"); c.job.status = "error"; c.job.text = "Connection request expired."; delete c.job.deliveredAt; delete c.job.runHash; }
   }
 }
 
@@ -150,7 +150,7 @@ export function manage(owner: string, input: z.infer<typeof MANAGE>) {
   }
   if (input.action === "revoke") { connections().delete(c.id); endConnection(c, "cancelled"); forgetLive(c); return { revoked: true }; }
   if (input.action === "cancel") {
-    if (c.job && ACTIVE_JOB.has(c.job.status)) { endConnection(c, "cancelled"); c.job.status = "cancelled"; delete c.job.runHash; }
+    if (c.job && ACTIVE_JOB.has(c.job.status)) { endConnection(c, "cancelled"); c.job.status = "cancelled"; delete c.job.deliveredAt; delete c.job.runHash; }
     return { connection: publicConnection(c) };
   }
   if (c.kind !== "companion") throw new ConnectError(400, "Choose a companion connection");
@@ -172,25 +172,28 @@ export function authenticate(req: Request, kind: "mcp" | "companion" | "observer
 }
 
 export function work(c: Connection, input: z.infer<typeof WORKER>) {
-  c.lastSeen = Date.now();
+  const now = Date.now();
+  c.lastSeen = now;
   const job = c.job;
   if (input.action === "poll") {
-    if (job?.status !== "queued") return { job: null };
+    const redeliverable = job?.status === "awaiting" && (job.deliveredAt === undefined || now - job.deliveredAt >= DELIVERY_LEASE_MS);
+    if (job?.status !== "queued" && !redeliverable) return { job: null };
     job.status = "awaiting";
+    job.deliveredAt = now;
     return { job: { id: job.id, message: job.message, scope: c.scope, history: c.history } };
   }
   if (input.action === "status") return { active: job?.id === input.jobId && job.status === "running" };
   if (!job || job.id !== input.jobId || (job.status !== "awaiting" && job.status !== "running")) throw new ConnectError(409, "Request is no longer active");
   if (input.action === "approve") {
     if (job.status !== "awaiting") throw new ConnectError(409, "Request already approved");
-    const token = makeToken(); job.status = "running"; job.runHash = sha256(token);
+    const token = makeToken(); job.status = "running"; delete job.deliveredAt; job.runHash = sha256(token);
     c.reports = 0; c.usage = freshUsage(); c.budget = { generations: 0, removals: 0, maker: {} };
     record((log) => log.start({ id: job.id, scope: scopeKey(c.scope), driver: input.driver ?? "companion", model: input.model ?? "unknown", door: "companion" }));
     return { token };
   }
   if (input.ok && job.status !== "running") throw new ConnectError(409, "Request has not been approved");
   record((log) => log.finish(job.id, input.ok ? "finished" : "error"));
-  delete job.runHash; job.status = input.ok ? "done" : "error"; job.text = input.text;
+  delete job.deliveredAt; delete job.runHash; job.status = input.ok ? "done" : "error"; job.text = input.text;
   return { ok: true };
 }
 
