@@ -20,7 +20,7 @@ const TOK = "shx_" + "a".repeat(43);
 
 // --- API guards, fitMeta, coverPath, Client ---
 test("api: response guards (pairStart, pairToken, recent)", () => {
-  const ps = { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "http://127.0.0.1:5356/connect-extension", expiresAt: "2027-01-01T00:00:00Z" };
+  const ps = { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "http://127.0.0.1:5356/connect-extension", expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() };
   assert.equal(asPairStart(ps).userCode, "ABCD-EF23");
   assert.throws(() => asPairStart({ ...ps, userCode: "<b>hi</b>" }));
   assert.throws(() => asPairStart(null));
@@ -382,7 +382,7 @@ test("tab-guard: rejects inactive/switched/navigated/reloaded tabs and races reg
 
 // --- Pairing queue & Hover permission release ---
 test("pairing: serial queue revokes/drops tokens collected during Cancel", async () => {
-  const T: PairToken = { token: "ext_secret", tokenId: "t1", expiresAt: "2027-01-01T00:00:00.000Z" };
+  const T: PairToken = { token: "ext_secret", tokenId: "t1", expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() };
   const fake = () => {
     const log: string[] = [], state = { pair: { pairId: "p1" } as { pairId: string } | null, token: null as PairToken | null };
     let answer!: (v: PairToken | null | "closed") => void;

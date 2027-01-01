@@ -18,10 +18,11 @@ export const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x
 export const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64");
 export const json = (b: object, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
 export const pngRes = () => new Response(PNG, { headers: { "content-type": "image/png" } });
-export const tokenBody = (token = TOKEN_2, tokenId = "t2") => ({ token, tokenId, scopes: [], expiresAt: "2027-01-01T00:00:00Z" });
-export const paired = (server: string, extra: object = {}) => ({ serverUrl: server, token: TOKEN, tokenId: "t1", expiresAt: "2027-01-01T00:00:00Z", tokenOrigin: server, ...extra });
-export const pairedOld = (server: string | undefined, extra: object = {}) => ({ ...(server ? { serverUrl: server } : {}), token: TOKEN, tokenId: "t1", expiresAt: "2027-01-01T00:00:00Z", ...extra });
-export const pending = (origin: string, extra: object = {}) => ({ pairId: "pr_1", verifier: "v".repeat(43), userCode: "ABCD-EF23", expiresAt: "2027-01-01T00:00:00Z", origin, ...extra });
+export const FUTURE_EXPIRES = new Date(Date.now() + 365 * 86_400_000).toISOString();
+export const tokenBody = (token = TOKEN_2, tokenId = "t2") => ({ token, tokenId, scopes: [], expiresAt: FUTURE_EXPIRES });
+export const paired = (server: string, extra: object = {}) => ({ serverUrl: server, token: TOKEN, tokenId: "t1", expiresAt: FUTURE_EXPIRES, tokenOrigin: server, ...extra });
+export const pairedOld = (server: string | undefined, extra: object = {}) => ({ ...(server ? { serverUrl: server } : {}), token: TOKEN, tokenId: "t1", expiresAt: FUTURE_EXPIRES, ...extra });
+export const pending = (origin: string, extra: object = {}) => ({ pairId: "pr_1", verifier: "v".repeat(43), userCode: "ABCD-EF23", expiresAt: FUTURE_EXPIRES, origin, ...extra });
 
 export function gate<T = void>() { let open!: (v: T) => void; return { wait: new Promise<T>((r) => (open = r)), open }; }
 export const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -203,9 +204,9 @@ export async function worker(opts: WorkerOpts = {}) {
       log.push(`${init.method ?? "GET"} ${url}${auth}`);
       const own = await api.fn?.(u, init);
       if (own) return own;
-      if (u.pathname === "/api/ext/pair/start") return json({ pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: `${u.origin}/connect-extension`, expiresAt: "2027-01-01T00:00:00Z" });
+      if (u.pathname === "/api/ext/pair/start") return json({ pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: `${u.origin}/connect-extension`, expiresAt: FUTURE_EXPIRES });
       if (u.pathname === "/api/ext/pair/poll") return json({ status: "pending" }, 202);
-      if (u.pathname === "/api/ext/me") return json({ expiresAt: "2027-01-01T00:00:00Z" });
+      if (u.pathname === "/api/ext/me") return json({ expiresAt: FUTURE_EXPIRES });
       if (u.pathname === "/api/ext/boards") return json({ boards: [{ id: "b1", title: "Board", count: 1 }] });
       if (u.pathname === "/api/ext/saves") {
         if (init.body instanceof FormData) posts.push({ url, meta: JSON.parse(String(init.body.get("meta"))), file: init.body.get("file") as Blob | null });
