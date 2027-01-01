@@ -57,7 +57,7 @@ Invariants:
 ## Layout
 
 The web application lives in `apps/web`, sync in `apps/sync`, and the browser extension in
-`apps/extension`. Shared code lives in `packages/{schema,data,doc,agent,maker}`.
+`apps/extension`. Shared code lives in `packages/{schema,data,doc,agent,maker,scene}`.
 Keep library, canvas and agent UI changes in their respective folders and test the matching packages.
 
 ## Model routing (project rule, owner 2026-12-11; Astra replaces Sol the same day)
@@ -70,7 +70,7 @@ Approved release operations always belong to the local lead.
 
 | Job | Model | How |
 |---|---|---|
-| Coordinator for plans, briefs and handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
+| Coordinator for plans, briefs and handoffs | Fable (`fable`) | the session itself |
 | Planning help: a second plan or a critique of the lead's plan before a non-trivial build | GPT Astra 6.3, effort high | `codex` |
 | Design: look, layout, motion, UI rounds, and the UI code for them | GPT Astra 6.3 `gpt-6.3-astra`, effort high | `codex` |
 | Builders: features, fix batches, kits, previews | Opus 5.6 `claude-opus-5-6` | `claudeAgent` |

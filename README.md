@@ -50,11 +50,12 @@ the Made board (`/b/made`), and each item page lists what it was made from.
   headline and call to action, then choose a layout and a library font. Press Compose ad, then Export PNG or
   Save to Made.
 - **Site:** New frame, then Site (desktop, tablet or phone), then Start site. Press Build to build from the frames.
-  Open the workspace to see the desktop, tablet and phone frames. Click text in the preview, then edit it in the
-  inspector, or ask the chat to "change this". Each edit adds a version, and Step back undoes one. Export writes a
-  folder that opens from file://. Save to Made saves a page shot.
+  Double-click the site frame on the canvas to pick elements directly, or use the compact right-hand panel for quick actions (**Open workspace**, **Step back**, **Export**, **More**) and collapsible **Plan & style** / **Versions** disclosures. **Open workspace** opens the full site viewer (`/makes/site/<id>`) with a single-row device switcher (`All devices`, `Desktop`, `Tablet`, `Phone`), click-and-drag region selection, and embedded `Chat | Details` side panel. Each edit adds a version, and Step back undoes one. Export writes a folder that opens from `file://`. Save to Made saves a page shot.
 - **Clip:** New frame, then Clip, then Create clip. Choose From this frame or From tray picks. Set the segment
   lengths, then press Render MP4 (needs ffmpeg) and Save to Made.
+- **Motion Studio (`/motion`):** Author, preview, measure and export motion pieces directly from the library (loopback only; blocked on remote tailnet origin by design).
+- **Inspiration (`/inspiration`):** Browse and collect visual references in a tight gallery and send picks straight to a canvas.
+- **Canvas controls:** Drag the 4-edge canvas rail to any edge (or collapse it), scrub the zoom percentage, drag cards/groups/expanded site frames by their titles, undo/redo with `Cmd+Z` / `Cmd+Shift+Z`, and press `C` (or the Comment button) to click-and-drag multi-note region annotations into the chat batch queue.
 - **Chat:** open the agent chat on a canvas. It runs through the Claude CLI on your subscription and can create
   frames, add text, build and edit sites, make clips and compose ads. Image generation runs only when you allow it.
 - **Filters:** the pill row on the library. Use the menu to add a filter, rename, move, hide or delete one. The
@@ -87,9 +88,13 @@ A failed run does not retry through a paid provider.
 | `packages/schema` | Item union (13 kinds), mapping, canvas spec, API contract |
 | `packages/data` | Read-only library adapter, media resolver, SQLite user store |
 | `packages/doc` | Canvas Y.Doc schema and ops |
+| `packages/agent` | Agent tool definitions, MCP server, and runner helpers |
+| `packages/maker` | Site, ad, brand kit, clip, recipe, and motion builders |
+| `packages/scene` | Stage scene, clock, checks, edits, and AR export (`@stash/scene`) |
 | `apps/sync` | Hocuspocus sync server |
 | `apps/web` | Next 16 app |
-| `CLAUDE.md` | Development workflow and ownership |
+| `apps/extension` | Browser Saver extension |
+| `CLAUDE.md` | Development workflow and ownership (`AGENTS.md` symlinks here) |
 | `architecture/design-tokens.md` | Design guidance |
 | `architecture/` | Engineering notes and verification |
 
