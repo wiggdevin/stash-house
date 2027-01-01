@@ -244,42 +244,45 @@ const svgRefused = () => new MediaError(SVG_REFUSED, true);
 type SvgSource = { index: number; hash: number } | { text: string };
 async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, signal?: AbortSignal): Promise<{ blob: Blob; w: number; h: number }> {
   const prev = svgTail;
-  let release!: () => void, timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, acquired = false;
-  let done: Promise<{ blob: Blob; w: number; h: number }> | undefined;
+  let release!: () => void, timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
+  let acquired = false, abandoned = false, timedOut = false;
+  let work: Promise<{ blob: Blob; w: number; h: number }> | undefined;
   svgTail = new Promise<void>((r) => (release = r));
-  const cancelled = new Promise<never>((_, rej) => { onAbort = () => rej(new MediaError("Cancelled: a newer scan", true)); if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true }); });
+  const cancelled = new Promise<never>((_, rej) => {
+    onAbort = () => { abandoned = true; rej(new MediaError("Cancelled: a newer scan", true)); };
+    if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true });
+  });
   cancelled.catch(noop);
   try {
     await Promise.race([prev, cancelled]);
     acquired = true;
     const late = new Promise<never>((_, rej) => {
-      timer = setTimeout(() => rej(svgRefused()), 5000);
+      timer = setTimeout(() => { timedOut = true; abandoned = true; rej(svgRefused()); }, 5000);
       (timer as { unref?: () => void }).unref?.();
     });
-    const work = drawSvg(t, source, size);
+    work = drawSvg(t, source, size, () => abandoned);
     late.catch(noop); work.catch(noop);
-    done = Promise.race([work, late]);
-    done.catch(noop);
-    return await Promise.race([done, cancelled]);
+    return await Promise.race([work, late, cancelled]);
   } finally {
+    clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
-    const finish = () => { clearTimeout(timer); release(); };
-    if (done) {
-      void done.then(finish, finish);
-    } else {
-      clearTimeout(timer);
-      if (acquired) release(); else void prev.then(release, release);
-    }
+    if (timedOut) release();
+    else if (work) void work.then(release, release);
+    else if (acquired) release();
+    else void prev.then(release, release);
   }
 }
-async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }) {
+async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, isAbandoned: () => boolean) {
+  if (isAbandoned()) throw svgRefused();
   const got = await execAt(t, rebuildSvg, "text" in source ? [-1, 0, source.text] : [source.index, source.hash, null]);
+  if (isAbandoned()) throw svgRefused();
   if (!got) throw new MediaError("Could not read the SVG: scan again", true);
   if ("error" in got) throw new MediaError(got.error, true);
   if ("refused" in got || svgRefusal(got.svg) || !(got.w > 0 && got.h > 0) || got.w > SVG_MAX_SIDE || got.h > SVG_MAX_SIDE) throw svgRefused();
   const want = size(got.w, got.h);
   if (want.w > 2048 || want.h > 2048) throw svgRefused();
   const png = await execAt(t, svgToPng, [got.svg, want.w, want.h]);
+  if (isAbandoned()) throw svgRefused();
   if (!png || "error" in png) throw new MediaError(png?.error ?? "Could not draw the SVG", true);
   if (typeof png.b64 !== "string" || png.b64.length > Math.ceil(PNG_MAX_BYTES / 3) * 4) throw svgRefused();
   const buf = fromBase64(png.b64), dims = imageSize(buf);

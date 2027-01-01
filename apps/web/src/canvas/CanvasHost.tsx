@@ -580,34 +580,53 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (!item) throw new Error(`item ${n.itemId} is not loaded`);
     setItemParts(doc, n.id, item.canvas.parts, origin);
   }, [doc]);
-  const explodeNode = useCallback(async (id: string) => {
-    const n = byId.get(id);
-    if (!doc || !n) return;
+  const explodeNode = useCallback(async (id: string, workingSel?: { ids: string[] }) => {
+    if (!doc) return false;
+    const raw = artboards(doc).get(id)?.toJSON() as ItemNode | undefined;
+    const n = raw?.type === "item" ? raw : byId.get(id);
+    if (!n) return false;
     try {
       const item = await queryClient.fetchQuery({ queryKey: itemQueryKey(n.itemId), queryFn: () => fetchItem(n.itemId) });
-      if (docRef.current !== doc || !artboards(doc).has(id)) return;
-      if (artboards(doc).get(id)!.get("itemId") !== n.itemId) return setError("Explode: The item changed while loading. Try again.");
-      if (cbRef.current.held()) return setError(`Explode ${HELD_NOTICE}`);
-      run("Explode", () => { ensureParts(n, item, LOCAL); setSelected(ops.explode(doc, id, LOCAL, partRatios(item))); });
-    } catch (e) { if (docRef.current === doc) setError(`Explode: ${errMsg(e)}`); }
+      if (docRef.current !== doc || !artboards(doc).has(id)) return false;
+      if (artboards(doc).get(id)!.get("itemId") !== n.itemId) { setError("Explode: The item changed while loading. Try again."); return false; }
+      if (cbRef.current.held()) { setError(`Explode ${HELD_NOTICE}`); return false; }
+      let created: string[] = [];
+      run("Explode", () => {
+        ensureParts(n, item, LOCAL);
+        created = ops.explode(doc, id, LOCAL, partRatios(item));
+        setSelected(created);
+        if (workingSel) workingSel.ids = [...created];
+      });
+      return created.length > 0;
+    } catch (e) { if (docRef.current === doc) setError(`Explode: ${errMsg(e)}`); return false; }
   }, [byId, doc, ensureParts, queryClient, run]);
 
-  const detachPart = async (n: ItemNode) => {
-    if (!doc || refuseHeld("Detach")) return;
+  const detachPart = async (n: ItemNode, workingSel?: { ids: string[] }) => {
+    if (!doc || refuseHeld("Detach")) return false;
     const was = artboards(doc).get(n.id);
     try {
       const item = (await fetchItems([n.itemId])).get(n.itemId) ?? null;
-      if (!live()) return;
+      if (!live()) return false;
       const cur = artboards(doc).get(n.id), now = cur?.toJSON() as ItemNode | undefined;
-      if (!cur || cur !== was || now?.type !== "item" || now.part == null || now.detachedFrom || now.parentId == null)
-        return setError("Detach: someone else changed this part meanwhile; nothing was detached");
-      if (cbRef.current.held()) return setError(`Detach ${HELD_NOTICE}`);
-      if (!item) return setError(`Detach: ${n.cache.title || "this item"} is no longer in the library`);
+      if (!cur || cur !== was || now?.type !== "item" || now.part == null || now.detachedFrom || now.parentId == null) {
+        setError("Detach: someone else changed this part meanwhile; nothing was detached");
+        return false;
+      }
+      if (cbRef.current.held()) { setError(`Detach ${HELD_NOTICE}`); return false; }
+      if (!item) { setError(`Detach: ${n.cache.title || "this item"} is no longer in the library`); return false; }
       const copy = partSnapshot(item, now.part);
-      if (SNAPSHOT_PARTS.has(partBase(now.part)) && !PartSnapshotSchema.safeParse(copy).success)
-        return setError(`Detach: its ${partCaptionText(partCaption(null, now.part)).toLowerCase()} is no longer in ${n.cache.title || "this item"}, or is too large to keep; nothing was detached`);
-      run("Detach", () => setSelected([ops.detach(doc, n.id, LOCAL, copy)]));
-    } catch (e) { if (docRef.current === doc) setError(`Detach: ${errMsg(e)}`); }
+      if (SNAPSHOT_PARTS.has(partBase(now.part)) && !PartSnapshotSchema.safeParse(copy).success) {
+        setError(`Detach: its ${partCaptionText(partCaption(null, now.part)).toLowerCase()} is no longer in ${n.cache.title || "this item"}, or is too large to keep; nothing was detached`);
+        return false;
+      }
+      let detachedId: string | null = null;
+      run("Detach", () => {
+        detachedId = ops.detach(doc, n.id, LOCAL, copy);
+        setSelected([detachedId]);
+        if (workingSel) workingSel.ids = [detachedId];
+      });
+      return detachedId !== null;
+    } catch (e) { if (docRef.current === doc) setError(`Detach: ${errMsg(e)}`); return false; }
   };
 
   // ---------- window.stash agent API ----------
@@ -1461,8 +1480,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
 
   // ---------- declarative chrome actions & client-command receiver ----------
-  const pinWidget = (title: string, artifactId: string, props?: Record<string, unknown>) => {
+  const pinWidget = (title: string, artifactId: string, props?: Record<string, unknown>, ids: readonly string[] = sel) => {
     if (!doc || refuseHeld("Pin widget")) return null;
+    const liveState = readLiveDoc(doc);
+    const targetFrame = liveState ? liveState.frameFor(ids) : frameOf([...ids]);
     let id: string | null = null;
     run("Pin widget", () => {
       const at = viewCentre();
@@ -1472,7 +1493,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         props,
         x: at.x,
         y: at.y,
-        targetIds: activeFrame ? [activeFrame.id] : [],
+        targetIds: targetFrame ? [targetFrame.id] : [],
       }, LOCAL);
       setSelected([id]);
     });
@@ -1529,22 +1550,26 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           (typeof args?.makeType === "string" ? args.makeType : "board") as Parameters<typeof newFrame>[1],
           typeof args?.presetId === "string" ? args.presetId : "board-free",
         );
-        if (id && workingSel) workingSel.ids = [id];
+        if (!id) return false;
+        if (workingSel) workingSel.ids = [id];
         return true;
       }
       case "add-note": {
         const id = createCard("note");
-        if (id && workingSel) workingSel.ids = [id];
+        if (!id) return false;
+        if (workingSel) workingSel.ids = [id];
         return true;
       }
       case "add-checklist": {
         const id = createCard("checklist");
-        if (id && workingSel) workingSel.ids = [id];
+        if (!id) return false;
+        if (workingSel) workingSel.ids = [id];
         return true;
       }
       case "create-card": {
         const id = createCard(args?.cardKind === "checklist" ? "checklist" : "note");
-        if (id && workingSel) workingSel.ids = [id];
+        if (!id) return false;
+        if (workingSel) workingSel.ids = [id];
         return true;
       }
       case "recipe": {
@@ -1584,15 +1609,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return true;
       case "explode": {
         const id = typeof args?.nodeId === "string" ? args.nodeId : activeOne?.id;
-        if (id && !refuseHeld("Explode")) await explodeNode(id);
-        return true;
+        if (!id || refuseHeld("Explode")) return false;
+        return await explodeNode(id, workingSel);
       }
       case "detach": {
         const target = typeof args?.nodeId === "string"
           ? (liveState ? liveState.itemById.get(args.nodeId) : byId.get(args.nodeId))
           : activeOne;
-        if (target) await detachPart(target);
-        return true;
+        if (!target) return false;
+        return await detachPart(target, workingSel);
       }
       case "motion":
         await makeMotion(activeSel, workingSel);
@@ -1659,16 +1684,18 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : typeof args?.text === "string" ? args.text : "");
         return true;
       case "widget":
-      case "pin-widget":
-        if (typeof args?.artifactId === "string" && args.artifactId) {
-          const id = pinWidget(
-            typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
-            args.artifactId,
-            typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
-          );
-          if (id && workingSel) workingSel.ids = [id];
-        }
+      case "pin-widget": {
+        if (typeof args?.artifactId !== "string" || !args.artifactId) return false;
+        const id = pinWidget(
+          typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
+          args.artifactId,
+          typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
+          activeSel,
+        );
+        if (!id) return false;
+        if (workingSel) workingSel.ids = [id];
         return true;
+      }
       case "restore-toolbar":
       case "reset-chrome":
         await canvasChrome.resetChrome();
@@ -1706,8 +1733,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return true;
       }
       if (tool.action.kind === "widget") {
-        const id = pinWidget(tool.name, tool.action.artifactId);
-        if (id) nextSel.ids = [id];
+        const id = pinWidget(tool.name, tool.action.artifactId, undefined, nextSel.ids);
+        if (!id) return false;
+        nextSel.ids = [id];
         return true;
       }
       for (const macroStep of tool.action.steps) {
@@ -1715,7 +1743,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (ran) continue;
         const cmdNorm = normalizeBuiltInRef(macroStep.command);
         if (cmdNorm === "client-command" || cmdNorm === "command") return false;
-        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
+        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command && t.action.kind !== "builtin");
         if (!nested) return false;
         if (visited.has(nested.id)) continue;
         if (!(await runChromeTool(nested, visited, nextSel))) return false;

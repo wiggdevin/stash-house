@@ -1425,6 +1425,85 @@ const BASE_SANDBOX_CSS = `*,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;overscroll-behavior-x:none;width:100%;min-height:100%;background:#111113;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
 #stash-root{width:100%;min-height:100%;padding:12px}`;
 
+const HTML_TEMPLATE_PLACEHOLDER = /\{\{\s*[A-Za-z0-9_.-]+\s*\}\}/;
+
+function buildHtmlTemplateBindingScript(rawTemplateHtml: string): string {
+  return `(function(rawTpl){
+  var root = document.getElementById("stash-root");
+  if (!root || !window.stashWidget || typeof window.stashWidget.onProps !== "function") return;
+  var RE = /\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}/g;
+  function readPath(obj, path) {
+    var parts = path.split("."), cur = obj;
+    for (var i = 0; i < parts.length; i++) {
+      var k = parts[i];
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return "";
+      if (cur == null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, k)) return "";
+      cur = cur[k];
+    }
+    if (cur == null) return "";
+    if (typeof cur === "object") { try { return JSON.stringify(cur); } catch (_) { return ""; } }
+    return String(cur);
+  }
+  function interp(str, props) {
+    return String(str).replace(RE, function(_, path) { return readPath(props, path); });
+  }
+  var tpl = document.createElement("template");
+  tpl.innerHTML = rawTpl;
+  var bindings = [];
+  function walk(tParent, lParent) {
+    var tKids = tParent.childNodes;
+    var lIdx = 0;
+    for (var i = 0; i < tKids.length; i++) {
+      var tn = tKids[i];
+      var ln = lParent.childNodes[lIdx];
+      if (tn.nodeType === 3) {
+        var tv = tn.nodeValue || "";
+        if (RE.test(tv)) {
+          RE.lastIndex = 0;
+          if (!ln || ln.nodeType !== 3) {
+            ln = document.createTextNode(interp(tv, window.STASH_PROPS || {}));
+            lParent.insertBefore(ln, lParent.childNodes[lIdx] || null);
+          }
+          bindings.push({ kind: "text", node: ln, tpl: tv });
+        }
+        if (ln && ln.nodeType === 3) lIdx++;
+      } else if (tn.nodeType === 1) {
+        while (ln && ln.nodeType !== 1) { lIdx++; ln = lParent.childNodes[lIdx]; }
+        if (!ln || ln.tagName !== tn.tagName) continue;
+        lIdx++;
+        if (tn.tagName === "SCRIPT" || tn.tagName === "STYLE") continue;
+        for (var a = 0; a < tn.attributes.length; a++) {
+          var attr = tn.attributes[a];
+          if (/^on/i.test(attr.name) || /^(href|src|srcdoc|action|formaction|xlink:href)$/i.test(attr.name)) continue;
+          if (RE.test(attr.value)) {
+            RE.lastIndex = 0;
+            bindings.push({ kind: "attr", node: ln, name: attr.name, tpl: attr.value });
+          }
+        }
+        walk(tn, ln);
+      } else if (ln && ln.nodeType === tn.nodeType) {
+        lIdx++;
+      }
+    }
+  }
+  walk(tpl.content, root);
+  if (!bindings.length) return;
+  window.stashWidget.onProps(function(props) {
+    var p = props || {};
+    for (var i = 0; i < bindings.length; i++) {
+      var b = bindings[i];
+      var val = interp(b.tpl, p);
+      if (b.kind === "text") {
+        if (b.node.nodeValue !== val) b.node.nodeValue = val;
+      } else {
+        if (b.node.getAttribute(b.name) !== val) b.node.setAttribute(b.name, val);
+        if (b.name === "value" && "value" in b.node && b.node.value !== val) b.node.value = val;
+      }
+    }
+  });
+})(${safeInlineJson(rawTemplateHtml)});`;
+}
+
 export function buildSandboxSrcDoc(
   artifact: Pick<ComponentArtifact, "id" | "title" | "runtime" | "code" | "css" | "version">,
   props: Record<string, unknown> = {},
@@ -1446,6 +1525,9 @@ export function buildSandboxSrcDoc(
     if (extracted.extraCss) extraCss = `${extraCss}\n${extracted.extraCss}`;
     const renderedHtml = interpolateHtmlTemplate(extracted.bodyHtml, safeProps);
     bodyContent = `<div id="stash-root">${renderedHtml}</div>`;
+    if (HTML_TEMPLATE_PLACEHOLDER.test(extracted.bodyHtml)) {
+      runtimeScript = buildHtmlTemplateBindingScript(extracted.bodyHtml);
+    }
   } else if (artifact.runtime === "declarative") {
     let parsedSpec: unknown = null;
     try {
@@ -1462,7 +1544,12 @@ export function buildSandboxSrcDoc(
 })();`;
     } else {
       const rendered = interpolateHtmlTemplate(artifact.code, safeProps);
-      bodyContent = `<div id="stash-root">${rendered.trim().startsWith("<") ? rendered : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(rendered)}</pre>`}</div>`;
+      const isMarkup = rendered.trim().startsWith("<");
+      bodyContent = `<div id="stash-root">${isMarkup ? rendered : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(rendered)}</pre>`}</div>`;
+      if (HTML_TEMPLATE_PLACEHOLDER.test(artifact.code)) {
+        const rawTpl = isMarkup ? artifact.code : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(artifact.code)}</pre>`;
+        runtimeScript = buildHtmlTemplateBindingScript(rawTpl);
+      }
     }
   } else {
     // "react" runtime: host-transpiled light JSX + inline micro-React runtime (no eval, strict CSP)

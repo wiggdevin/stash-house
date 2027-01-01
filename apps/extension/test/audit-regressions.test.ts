@@ -116,9 +116,9 @@ test("svgPng mutex: aborting a queued thumb render preserves mutual exclusion fo
   assert.equal(maxActive, 1);
 });
 
-test("svgPng mutex: aborting the active render holds the lock until drawSvg settles", async () => {
+test("svgPng mutex: aborting the active render holds the lock past 5s and prevents abandoned svgToPng", async (t) => {
   const firstHold = gate<void>();
-  let active = 0, maxActive = 0, entered = 0;
+  let active = 0, maxActive = 0, entered = 0, svgToPngCalls = 0;
   const okSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>';
   const w = await worker({
     store: paired(LOOP),
@@ -132,23 +132,34 @@ test("svgPng mutex: aborting the active render holds the lock until drawSvg sett
         active--;
         return { svg: okSvg, w: 1, h: 1 };
       },
-      svgToPng: async () => ({ b64: b64(PNG), w: 1, h: 1 }),
+      svgToPng: async () => {
+        svgToPngCalls++;
+        return { b64: b64(PNG), w: 1, h: 1 };
+      },
     },
   });
-  const p1 = "44444444-4444-4444-8444-444444444444";
-  const p2 = "55555555-5555-4555-8555-555555555555";
-  const req1 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:0:1", svg: { index: 0, hash: 1 }, panel: p1, scanId: 1 });
-  await tick(20);
-  const req2 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:1:2", svg: { index: 1, hash: 2 }, panel: p2, scanId: 1 });
-  await tick(20);
-  // Cancel the ACTIVE render (p1): req1 rejects early, but req2 must NOT enter drawSvg until req1's drawSvg finishes.
-  await w.panel({ type: "cancelThumbs", panel: p1, scanId: 2 });
-  await req1;
-  await tick(30);
-  assert.equal(entered, 1);
-  assert.equal(maxActive, 1);
-  firstHold.open();
-  await req2;
-  assert.equal(entered, 2);
-  assert.equal(maxActive, 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const p1 = "44444444-4444-4444-8444-444444444444";
+    const p2 = "55555555-5555-4555-8555-555555555555";
+    const req1 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:0:1", svg: { index: 0, hash: 1 }, panel: p1, scanId: 1 });
+    for (let i = 0; i < 20 && entered < 1; i++) await Promise.resolve();
+    const req2 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:1:2", svg: { index: 1, hash: 2 }, panel: p2, scanId: 1 });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    // Cancel the ACTIVE render (p1), then advance past the 5,000 ms timeout: req2 must STILL wait for req1's drawSvg.
+    await w.panel({ type: "cancelThumbs", panel: p1, scanId: 2 });
+    await req1;
+    t.mock.timers.tick(5100);
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    assert.equal(entered, 1);
+    assert.equal(maxActive, 1);
+    firstHold.open();
+    await req2;
+    assert.equal(entered, 2);
+    assert.equal(maxActive, 1);
+    // Abandoned req1 must never proceed into svgToPng; only req2 calls svgToPng.
+    assert.equal(svgToPngCalls, 1);
+  } finally {
+    t.mock.timers.reset();
+  }
 });

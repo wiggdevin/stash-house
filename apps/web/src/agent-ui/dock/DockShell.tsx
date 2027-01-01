@@ -374,34 +374,36 @@ export function DockShell(props: DockShellProps) {
     requestAnimationFrame(step);
   });
   useBump(closeRequest, () => { if (stateRef.current.pinned) { setInstantExit(true); dispatch({ type: "unpin" }); } apply(dispatch({ type: "close" }), false); });
-  const pendingBatchSubmit = useRef<{ draft: string; notes: CanvasNote[]; target: SendTarget; pictureKeys: number[] } | null>(null);
-  useBump(annotations?.submitRequest ?? 0, () => {
+  const pendingBatchSubmit = useRef<{ draft: string; noteIds: string[]; target: SendTarget; pictureKeys: number[] } | null>(null);
+  const submitAnnotations = () => {
     if (!annotations?.notes.length) return;
     loop.setOpen(false);
     if (imageOpen) closeImage();
     setInstantExit(false);
     dispatch({ type: "open", via: "pointer", thread: true });
     const pictureKeys = pictures.entries.map((p) => p.key);
-    const snapshot = { draft: ctl.draft, notes: [...annotations.notes], target: sendTarget(scope), pictureKeys };
+    const snapshot = { draft: ctl.draft, noteIds: annotations.notes.map((n) => n.id), target: sendTarget(scope), pictureKeys };
     const snapshotPicturesBlocked = pictures.entries.some((p) => pictureKeys.includes(p.key) && !p.id);
     if (sendBlocked(getSession(scope)) || snapshotPicturesBlocked || busy || waiting) {
       pendingBatchSubmit.current = snapshot;
       return;
     }
-    send(snapshot.draft, false, true, snapshot.notes, snapshot.pictureKeys);
-  });
+    send(snapshot.draft, false, true, [...annotations.notes], snapshot.pictureKeys);
+  };
+  useBump(annotations?.submitRequest ?? 0, submitAnnotations);
   useEffect(() => {
     const queued = pendingBatchSubmit.current;
     if (!queued) return;
     const current = sendTarget(scope);
-    if (!annotations?.notes.length || current.epoch !== queued.target.epoch || current.conversationId !== queued.target.conversationId) {
+    const liveNotes = (annotations?.notes ?? []).filter((n) => queued.noteIds.includes(n.id));
+    if (!liveNotes.length || current.epoch !== queued.target.epoch || current.conversationId !== queued.target.conversationId) {
       pendingBatchSubmit.current = null;
       return;
     }
     const queuedPicturesBlocked = pictures.entries.some((p) => queued.pictureKeys.includes(p.key) && !p.id);
     if (blocked || busy || waiting || queuedPicturesBlocked) return;
     pendingBatchSubmit.current = null;
-    send(queued.draft, false, true, queued.notes, queued.pictureKeys);
+    send(queued.draft, false, true, liveNotes, queued.pictureKeys);
   });
   useEffect(() => (hotkey ? onOpenAgentDock(() => { setInstantExit(false); apply(dispatch({ type: "open", via: "key", thread: hasThread() })); }) : undefined), [hotkey, dispatch, apply, hasThread]);
   useLayoutEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
@@ -829,10 +831,7 @@ export function DockShell(props: DockShellProps) {
                                 if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
                                 annotations.arm();
                               }}
-                              onSubmit={() => {
-                                loop.setOpen(false);
-                                send(ctl.draft, false, true);
-                              }}
+                              onSubmit={submitAnnotations}
                             />
                           )}
                           {(point || annotations || !panelTall) && <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 pointer-coarse:[&_select]:min-h-11">

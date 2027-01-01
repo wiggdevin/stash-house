@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { addMakeVersion, buildUserItem, getStore, MakeStore, retireApprovalRecord } from "@stash/data";
+import { addMakeVersion, AgentStore, buildUserItem, getStore, MakeStore, retireApprovalRecord } from "@stash/data";
 import { openRunJournal, readRunJournal } from "@/agent-server/recovery/journal";
 import { manage, resetBrokerForTests, work, type BrokerConnection } from "@/agent-server/connect/broker";
 import { estimateForRequest, startJob } from "@/agent-server/jobs";
@@ -94,10 +94,22 @@ describe("web server audit regressions", () => {
         credits: est.credits,
       },
     };
-    // Simulate concurrent worker retiring approval in DB after pre-check / before reservation tx.
+    // Simulate concurrent worker retiring approval in DB AFTER startJob's pre-check passes, right before reservation tx checks it.
     const est2 = await estimateForRequest(scope, { mode: "generate", prompt: "atomic test", sources: [] });
-    expect(retireApprovalRecord(store, est.approvalKey!, est2.approvalKey!)).toBe(true);
-    await expect(startJob(scope, req, { requestedBy: "personal" })).rejects.toThrow(/priced again/i);
+    const origFind = AgentStore.prototype.findJobByApprovalKey;
+    let callsForKey = 0;
+    const findSpy = vi.spyOn(AgentStore.prototype, "findJobByApprovalKey").mockImplementation(function (this: AgentStore, k: string) {
+      if (k === est.approvalKey && ++callsForKey === 2) {
+        expect(retireApprovalRecord(store, est.approvalKey!, est2.approvalKey!)).toBe(true);
+      }
+      return origFind.call(this, k);
+    });
+    try {
+      await expect(startJob(scope, req, { requestedBy: "personal" })).rejects.toThrow(/priced again/i);
+    } finally {
+      findSpy.mockRestore();
+    }
+    expect(callsForKey).toBe(2);
     expect(aStore.findJobByApprovalKey(est.approvalKey!)).toBeNull();
 
     // Retry while another worker holds an initiated job (not in this process's agentGlobals().jobs map) must NOT fail or refund it.

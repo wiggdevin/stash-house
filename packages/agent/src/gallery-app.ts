@@ -360,12 +360,13 @@ function openBox(i) {
   rpc("tools/call", { name: THUMB_TOOL, arguments: { ids: [it.id], size: "large" } }).then((r) => {
     const t = isObj(r.structuredContent) && isObj(r.structuredContent.thumbnails) ? r.structuredContent.thumbnails : {};
     if (t.previews === "wait") { larges.delete(it.id); waitFor(t.resetAt); return; }
-    if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); larges.delete(it.id); if (box.open && boxState.view === v && boxState.id === it.id && view === v) setPic(thumbs.get(it.id) || null); render(); return; }
+    if (t.previews === "off" || t.previews === "used-up") { if (t.previews === "off") previews = "off"; else usedUp(t); larges.delete(it.id); const cur = activeBoxItem(); if (box.open && cur && cur.id === it.id) setPic(thumbs.get(it.id) || null); render(); return; }
     const im = Array.isArray(t.images) ? t.images.find((x) => isObj(x) && x.id === it.id) : null;
     if (!im || !/^image\/(jpeg|png)$/.test(im.mimeType) || typeof im.data !== "string" || !B64.test(im.data)) return;
     const url = "data:" + im.mimeType + ";base64," + im.data; larges.set(it.id, url);
     if (larges.size > 40) larges.delete(larges.keys().next().value);
-    if (box.open && boxState.view === v && boxState.id === it.id && view === v) { boxState.large = true; setPic(url); }
+    const cur = activeBoxItem();
+    if (box.open && cur && cur.id === it.id) { boxState.large = true; setPic(url); }
   }, () => { larges.delete(it.id); });
 }
 box.addEventListener("keydown", (e) => {

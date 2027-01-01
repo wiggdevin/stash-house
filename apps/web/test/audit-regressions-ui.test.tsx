@@ -1,15 +1,17 @@
 import { createRequire } from "node:module";
-import { createCanvasDoc, listGroups, LOCAL, ops } from "@stash/doc";
+import { createCanvasDoc, listGroups, listLivePanels, LOCAL, ops, setLocked } from "@stash/doc";
 import type { ComponentArtifact } from "@stash/schema";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { FIXTURES } from "@stash/schema/fixtures";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeClientCommand } from "@/agent-ui/client-bridge-ui";
 import { usePictures } from "@/agent-ui/dock/Pictures";
 import { __resetAgentStores, getSession, resetSession, sendChat, takeLastChatReply } from "@/agent-ui/store";
 import { CLIENT_COMMAND_EVENT, type ClientCommandEventDetail, type ClientCommandResponse } from "@/canvas/chrome-config";
 import { interactWithPreview } from "@/canvas/client-command";
-import { buildSandboxSrcDoc } from "@/genui/canvas/ComponentWidgetFrame";
+import { buildSandboxSrcDoc, ComponentWidgetFrame } from "@/genui/canvas/ComponentWidgetFrame";
 import { renderHost, stubFetch } from "./canvas/helpers";
+import { fixture, json, mockFetch, ndjson } from "./agent/ui/helpers";
 
 const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
   JSDOM: new (html: string, opts?: object) => { window: Window & typeof globalThis };
@@ -20,6 +22,7 @@ afterEach(() => {
   __resetAgentStores();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  for (const r of document.querySelectorAll("[data-agent-dock-root]")) r.remove();
 });
 
 describe("web UI audit regressions", () => {
@@ -343,5 +346,263 @@ describe("web UI audit regressions", () => {
     resolveSecond(Response.json({ attachmentId: "att_second" }));
     await waitFor(() => expect(api.ready.map((p) => p.id)).toEqual(["att_second"]));
     expect(api.blocked).toBe(false);
+  });
+
+  it("CanvasHost macros abort on failed new-frame, propagate explode/detach selection, and pin-widget targets new frame", async () => {
+    const doc = createCanvasDoc();
+    const siteItem = {
+      ...FIXTURES["site-template"],
+      id: "it_explodable",
+      title: "Studio Site",
+      canvas: { ...FIXTURES["site-template"].canvas, explodable: true, parts: ["palette"] },
+    };
+    const cache = { title: siteItem.title, width: 320, height: 240, cover: null };
+    const id1 = ops.placeItem(doc, { itemId: siteItem.id, itemKind: "site-template", x: 0, y: 0, cache }, LOCAL);
+
+    let loadedChrome = false;
+    stubFetch({ [siteItem.id]: siteItem }, (url, init) => {
+      if ((!init?.method || init.method === "GET") && url.startsWith("/api/chrome")) {
+        loadedChrome = true;
+        return Response.json({
+          config: {
+            version: 1,
+            tools: [
+              {
+                id: "macro-bad-frame",
+                name: "Bad Frame Then Delete",
+                icon: "sparkles",
+                placement: "rail",
+                order: 30,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "focus-nodes", args: { ids: [id1] } },
+                    { command: "new-frame", args: { makeType: "ad" } },
+                    { command: "delete" },
+                  ],
+                },
+              },
+              {
+                id: "macro-dup-explode-lock",
+                name: "Duplicate Explode Lock",
+                icon: "sparkles",
+                placement: "rail",
+                order: 31,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "focus-nodes", args: { ids: [id1] } },
+                    { command: "duplicate" },
+                    { command: "explode" },
+                    { command: "lock" },
+                  ],
+                },
+              },
+              {
+                id: "macro-detach-lock",
+                name: "Detach Then Lock",
+                icon: "sparkles",
+                placement: "rail",
+                order: 32,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "detach" },
+                    { command: "lock" },
+                  ],
+                },
+              },
+              {
+                id: "macro-frame-pin",
+                name: "New Frame Then Pin Widget",
+                icon: "sparkles",
+                placement: "rail",
+                order: 33,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "new-frame", args: { makeType: "board", presetId: "board-free" } },
+                    { command: "pin-widget", args: { artifactId: "cmp_demo", title: "Demo" } },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return null;
+    });
+
+    const runAction = (actionId: string) => act(async () => new Promise<ClientCommandResponse>((resolve) => {
+      window.dispatchEvent(new CustomEvent<ClientCommandEventDetail>(CLIENT_COMMAND_EVENT, {
+        detail: { commandId: `cmd_${actionId}`, command: { type: "activate_action", actionId }, respond: resolve },
+      }));
+    }));
+
+    renderHost(doc);
+    await waitFor(() => expect(loadedChrome).toBe(true));
+
+    // P1-1: incompatible makeType "ad" with default "board-free" preset fails new-frame and aborts before delete.
+    const badFrame = await runAction("macro-bad-frame");
+    expect(badFrame.ok).toBe(false);
+    expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([id1]);
+
+    // P1-2a: duplicate -> explode -> lock explodes live duplicate and locks the resulting part, not its parent.
+    const dupExplodeLock = await runAction("macro-dup-explode-lock");
+    expect(dupExplodeLock.ok).toBe(true);
+    const allItems = ops.listItemNodes(doc);
+    const dupParent = allItems.find((n) => n.id !== id1 && n.part == null);
+    const partNode = allItems.find((n) => n.part === "palette");
+    expect(dupParent?.locked).not.toBe(true);
+    expect(partNode?.parentId).toBe(dupParent?.id);
+    expect(partNode?.locked).toBe(true);
+
+    // P1-2b: unlock part, select it, then detach -> lock must lock the newly detached node.
+    setLocked(doc, [partNode!.id], false, LOCAL);
+    const focusPart = await act(async () => new Promise<ClientCommandResponse>((resolve) => {
+      window.dispatchEvent(new CustomEvent<ClientCommandEventDetail>(CLIENT_COMMAND_EVENT, {
+        detail: { commandId: "cmd_focus_part", command: { type: "focus_nodes", ids: [partNode!.id] }, respond: resolve },
+      }));
+    }));
+    expect(focusPart.ok).toBe(true);
+    const detachLock = await runAction("macro-detach-lock");
+    expect(detachLock.ok).toBe(true);
+    const detachedNode = ops.listItemNodes(doc).find((n) => n.detachedFrom === dupParent?.id);
+    expect(detachedNode?.locked).toBe(true);
+
+    // P1-3: new-frame -> pin-widget targets the newly created frame.
+    const framePin = await runAction("macro-frame-pin");
+    expect(framePin.ok).toBe(true);
+    const panels = listLivePanels(doc);
+    expect(panels).toHaveLength(1);
+    expect(panels[0]?.targetIds).toHaveLength(1);
+    expect(doc.getMap("artboards").has(panels[0]!.targetIds[0]!)).toBe(true);
+  });
+
+  it("HTML widget updates visible DOM content in place on live prop updates without reloading srcDoc", () => {
+    const artifact: ComponentArtifact = {
+      id: "cmp_html_tpl",
+      title: "Launch CTA",
+      version: 1,
+      runtime: "html",
+      code: '<button id="cta" data-label="{{label}}">{{label}}</button><script>document.getElementById("cta").onclick = () => window.stashWidget.setProp("clicks", (window.STASH_PROPS.clicks || 0) + 1);</script>',
+      css: "",
+      propsSchema: {
+        type: "object",
+        properties: { label: { type: "string", title: "Label", default: "Launch" } },
+      },
+      defaultProps: { label: "Launch" },
+      sourceItemId: null,
+      interactionModel: null,
+      createdAt: "2027-01-01T00:00:00.000Z",
+      updatedAt: "2027-01-01T00:00:00.000Z",
+    };
+    const srcDoc = buildSandboxSrcDoc(artifact, { label: "Launch" }, { channelId: "ch_html_live" });
+    const dom = new JSDOM(srcDoc, { runScripts: "dangerously", pretendToBeVisual: true });
+    try {
+      const doc = dom.window.document;
+      const btn = doc.getElementById("cta")!;
+      expect(btn.textContent).toBe("Launch");
+      expect(btn.getAttribute("data-label")).toBe("Launch");
+
+      // Host sends live prop update without reloading document.
+      dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
+        data: { source: "stash-host", channelId: "ch_html_live", type: "props", props: { label: "Ship It" } },
+        source: dom.window.parent,
+      }));
+      expect(doc.getElementById("cta")).toBe(btn);
+      expect(btn.textContent).toBe("Ship It");
+      expect(btn.getAttribute("data-label")).toBe("Ship It");
+
+      // Inline script click handler remains attached after live template update.
+      btn.click();
+      expect((dom.window as unknown as { STASH_PROPS: Record<string, unknown> }).STASH_PROPS.clicks).toBe(1);
+    } finally {
+      dom.window.close();
+    }
+
+    // ComponentWidgetFrame keeps srcDoc stable while sending live props.
+    const { container } = render(<ComponentWidgetFrame artifact={artifact} />);
+    const iframe = container.querySelector("iframe")!;
+    const initialSrcDoc = iframe.getAttribute("srcdoc");
+    fireEvent.click(screen.getByTestId("widget-toggle-props"));
+    fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Ship It" } });
+    expect(iframe.getAttribute("srcdoc")).toBe(initialSrcDoc);
+  });
+
+  it("DockShell open-dock annotation submit queues during upload, survives Retry, and omits removed notes", async () => {
+    const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-pic");
+    URL.revokeObjectURL = vi.fn();
+    try {
+    let uploadAttempt = 0;
+    let resolveUpload2!: (res: Response) => void;
+    const chatBodies: Array<{ message: string; attachments?: string[]; context: { annotations?: Array<{ note: string }> } }> = [];
+    mockFetch({
+      "GET /api/agent/conversations": () => json({ conversations: [] }),
+      "GET /api/items": () => json({ items: [], pageInfo: { nextCursor: null, total: 0 } }),
+      "POST /api/agent/attachments": () => {
+        uploadAttempt++;
+        if (uploadAttempt === 1) return new Response(null, { status: 500 });
+        return new Promise<Response>((r) => { resolveUpload2 = r; });
+      },
+      "POST /api/agent/chat": (req) => {
+        chatBodies.push(req.body as (typeof chatBodies)[number]);
+        return ndjson(fixture("chat-run.ndjson"));
+      },
+    });
+    const doc = createCanvasDoc();
+    ops.placeItem(doc, { itemId: "it_1", itemKind: "image", x: 0, y: 0, width: 260, height: 320, cache: { title: "Card", width: 260, height: 320 } }, LOCAL);
+    const { getByTestId } = renderHost(doc, {
+      initialViewport: { x: 720, y: 450, zoom: 1 },
+      viewportSize: { width: 1440, height: 900 },
+    });
+    const host = getByTestId("canvas-host");
+    host.getBoundingClientRect = () => new DOMRect(0, 0, 1440, 900);
+
+    // Log two canvas annotations A and B.
+    fireEvent.click(await screen.findByTestId("agent-annotate-pill"));
+    for (const [idx, y, text] of [[1, 350, "Note A"], [2, 480, "Note B"]] as const) {
+      const surface = screen.getByTestId("canvas-annotate-surface");
+      fireEvent.pointerDown(surface, { button: 0, pointerId: idx, clientX: 650, clientY: y });
+      fireEvent.pointerMove(surface, { button: 0, pointerId: idx, clientX: 760, clientY: y + 60 });
+      fireEvent.pointerUp(surface, { button: 0, pointerId: idx, clientX: 760, clientY: y + 60 });
+      const inp = screen.getByTestId("canvas-annotate-input") as HTMLTextAreaElement;
+      fireEvent.change(inp, { target: { value: text } });
+      fireEvent.keyDown(inp, { key: "Enter" });
+    }
+    fireEvent.click(screen.getByTestId("canvas-annotate-done"));
+    // Open dock to reveal AnnotationQueue + Attach.
+    fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+    await waitFor(() => expect(screen.getByTestId("agent-annotations-send")).toBeTruthy());
+
+    // Attach a picture whose first upload fails.
+    const fileInput = screen.getByTestId("agent-attachment-file") as HTMLInputElement;
+    const pic = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "ref.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [pic] } });
+    const retryBtn = await screen.findByTestId("agent-attachment-retry-1");
+
+    // Click open-dock annotation Send while upload is failed/pending: must queue, not send immediately.
+    fireEvent.click(screen.getByTestId("agent-annotations-send"));
+    expect(chatBodies).toHaveLength(0);
+
+    // Click Retry: keeps key 1, so annotation queue STILL waits for retry upload to finish!
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(uploadAttempt).toBe(2));
+    expect(chatBodies).toHaveLength(0);
+
+    // Remove Note A while Retry upload is in flight.
+    fireEvent.click(screen.getByTestId("agent-annotation-remove-1"));
+
+    // Complete the Retry upload: queued submission fires with ONLY Note B and the retried attachment!
+    resolveUpload2(Response.json({ attachmentId: "att_retried" }));
+    await waitFor(() => expect(chatBodies).toHaveLength(1));
+    expect(chatBodies[0]?.context.annotations?.map((a) => a.note)).toEqual(["Note B"]);
+    expect(chatBodies[0]?.attachments).toEqual(["att_retried"]);
+    } finally {
+      cleanup();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });
