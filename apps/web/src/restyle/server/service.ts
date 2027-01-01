@@ -66,12 +66,19 @@ function save(scope: StoreScope, s: Stored): Stored {
   sets(scope).writeRestyleSet({ id: v.id, createdAt: v.createdAt, updatedAt: v.updatedAt, body: JSON.stringify(v) });
   return v;
 }
-/** Reads, changes and writes a set in one step. null when it has been deleted. */
+/** Reads, changes and writes a set in one SQLite transaction. null when deleted. */
 function change(scope: StoreScope, id: string, fn: (s: Stored) => void): Stored | null {
-  const s = load(scope, id);
-  if (!s) return null;
-  fn(s);
-  return save(scope, s);
+  if (!RESTYLE_ID.test(id)) return null;
+  let result: Stored | null = null;
+  const written = sets(scope).updateRestyleSet(id, (body) => {
+    const s = parse(body);
+    if (!s) throw new AgentHttpError(404, "unknown restyle set");
+    fn(s);
+    const v = StoredSchema.parse({ ...s, updatedAt: new Date().toISOString() });
+    result = v;
+    return { updatedAt: v.updatedAt, body: JSON.stringify(v) };
+  });
+  return written ? result : null;
 }
 const rowOf = (s: Stored, index: number) => s.rows.find((r) => r.index === index);
 const setRow = (s: Stored, index: number, fields: Partial<RestyleRow>) => { const r = rowOf(s, index); if (r) Object.assign(r, fields); };

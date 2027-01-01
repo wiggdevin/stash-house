@@ -492,12 +492,72 @@ describe("films the visitor plays", () => {
     expect([r.film, r.warnings.includes(PLAY_FALLBACK_WARNING)]).toEqual(["raw-video", true]);
   });
 
-  it("patch 7: destroy clears reveal timer and detaches video listeners so torn-down stage is never mutated", () => {
+  it("patch 7: early seeked cancels fallback timer and destroy detaches listeners and pending timer", async () => {
     const src = readFileSync(join(SCROLL_RUNTIME_DIR, "scrollcraft.js"), "utf8");
-    expect(src).toContain("if (scDead || V.painted) return; // Stash patch 7");
-    expect(src).toContain("V.revealTimer = setTimeout(reveal, 2500); // Stash patch 7");
-    expect(src).toContain("if (V.revealTimer) { clearTimeout(V.revealTimer); V.revealTimer = 0; } // Stash patch 7");
-    expect(src).toContain("V.el.removeEventListener('loadedmetadata', V.onMeta)");
-    expect(src).toContain("V.el.removeEventListener('seeked', V.onSeeked)");
+    const { runInNewContext } = await import("node:vm");
+    const loadClipStart = src.indexOf("function loadClip(V)");
+    const loadClipEnd = src.indexOf("// ---- image sequence", loadClipStart);
+    const cleanupStart = src.indexOf("for (var v = 0; v < playheads.length; v++)");
+    const cleanupEnd = src.indexOf("var at = global.ScrollCraft.instances", cleanupStart);
+    expect(loadClipStart).toBeGreaterThan(0);
+    expect(loadClipEnd).toBeGreaterThan(loadClipStart);
+    expect(cleanupStart).toBeGreaterThan(loadClipEnd);
+    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
+    const snippet = `
+      ${src.slice(loadClipStart, loadClipEnd)}
+      function destroyClips() { ${src.slice(cleanupStart, cleanupEnd)} }
+      ({ loadClip, destroyClips });
+    `;
+    const runScenario = async (fireSeekedBeforeDestroy: boolean) => {
+      const listeners = new Map<string, () => void>();
+      const removed: string[] = [];
+      const cleared: number[] = [];
+      const classes: string[] = [];
+      let nextTimer = 100;
+      const timerCbs: (() => void)[] = [];
+      const el = {
+        getAttribute: (k: string) => (k === "data-sc-src" ? "/clip.mp4" : null),
+        addEventListener: (ev: string, fn: () => void) => { listeners.set(ev, fn); },
+        removeEventListener: (ev: string) => { removed.push(ev); listeners.delete(ev); },
+        classList: { add: (c: string) => classes.push(c) },
+        pause: () => {},
+        removeAttribute: () => {},
+        load: () => {},
+        preload: "",
+        muted: false,
+        playsInline: false,
+        src: "",
+      };
+      const V = { el, host: { classList: { add: (c: string) => classes.push(c) } }, loading: false, painted: false };
+      const ctx = {
+        scDead: false,
+        reduce: false,
+        isMobile: () => false,
+        read: () => {},
+        primeClip: () => {},
+        playheads: [V],
+        fetch: async () => ({ ok: true, blob: async () => ({}) }),
+        URL: { createObjectURL: () => "blob:test", revokeObjectURL: () => {} },
+        setTimeout: (fn: () => void) => { timerCbs.push(fn); return ++nextTimer; },
+        clearTimeout: (id: number) => { cleared.push(id); },
+      };
+      const api = runInNewContext(snippet, ctx) as { loadClip: (v: unknown) => void; destroyClips: () => void };
+      api.loadClip(V);
+      await new Promise((r) => setTimeout(r, 10));
+      if (fireSeekedBeforeDestroy) {
+        listeners.get("seeked")!();
+        expect(cleared).toEqual([101]);
+        expect(classes).toEqual(["sc-has-clip", "sc-has-clip"]);
+      } else {
+        ctx.scDead = true;
+        api.destroyClips();
+        expect(cleared).toEqual([101]);
+        expect(removed).toEqual(["loadedmetadata", "seeked"]);
+        timerCbs.forEach((fn) => fn());
+        expect(classes).toEqual([]);
+      }
+    };
+    await runScenario(true);
+    await runScenario(false);
   });
 });

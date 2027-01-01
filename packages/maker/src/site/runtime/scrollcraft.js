@@ -704,7 +704,7 @@
           var reveal = function () {
             if (scDead || V.painted) return; // Stash patch 7
             V.painted = true;
-            V.revealTimer = 0; // Stash patch 7
+            if (V.revealTimer) { clearTimeout(V.revealTimer); V.revealTimer = 0; } // Stash patch 7
             V.host.classList.add('sc-has-clip');
             V.el.classList.add('sc-has-clip');
           };

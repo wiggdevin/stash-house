@@ -743,4 +743,82 @@ function Widget() {
     expect(dot.style.position).toBe("");
     expect(dot.style.background).toBe("rgb(99, 102, 241)");
   });
+
+  it("micro-React handles keyed fragments, remounts on key change, clears null props, and resets refs", async () => {
+    const reactArt = makeArtifact({
+      id: "cmp_reconcile_edge",
+      runtime: "react",
+      code: `
+function Row({ name }) {
+  const [val] = useState(name);
+  useEffect(() => {
+    return () => { window.__cleaned = (window.__cleaned || []).concat(name); };
+  }, []);
+  return h("span", { "data-row": name }, val);
+}
+function Widget() {
+  const [phase, setPhase] = useState(0);
+  const sharedRef = useRef(null);
+  const cbCalls = useRef([]);
+  const cbRef = useCallback((el) => {
+    cbCalls.current.push(el ? el.tagName : null);
+    window.__cbRef = cbCalls.current.slice();
+  }, []);
+  window.__sharedRef = sharedRef;
+  window.__setPhase = setPhase;
+  return h("div", null,
+    h(Fragment, null,
+      phase === 0 ? h(Row, { key: "a", name: "A" }) : null,
+      h(Row, { key: phase < 2 ? "b" : "b2", name: phase < 2 ? "B" : "B2" }),
+    ),
+    h("button", {
+      id: "act",
+      className: phase === 0 ? "active" : null,
+      onClick: phase === 0 ? () => { window.__hits = (window.__hits || 0) + 1; } : null,
+    }, "Act"),
+    phase === 0
+      ? h("span", { id: "r1", ref: sharedRef }, "one")
+      : phase === 1
+        ? h("em", { id: "r2", ref: sharedRef }, "two")
+        : null,
+    phase === 0 ? h("i", { ref: cbRef }, "cb") : null,
+  );
+}`,
+    });
+    const vc = new VirtualConsole();
+    const dom = new JSDOM(buildSandboxSrcDoc(reactArt, {}), { runScripts: "dangerously", virtualConsole: vc });
+    const win = dom.window as typeof dom.window & {
+      __cleaned?: string[];
+      __hits?: number;
+      __sharedRef?: { current: Element | null };
+      __cbRef?: (string | null)[];
+      __setPhase?: (n: number) => void;
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 10));
+    await tick();
+
+    const act = win.document.getElementById("act") as HTMLButtonElement;
+    expect(act.className).toBe("active");
+    act.click();
+    expect(win.__hits).toBe(1);
+    expect(win.__sharedRef?.current?.id).toBe("r1");
+
+    // Phase 1: remove keyed A inside Fragment, null out onClick & className, replace ref host, unmount cbRef host
+    win.__setPhase!(1);
+    await tick();
+    expect(win.__cleaned).toEqual(["A"]);
+    expect(win.document.querySelector('[data-row="B"]')?.textContent).toBe("B");
+    expect(act.className).toBe("");
+    act.click();
+    expect(win.__hits).toBe(1);
+    expect(win.__sharedRef?.current?.id).toBe("r2");
+    expect(win.__cbRef).toEqual(["I", null]);
+
+    // Phase 2: change surviving Row's key (remounts) and unmount sharedRef host
+    win.__setPhase!(2);
+    await tick();
+    expect(win.__cleaned).toEqual(["A", "B"]);
+    expect(win.document.querySelector('[data-row="B2"]')?.textContent).toBe("B2");
+    expect(win.__sharedRef?.current).toBeNull();
+  });
 });

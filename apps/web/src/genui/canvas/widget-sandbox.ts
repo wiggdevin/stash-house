@@ -930,14 +930,20 @@ const MICRO_REACT_RUNTIME = `(function(){
     }
   }
 
+  function setRef(ref, val, ownerNode) {
+    if (typeof ref === "function") ref(val);
+    else if (ref && typeof ref === "object") {
+      if (val !== null || !ownerNode || ref.current === ownerNode) ref.current = val;
+    }
+  }
+
   function patchProps(el, tag, prev, next, listeners) {
     var pkeys = Object.keys(prev);
     for (var i = 0; i < pkeys.length; i++) {
       var pk = pkeys[i];
-      if (pk === "children" || pk === "key" || next[pk] !== undefined) continue;
+      if (pk === "children" || pk === "key" || (next[pk] !== undefined && next[pk] !== null)) continue;
       if (pk === "ref") {
-        if (typeof prev[pk] === "function") prev[pk](null);
-        else if (prev[pk] && typeof prev[pk] === "object") prev[pk].current = null;
+        setRef(prev[pk], null, el);
       } else if (pk === "className") {
         if (SVG_TAGS[tag]) el.removeAttribute("class");
         else el.className = "";
@@ -957,8 +963,8 @@ const MICRO_REACT_RUNTIME = `(function(){
       if (k === "children" || k === "key" || val === undefined || val === null) continue;
       if (k === "ref") {
         if (val !== prev.ref) {
-          if (typeof val === "function") val(el);
-          else if (val && typeof val === "object") val.current = el;
+          if (prev.ref !== undefined && prev.ref !== null) setRef(prev.ref, null, el);
+          setRef(val, el, null);
         }
       } else if (k === "className") {
         if (val !== prev.className) {
@@ -971,12 +977,18 @@ const MICRO_REACT_RUNTIME = `(function(){
         applyStyle(el, prev.style, val);
       } else if (k === "dangerouslySetInnerHTML" && val && typeof val.__html === "string") {
         if (!prev[k] || prev[k].__html !== val.__html) el.innerHTML = val.__html;
-      } else if (k.indexOf("on") === 0 && typeof val === "function") {
-        var evName = eventNameFor(k, tag, next), old = listeners[k];
-        if (!old || old.fn !== val || old.ev !== evName) {
-          if (old) el.removeEventListener(old.ev, old.fn);
-          el.addEventListener(evName, val);
-          listeners[k] = { ev: evName, fn: val };
+      } else if (k.indexOf("on") === 0) {
+        var old = listeners[k];
+        if (typeof val === "function") {
+          var evName = eventNameFor(k, tag, next);
+          if (!old || old.fn !== val || old.ev !== evName) {
+            if (old) el.removeEventListener(old.ev, old.fn);
+            el.addEventListener(evName, val);
+            listeners[k] = { ev: evName, fn: val };
+          }
+        } else if (old) {
+          el.removeEventListener(old.ev, old.fn);
+          delete listeners[k];
         }
       } else if (k === "value" && (tag === "input" || tag === "textarea" || tag === "select")) {
         var strVal = String(val);
@@ -1022,43 +1034,64 @@ const MICRO_REACT_RUNTIME = `(function(){
         }
       }
       inst.cleanups = [];
+    } else if (inst.kind === "host") {
+      for (var h = 0; h < inst.children.length; h++) unmount(inst.children[h]);
+      if (inst.props && inst.props.ref) setRef(inst.props.ref, null, inst.node);
     } else if (inst.children) {
       for (var c = 0; c < inst.children.length; c++) unmount(inst.children[c]);
     }
   }
 
   function sameKind(inst, spec) {
-    if (!inst || inst.kind !== spec.kind) return false;
+    if (!inst || inst.kind !== spec.kind || inst.key !== spec.key) return false;
     if (spec.kind === "host" || spec.kind === "comp") return inst.type === spec.type;
     return true;
   }
 
-  function reconcileChildren(parentEl, oldList, rawNext, anchor) {
+  function matchChildren(oldList, rawNext) {
     var oldByKey = Object.create(null), oldUnkeyed = [], used = [];
     for (var i = 0; i < oldList.length; i++) {
       used[i] = false;
-      if (oldList[i].key !== null) oldByKey[oldList[i].key] = i;
-      else oldUnkeyed.push(i);
+      var ok = oldList[i].key;
+      if (ok !== null) {
+        if (!oldByKey[ok]) oldByKey[ok] = [];
+        oldByKey[ok].push(i);
+      } else {
+        oldUnkeyed.push(i);
+      }
     }
-    var nextList = [], uIdx = 0;
+    var plan = [], uIdx = 0;
     for (var j = 0; j < rawNext.length; j++) {
       var spec = normVNode(rawNext[j]), matchIdx = -1;
-      if (spec.key !== null && oldByKey[spec.key] !== undefined) {
-        matchIdx = oldByKey[spec.key];
+      if (spec.key !== null && oldByKey[spec.key]) {
+        var bucket = oldByKey[spec.key];
+        for (var b = 0; b < bucket.length; b++) {
+          if (!used[bucket[b]]) { matchIdx = bucket[b]; break; }
+        }
       } else if (spec.key === null) {
         while (uIdx < oldUnkeyed.length && used[oldUnkeyed[uIdx]]) uIdx++;
         if (uIdx < oldUnkeyed.length) matchIdx = oldUnkeyed[uIdx++];
       }
       var matched = matchIdx >= 0 && sameKind(oldList[matchIdx], spec) ? oldList[matchIdx] : null;
       if (matched) used[matchIdx] = true;
-      nextList.push(reconcile(matched, spec));
+      plan.push({ matched: matched, spec: spec });
     }
+    // Unmount removed instances before mounting replacements so shared refs are never cleared after assignment.
     for (var u = 0; u < oldList.length; u++) {
       if (!used[u]) {
         removeNodes(oldList[u]);
         unmount(oldList[u]);
       }
     }
+    var nextList = [];
+    for (var p = 0; p < plan.length; p++) {
+      nextList.push(reconcile(plan[p].matched, plan[p].spec));
+    }
+    return nextList;
+  }
+
+  function reconcileChildren(parentEl, oldList, rawNext, anchor) {
+    var nextList = matchChildren(oldList, rawNext);
     var cursor = anchor || null;
     for (var r = nextList.length - 1; r >= 0; r--) {
       var doms = nodesOf(nextList[r]);
@@ -1081,15 +1114,7 @@ const MICRO_REACT_RUNTIME = `(function(){
     }
     if (spec.kind === "frag") {
       if (!inst) inst = { kind: "frag", key: spec.key, children: [] };
-      var nextFrag = [];
-      for (var i = 0; i < spec.children.length; i++) {
-        nextFrag.push(reconcile(inst.children[i] || null, normVNode(spec.children[i])));
-      }
-      for (var f = spec.children.length; f < inst.children.length; f++) {
-        removeNodes(inst.children[f]);
-        unmount(inst.children[f]);
-      }
-      inst.children = nextFrag;
+      inst.children = matchChildren(inst.children, spec.children);
       return inst;
     }
     if (spec.kind === "comp") {

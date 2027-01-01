@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 export const SCROLL_RUNTIME_VERSION = "0.3.1+stash.7";
 export const SCROLL_RUNTIME_SERVED_HASHES = {
-  "scrollcraft.js": "4affcf449c6cfef7c5218244a1ee7a51e0d2d62bc2c91005af1891dac39c174a",
+  "scrollcraft.js": "e77b471b8a404c9632ac68042d6f3e18400250443be3c2d3148832a145cc2896",
   "scrollcraft.css": "e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a",
   "boot.js": "59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619",
 } as const;
