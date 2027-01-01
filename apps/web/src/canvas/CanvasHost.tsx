@@ -72,6 +72,7 @@ import { CLIENT_COMMAND_EVENT, matchesToolShortcut, normalizeBuiltInRef, useCanv
 import { interactWithPreview } from "./client-command";
 import { contentRect, cullNodes, nodeRect, revealViewport } from "./cull";
 import { currentRequestScope, droppedFiles, dropNotice, hasFiles, ingestFiles, installFileDropGuard, placeDropped, recheckCreated, splitDroppedFiles, type CreatedBatch, type DropFailure, type DropTarget } from "./file-drop";
+import { CanvasAnnotationMarkers, CanvasAnnotationOverlay, useCanvasAnnotations } from "./CanvasAnnotations";
 import { FramePoint, useFramePoint } from "./FramePoint";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
@@ -112,7 +113,7 @@ type Drag =
   | { kind: "pinch"; a: number; b: number; a0: Pt; b0: Pt; vp: Viewport };
 interface FileDropJob { id: number; doc: Y.Doc; batch: CreatedBatch; failed: DropFailure[]; refused: string[]; target: DropTarget; scope: RequestScope; readGen: number; rereads: number }
 
-const AGENT = agentOrigin("window"), SNAP_KEY = "s", ARRANGE_LOCK_KEY = "l", TRAY_DROP_STEP = 440, PIN_HANDLE = 9, PHONE_RAIL_BOTTOM = 76, PHONE_RAIL_MIN = 3 * 44 + 4;
+const AGENT = agentOrigin("window"), SNAP_KEY = "s", ANNOTATE_KEY = "c", ARRANGE_LOCK_KEY = "l", TRAY_DROP_STEP = 440, PIN_HANDLE = 9, PHONE_RAIL_BOTTOM = 76, PHONE_RAIL_MIN = 3 * 44 + 4;
 const FALLBACK_SIZE = { width: 1280, height: 800 }, NO_CARDS: CanvasCard[] = [];
 const STALE_CANVAS = "this canvas was reloaded; the change was not made (read window.stash.canvas again)";
 const MEDIA_PREFIX = () => appPath("/media/x").slice(0, -"/media/x".length);
@@ -310,6 +311,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const capturePtr = (id: number) => hostRef.current?.setPointerCapture?.(id);
   const one = sel.length === 1 ? byId.get(sel[0]!) : undefined, selectedMaker = sel.length === 1 ? maker.byId.get(sel[0]!) : undefined;
   const point = useFramePoint(canvasId, doc, selectedMaker?.type === "frame" ? selectedMaker : undefined, liveRect);
+  const annotations = useCanvasAnnotations(canvasId, doc, maker.frames, nodes, cards);
+  const toggleAnnotate = annotations.control.toggle;
+  useEffect(() => { if (annotations.control.armed && point.control?.armed) point.control.clear(); }, [annotations.control.armed, point.control]);
   const reference = one ?? (selectedMaker?.type === "layer" ? selectedMaker : undefined);
   const groupedSelection = groups.some((g) => g.memberIds.some((id) => selSet.has(id)));
   const attachedPart = groupedSelection && sel.some((id) => byId.has(byId.get(id)?.parentId ?? ""));
@@ -728,12 +732,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (undo && mod && k === "z" && !isInteracting()) { e.preventDefault(); stepUndo(e.shiftKey ? "redo" : "undo"); }
       else if (!e.repeat && !mod && !e.altKey && !e.shiftKey) {
         if (k === SNAP_KEY) { e.preventDefault(); toggleSnap(); }
+        else if (!sheetOpen && k === ANNOTATE_KEY) { e.preventDefault(); toggleAnnotate(); }
         else if (!sheetOpen && k === AGENT_DOCK_KEY && openAgentDock()) e.preventDefault();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => { if (e.key === " " && spaceRef.current) setSpace(false); else if (e.key === "Alt" && !e.repeat) cbRef.current.resnap(false); };
     return on([window, "keydown", onCapture as EventListener, true], [window, "keydown", onKeyDown as EventListener], [window, "keyup", onKeyUp as EventListener], [window, "blur", () => { if (spaceRef.current) setSpace(false); showGuides([]); }]);
-  }, [showGuides, doc, sidebarSheet, nodes, maker.frames, floats, undo, stepUndo, toggleSnap, sheetOpen]);
+  }, [showGuides, doc, sidebarSheet, nodes, maker.frames, floats, undo, stepUndo, toggleSnap, toggleAnnotate, sheetOpen]);
 
   // ---------- pointer gestures ----------
   const startPan = (e: ReactPointerEvent) => { drag.current = { kind: "pan", pointerId: e.pointerId, x: e.clientX, y: e.clientY, vp: vpRef.current }; setPanning(true); capturePtr(e.pointerId); };
@@ -1019,6 +1024,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         setError(null);
       } catch (err) { setError(`${resizeKey ? "Resize" : "Move"}: ${errMsg(err)}`); }
     } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !composing(e) && k === SNAP_KEY) { e.preventDefault(); toggleSnap(); }
+    else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !composing(e) && !sheetOpen && k === ANNOTATE_KEY) { e.preventDefault(); toggleAnnotate(); }
     else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !sheetOpen && k === AGENT_DOCK_KEY) { if (openAgentDock()) e.preventDefault(); }
     else if (e.key === "Enter" && t.dataset.testid?.startsWith("canvas-node-")) {
       const id = t.dataset.testid.slice("canvas-node-".length);
@@ -1923,6 +1929,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             handles={!group && !selecting} onNodeDown={onNodeDown} onResizeDown={onResizeDown} openReference={selecting ? undefined : openReference} onEditText={editFrameText} onCommitText={commitText} onCancelEdit={() => { setEditingId(null); hostRef.current?.focus(); }} />
         )}
         {point.target && <FramePoint key={point.target.id} frame={point.target} mark={point.control?.mark} viewport={vp} host={hostRef} generation={ownerGen} cancelDrag={point.cancelDrag} place={point.place} />}
+        <CanvasAnnotationMarkers
+          notes={annotations.control.notes}
+          draft={annotations.popover?.mode === "new" ? annotations.popover.target : null}
+          liveDrag={annotations.liveDrag}
+          hoveredId={annotations.control.hoveredId}
+          editingId={annotations.popover?.mode === "edit" ? annotations.popover.noteId : null}
+          viewport={vp}
+        />
         {dragOut.length > 0 && <DragOutPreview ids={dragOut} byId={maker.byId} />}
         {doc && maker.frames.length > 0 && MAKER_OVERLAYS.map(({ id, Overlay }) => Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={liveRect} select={setSelected} undo={undo} /> : null)}
         {visible.map((n) => (
@@ -1962,6 +1976,27 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       </div>
 
       {marquee && <div data-testid="canvas-marquee" aria-hidden className="pointer-events-none absolute z-20 border border-brand bg-brand/10" style={{ left: marquee.left, top: marquee.top, width: marquee.right - marquee.left, height: marquee.bottom - marquee.top }} />}
+      <CanvasAnnotationOverlay
+        armed={annotations.control.armed}
+        spaceDown={spaceDown}
+        notes={annotations.control.notes}
+        hoveredId={annotations.control.hoveredId}
+        popover={annotations.popover}
+        limitNotice={annotations.limitNotice}
+        viewport={vp}
+        size={size}
+        host={hostRef}
+        onLiveDrag={annotations.setLiveDrag}
+        onCommitArea={annotations.openDraftAt}
+        onChangeText={annotations.setPopoverText}
+        onSave={annotations.savePopover}
+        onClosePopover={annotations.closePopover}
+        onEditNote={annotations.control.edit}
+        onHoverNote={annotations.control.setHovered}
+        onDeleteNote={annotations.control.remove}
+        onSubmitAll={annotations.control.requestSubmit}
+        onDone={annotations.control.disarm}
+      />
       {fonts.css && <style data-testid="maker-font-faces">{fonts.css}</style>}
 
       {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
@@ -1990,7 +2025,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </div>
       )}
 
-      <CanvasAgentLayer point={point.control} canvasId={canvasId} doc={doc} selectedNodeIds={sel} nodes={nodes} viewport={vp} focusNodes={focusNodes} highlightNodeIds={highlightNodeIds} onPinnedChange={onDockPinned} onOpenChange={onDockOpen} closeRequest={dockClose} trayWidth={sidebarSheet ? size.width : leftW} dockLeft={narrow || sidebarSheet ? 0 : leftW} railHeight={railH} phoneLeft={phoneLeft} />
+      <CanvasAgentLayer point={point.control} annotations={annotations.control} canvasId={canvasId} doc={doc} selectedNodeIds={sel} nodes={nodes} viewport={vp} focusNodes={focusNodes} highlightNodeIds={highlightNodeIds} onPinnedChange={onDockPinned} onOpenChange={onDockOpen} closeRequest={dockClose} trayWidth={sidebarSheet ? size.width : leftW} dockLeft={narrow || sidebarSheet ? 0 : leftW} railHeight={railH} phoneLeft={phoneLeft} />
       {review.dialog}
       {doc && panelFrame && (
         <Inspector review={review.controls} doc={doc} frame={panelFrame} kids={panelKids} node={oneMaker && oneMaker.type !== "frame" ? oneMaker : null} selectedIds={panelSel} fonts={fonts} narrow={narrow} phoneLeft={size.width - DOCK_GAP - INSPECT_CHIP_WIDTH} railHeight={railH}

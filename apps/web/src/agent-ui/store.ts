@@ -570,18 +570,18 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
   const ctl = new AbortController(); controllers.set(key, ctl);
   update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
-  return runChat(scope, req, s.stale, s.thread, userTurn, reply, ctl, target?.point);
+  return runChat(scope, req, s.stale, s.thread, userTurn, reply, ctl, target?.point, target?.accepted);
 }
 export const sendChat = (scope: AgentScope, message: string, context: AgentContext): Promise<SendResult["end"] | "refused"> =>
   startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
 
-async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"]): Promise<SendResult> {
+async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: UserTurn, reply: AssistantTurn, ctl: AbortController, point?: SendTarget["point"], onAccepted?: () => void): Promise<SendResult> {
   const key = scopeKey(scope), storageKey = THREAD_KEY(scope), runEpoch = epoch, mine = () => controllers.get(key) === ctl, commands = commandStream(scope, ctl.signal, () => { confirmed = true; onConfirmed?.(); });
   const result = (end: SendResult["end"]): SendResult => ({ end, withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id), unsent: x.unsent.filter((t) => t.user.id !== userTurn.id) })) });
   let thread = req.conversationId ?? null, accepted = false, failed = false, completed = false, confirmed = false, onConfirmed: (() => void) | null = null;
   const acceptThread = (id: string) => {
     if (accepted || !mine() || (thread && thread !== id)) return;
-    accepted = true; point?.accepted(); if (!thread) lsSet(storageKey, id);
+    accepted = true; point?.accepted(); onAccepted?.(); if (!thread) lsSet(storageKey, id);
     const prior = thread; thread = id;
     update(scope, (x) => {
       const sent = x.unsent.filter((t) => t.conversationId === prior && t.user.text === userTurn.text);

@@ -1,10 +1,11 @@
 "use client";
 import { focusScope, getCard, getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
-import { GEN_MAX_SOURCES, unscopedPath, type AgentContext, type AgentFocusScope, type CanvasItemNode, type GenEstimateRequest, type GenerationProvenance, type GenSource } from "@stash/schema";
+import { GEN_MAX_SOURCES, unscopedPath, type AgentContext, type AgentFocusScope, type CanvasAnnotation, type CanvasItemNode, type GenEstimateRequest, type GenerationProvenance, type GenSource } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
+import type { AnnotationsControl } from "@/canvas/CanvasAnnotations";
 import { fetchItem } from "@/canvas/CanvasNode";
 import type { PointControl } from "@/canvas/FramePoint";
 import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
@@ -56,7 +57,7 @@ async function checkSource(itemId: string, part: string | null): Promise<SourceI
 }
 
 type RecipeInput = { key: number; action: RecipeAction; anchor: RecipeAnchor; record: GenerationProvenance | null; issues: ReadonlyMap<string, SourceIssue> };
-export interface CanvasAgentLayerProps { point?: PointControl; canvasId: string; doc: Y.Doc | null; selectedNodeIds: string[]; nodes: CanvasItemNode[]; viewport: Viewport; focusNodes?: (ids: readonly string[]) => void; highlightNodeIds?: (ids: readonly string[]) => void; onPinnedChange?: (pinned: boolean) => void; onOpenChange?: (open: boolean) => void; closeRequest?: number; trayWidth?: number; dockLeft?: number; railHeight?: number; phoneLeft?: number; }
+export interface CanvasAgentLayerProps { point?: PointControl; annotations?: AnnotationsControl; canvasId: string; doc: Y.Doc | null; selectedNodeIds: string[]; nodes: CanvasItemNode[]; viewport: Viewport; focusNodes?: (ids: readonly string[]) => void; highlightNodeIds?: (ids: readonly string[]) => void; onPinnedChange?: (pinned: boolean) => void; onOpenChange?: (open: boolean) => void; closeRequest?: number; trayWidth?: number; dockLeft?: number; railHeight?: number; phoneLeft?: number; }
 const isRemixable = (n: CanvasItemNode) => !n.genStatus && (n.itemKind === "image" || n.itemKind === "gif" || (n.itemKind === "video" && !!n.cache.cover));
 const SUGGESTIONS = ["What is on this canvas?", "Find three references like the selection and place them", "Arrange the selection in a row"];
 const dockPanelRect = () => document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
@@ -68,7 +69,7 @@ export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "
   return best ? { x: best.x + best.w / 2, y: best.y + best.h / 2 } : centre;
 }
 
-export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, railHeight = 0, phoneLeft }: CanvasAgentLayerProps) {
+export function CanvasAgentLayer({ point, annotations, canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, railHeight = 0, phoneLeft }: CanvasAgentLayerProps) {
   const capabilities = useAgentCapabilities(), autonomous = useAgentAutonomy(capabilities.authorityKey), [pinned, setPinnedState] = useState(false), pinnedRef = useRef(pinned); pinnedRef.current = pinned;
   const setPinned = useCallback((p: boolean) => { setPinnedState(p); onPinnedChange?.(p); }, [onPinnedChange]);
   const [prompt, setPrompt] = useState(""), layerRef = useRef<HTMLDivElement>(null), inputRef = useRef<HTMLTextAreaElement>(null);
@@ -91,11 +92,14 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
   const stubs = useMemo((): Stub[] => { const seen = new Set<string>(), out: Stub[] = []; for (const n of selectedNodes) if (!n.genStatus && !seen.has(n.itemId)) { seen.add(n.itemId); out.push({ id: n.itemId, label: n.cache.title || n.itemKind, cover: n.cache.cover }); } return out; }, [selectedNodes]);
 
   const live = useRef({ selectedNodes, selectedNodeIds, viewport, nodes, doc, trayWidth, railHeight }); live.current = { selectedNodes, selectedNodeIds, viewport, nodes, doc, trayWidth, railHeight };
-  const getContext = useCallback((excluded: ReadonlySet<string>, checked?: SiteSelectionContext | null): AgentContext => {
+  const getContext = useCallback((excluded: ReadonlySet<string>, checked?: SiteSelectionContext | null, submittedAnnotations?: readonly CanvasAnnotation[]): AgentContext => {
     const { selectedNodes: sel, selectedNodeIds: ids, viewport: vp } = live.current, usable = sel.filter((n) => !n.genStatus && !excluded.has(n.itemId)), dropped = new Set(sel.filter((n) => excluded.has(n.itemId)).map((n) => n.id));
     const picks = getPicks(canvasId).filter((p) => !excluded.has(p.itemId)), siteSelection = checked === undefined ? getSiteSelection() : checked;
     const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0), visible = visibleBand(vp, w, window.innerHeight, dockPanelRect(), live.current.railHeight, live.current.trayWidth);
-    return { surface: "canvas", selectedNodeIds: ids.filter((id) => !dropped.has(id)).slice(0, 200), itemIds: [...new Set(usable.map((n) => n.itemId))].slice(0, 200), viewport: { x: vp.x, y: vp.y, zoom: vp.zoom }, ...(visible ? { visible } : {}), ...(picks.length ? { picks: [...picks] } : {}), ...(siteSelection ? { siteSelection } : {}) };
+    const queued = submittedAnnotations?.length ? [...submittedAnnotations] : undefined;
+    const extraNodeIds = queued ? queued.flatMap((a) => [...(a.frameId ? [a.frameId] : []), ...(a.nodeIds ?? [])]) : [];
+    const mergedSelectedIds = [...new Set([...ids.filter((id) => !dropped.has(id)), ...extraNodeIds])].slice(0, 200);
+    return { surface: "canvas", selectedNodeIds: mergedSelectedIds, itemIds: [...new Set(usable.map((n) => n.itemId))].slice(0, 200), viewport: { x: vp.x, y: vp.y, zoom: vp.zoom }, ...(visible ? { visible } : {}), ...(picks.length ? { picks: [...picks] } : {}), ...(siteSelection ? { siteSelection } : {}), ...(queued ? { annotations: queued } : {}) };
   }, [canvasId]);
 
   const qc = useQueryClient(), checkSend = useCallback(() => recheckSiteSelection({ canvasId, doc, selectedNodeIds: () => live.current.selectedNodeIds, readState: (id) => siteApi.state(id).then((s) => (qc.setQueryData(siteKey(id), s), s)) }), [canvasId, doc, qc]);
@@ -196,7 +200,7 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
           {capabilities.agent && (
             <DockShell key={canvasId} scope={scope} title={`Canvas ${canvasId}`} getContext={getContext} suggestions={SUGGESTIONS} stubs={stubs}
               loopTargetExists={capabilities.authorityKey === null ? (id) => !!doc && !!(getFrame(doc, id) || getCard(doc, id)) : undefined}
-              frame={frameId && frameName ? { id: frameId, name: frameName } : undefined} point={point} checkSend={() => { if (flow.phase === "error") gen.reset(); return checkSend(); }}
+              frame={frameId && frameName ? { id: frameId, name: frameName } : undefined} point={point} annotations={annotations} checkSend={() => { if (flow.phase === "error") gen.reset(); return checkSend(); }}
               contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} scope={focus} reveal={selectedNodeIds.length && focusNodes ? () => focusNodes(selectedNodeIds) : undefined} />}
               countLabel={count} placeholder="Ask, or describe what to make" anchorRef={layerRef} insetLeft={dockLeft} bottom={{ wide: 24, narrow: 16 }}
               canPin kbd="A" hotkey hidden={itemOpen} inputRef={inputRef} onPinnedChange={setPinned} onOpenChange={onOpenChange} closeRequest={closeRequest} makeRequest={makeRequest} onViewPlaced={(ids) => { focusNodes?.(ids); highlightNodeIds?.(ids); }}
