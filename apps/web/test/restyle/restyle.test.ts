@@ -244,6 +244,29 @@ describe("what can change while a row is being prepared", () => {
     go();
     expect([quick.status, (await slow).status, (await read(set.id)).set.quote!.notes]).toEqual([200, 409, "Newer."]);
   });
+
+  it("keeps the newer price even when the older request finishes first", async () => {
+    const { set } = await create(pictures(1)), real = mockProvider.estimate.bind(mockProvider);
+    await start(set); await finished(set.id);
+    let releaseFirst!: () => void, releaseSecond!: () => void;
+    let firstIn!: () => void, secondIn!: () => void;
+    const gate1 = new Promise<void>((r) => { releaseFirst = r; });
+    const gate2 = new Promise<void>((r) => { releaseSecond = r; });
+    const entered1 = new Promise<void>((r) => { firstIn = r; });
+    const entered2 = new Promise<void>((r) => { secondIn = r; });
+    vi.spyOn(mockProvider, "estimate")
+      .mockImplementationOnce(async (i) => { firstIn(); await gate1; return real(i); })
+      .mockImplementationOnce(async (i) => { secondIn(); await gate2; return real(i); });
+    const older = retry(set.id, { rows: [0], notes: "Older." });
+    await entered1;
+    const newer = retry(set.id, { rows: [0], notes: "Newer." });
+    await entered2;
+    releaseFirst();
+    const olderRes = await older;
+    releaseSecond();
+    const newerRes = await newer;
+    expect([olderRes.status, newerRes.status, (await read(set.id)).set.quote!.notes]).toEqual([409, 200, "Newer."]);
+  });
 });
 
 describe("retry", () => {

@@ -54,18 +54,23 @@ function performDomAction(
   cmd: InteractPreviewCmd,
   win: Window | null,
 ): void {
-  const scope = win as (Window & typeof globalThis) | null;
+  const scope = (el.ownerDocument?.defaultView ?? win) as (Window & typeof globalThis) | null;
+  const HtmlEl = scope?.HTMLElement ?? HTMLElement;
+  const HtmlInput = scope?.HTMLInputElement ?? HTMLInputElement;
+  const HtmlTextArea = scope?.HTMLTextAreaElement ?? HTMLTextAreaElement;
   const MouseEv = scope?.MouseEvent ?? MouseEvent;
   const KeyboardEv = scope?.KeyboardEvent ?? KeyboardEvent;
   const Ev = scope?.Event ?? Event;
-  const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+  const rect = typeof el.getBoundingClientRect === "function"
+    ? el.getBoundingClientRect()
+    : { left: 0, top: 0, width: 0, height: 0 };
   const clientX = cmd.x ?? rect.left + rect.width / 2;
   const clientY = cmd.y ?? rect.top + rect.height / 2;
 
   if (cmd.action === "click") {
     el.dispatchEvent(new MouseEv("mousedown", { bubbles: true, cancelable: true, clientX, clientY }));
     el.dispatchEvent(new MouseEv("mouseup", { bubbles: true, cancelable: true, clientX, clientY }));
-    if (el instanceof HTMLElement && typeof el.click === "function") {
+    if (el instanceof HtmlEl && typeof el.click === "function") {
       el.click();
     } else {
       el.dispatchEvent(new MouseEv("click", { bubbles: true, cancelable: true, clientX, clientY }));
@@ -83,7 +88,7 @@ function performDomAction(
   if (cmd.action === "scroll") {
     const left = cmd.x ?? 0;
     const top = cmd.y ?? 0;
-    if (el instanceof HTMLElement) {
+    if (el instanceof HtmlEl) {
       if (typeof el.scrollTo === "function") {
         try {
           el.scrollTo({ left, top });
@@ -102,8 +107,9 @@ function performDomAction(
 
   if (cmd.action === "type") {
     const text = cmd.text ?? "";
-    if (el instanceof HTMLElement && typeof el.focus === "function") el.focus();
-    const isInput = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    if (el instanceof HtmlEl && typeof el.focus === "function") el.focus();
+    const isInput = el instanceof HtmlInput || el instanceof HtmlTextArea
+      || el.tagName === "INPUT" || el.tagName === "TEXTAREA";
     if (isInput) {
       const field = el as HTMLInputElement | HTMLTextAreaElement;
       const proto = Object.getPrototypeOf(field);
@@ -112,7 +118,7 @@ function performDomAction(
       else field.value = text;
       field.dispatchEvent(new Ev("input", { bubbles: true }));
       field.dispatchEvent(new Ev("change", { bubbles: true }));
-    } else if (el instanceof HTMLElement && el.isContentEditable) {
+    } else if (el instanceof HtmlEl && el.isContentEditable) {
       el.textContent = text;
       el.dispatchEvent(new Ev("input", { bubbles: true }));
     }

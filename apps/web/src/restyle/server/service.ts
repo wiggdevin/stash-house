@@ -26,6 +26,7 @@ const LIST_MAX = 200, SLOT_WAIT_MS = 2_000, EPS = 1e-6;
 const KeyedItem = RestyleQuoteItemSchema.extend({ key: z.string().nullable(), digests: z.tuple([z.string(), z.string()]).nullable().default(null) });
 const StoredSchema = RestyleSetSchema.omit({ quote: true, approval: true, active: true }).extend({
   provider: GenProviderSchema, rows: z.array(RestyleRowSchema),
+  quoteGen: z.number().int().nonnegative().default(0),
   quote: z.object({ id: z.string(), createdAt: z.string(), expiresAt: z.string(), notes: z.string().nullable(), judge: z.boolean(), total: z.number(), items: z.array(KeyedItem) }).nullable(),
   /** `used`: credits of rows already sent: their price while they run, then what the provider charged. */
   approval: z.object({ quoteId: z.string(), total: z.number(), approvedAt: z.string(), notes: z.string().nullable(), judge: z.boolean(), items: z.array(KeyedItem.extend({ used: z.number() })) }).nullable(),
@@ -111,8 +112,14 @@ function publicQuote(scope: StoreScope, s: Stored, q: StoredQuote): RestyleQuote
   };
 }
 function view(scope: StoreScope, s: Stored): RestyleSet {
-  const { quote, approval, ...rest } = s, a = approval;
-  return { ...rest, quote: quote && publicQuote(scope, s, quote), approval: a && { quoteId: a.quoteId, total: a.total, committed: used(s), approvedAt: a.approvedAt }, active: active(s) };
+  const { quote, approval, quoteGen: _quoteGen, ...rest } = s;
+  const a = approval;
+  return {
+    ...rest,
+    quote: quote && publicQuote(scope, s, quote),
+    approval: a && { quoteId: a.quoteId, total: a.total, committed: used(s), approvedAt: a.approvedAt },
+    active: active(s),
+  };
 }
 
 export function listRestyles(scope: StoreScope): RestyleSummary[] {
@@ -139,19 +146,60 @@ export async function createRestyle(scope: StoreScope, input: CreateRestyleInput
   if (styleFile && files.includes(styleFile)) throw new AgentHttpError(400, "the style cannot also be a layout");
   for (const r of rows) if (!r.layout.title) try { r.layout.title = resolveSource(scope, refOf(r.layout)).title; } catch { r.layout.title = r.layout.itemId; }
   const quote = await priceRows(scope, settings, input.style, input.layouts.map((layout, index) => ({ index, layout })), notes), now = new Date().toISOString();
-  return view(scope, save(scope, { id: `rs_${randomBytes(8).toString("hex")}`, createdAt: now, updatedAt: now, style, notes, ...settings, rows, quote, approval: null }));
+  return view(
+    scope,
+    save(scope, {
+      id: `rs_${randomBytes(8).toString("hex")}`,
+      createdAt: now,
+      updatedAt: now,
+      style,
+      notes,
+      ...settings,
+      rows,
+      quoteGen: 0,
+      quote,
+      approval: null,
+    }),
+  );
 }
 
 const BUSY = "This set is still being made. Wait until every picture has finished.";
 export async function retryRestyle(scope: StoreScope, id: string, input: RetryRestyleInput): Promise<RestyleSet> {
   const s = settle(scope, need(scope, id));
   if (active(s)) throw new AgentHttpError(409, BUSY);
-  const rows = input.rows.map((index) => { const r = rowOf(s, index); if (!r) throw new AgentHttpError(422, `this set has no row ${index}`); return { index, layout: refOf(r.layout) }; });
-  const quote = await priceRows(scope, s, refOf(s.style), rows, input.notes === undefined ? s.notes : input.notes || null);
+  const rows = input.rows.map((index) => {
+    const r = rowOf(s, index);
+    if (!r) throw new AgentHttpError(422, `this set has no row ${index}`);
+    return { index, layout: refOf(r.layout) };
+  });
+  let myGen = 0;
+  const claimed = change(scope, id, (now) => {
+    if (active(now)) throw new AgentHttpError(409, BUSY);
+    myGen = now.quoteGen + 1;
+    now.quoteGen = myGen;
+  });
+  if (!claimed) throw new AgentHttpError(404, "unknown restyle set");
+  const quote = await priceRows(
+    scope,
+    s,
+    refOf(s.style),
+    rows,
+    input.notes === undefined ? s.notes : input.notes || null,
+  );
   const next = change(scope, id, (now) => {
     if (active(now)) throw new AgentHttpError(409, BUSY);
-    // Another request priced or started this set while this one waited for its prices: the newer one stands.
-    if (now.quote?.id !== s.quote?.id || now.approval?.quoteId !== s.approval?.quoteId) throw new AgentHttpError(409, "This set was priced again in the meantime. Read it again.", "estimate_changed");
+    // Newest pricing request wins, regardless of completion order.
+    if (
+      now.quoteGen !== myGen ||
+      now.quote?.id !== s.quote?.id ||
+      now.approval?.quoteId !== s.approval?.quoteId
+    ) {
+      throw new AgentHttpError(
+        409,
+        "This set was priced again in the meantime. Read it again.",
+        "estimate_changed",
+      );
+    }
     now.quote = quote;
   });
   if (!next) throw new AgentHttpError(404, "unknown restyle set");

@@ -103,7 +103,13 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
     title: "Undo & action receipts",
     lines: [
       { text: "Agent mutations record receipts (with runId, scope, summary and changes) and soft-deleted trash entries in ReceiptStore.", source: "packages/data/src/receipts-store.ts", evidence: "export class ReceiptStore {" },
-      { text: "Call undo_run with no arguments (the latest earlier reply that can be undone) or with a receiptId or runId: it reverts recorded changes via /api/agent/undo, including canvas text, style, move, resize and added layers. A value changed since is kept and the answer says partial.", source: "apps/web/src/app/api/agent/undo/route.ts", evidence: 'const path = "/api/agent/undo";' },
+      {
+        text: "Call undo_run with no arguments (the latest earlier reply that can be undone) or with a receiptId or "
+          + "runId: it reverts recorded changes via /api/agent/undo, including canvas text, style, move, resize and "
+          + "added layers. Changed store rows may refuse the undo; changed canvas edits may be kept as partial.",
+        source: "apps/web/src/app/api/agent/undo/route.ts",
+        evidence: 'const path = "/api/agent/undo";',
+      },
       { text: "When given a runId, undo_run queries /agent/undo?runId=... directly to find the undoable receipt for that run.", source: "packages/agent/src/workspace-tools.ts", evidence: "async undo_run(ctx, input)" },
     ],
   },

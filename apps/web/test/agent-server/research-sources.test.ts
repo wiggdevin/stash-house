@@ -1250,3 +1250,19 @@ describe("/api/agent/research route", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("research filename & entity decoding audit fixes", () => {
+  it("handles malformed percent escapes in URL filenames and decodes entities in one pass with codepoints", async () => {
+    expect(research.cleanText("&#128512; &amp;lt;hi&amp;gt; &amp;#39;")).toBe("😀 &lt;hi&gt; &#39;");
+    const png = solidPng(4, 4, [10, 20, 30]);
+    const pctUrl = "https://files.example/summer-50%-off.png";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(png), {
+      status: 200,
+      headers: { "content-type": "image/png" },
+    })));
+    const inspected = await research.researchWeb(scope, { url: pctUrl, mode: "fetch" });
+    expect(inspected.results[0]?.title).toBe("summer-50%-off.png");
+    const saved = await research.saveWebAsset(scope, { url: pctUrl });
+    expect((saved.item as { title: string }).title).toBe("summer-50%-off.png");
+  });
+});

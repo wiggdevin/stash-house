@@ -390,11 +390,11 @@ describe("Declarative Canvas Chrome fixes (chrome-config & CanvasHost)", () => {
     );
     expect(pingRes.ok).toBe(true);
 
-    // Malformed args.command rejected cleanly by ClientCommandSchema.safeParse without throwing
+    // Malformed args.command rejected cleanly by ClientCommandSchema.safeParse and propagates failure
     const badRes = await act(async () =>
       dispatchClientCommand({ type: "activate_action", actionId: "bad-cmd-macro" }, "cmd_bad_macro"),
     );
-    expect(badRes.ok).toBe(true);
+    expect(badRes.ok).toBe(false);
   });
 
   it("resetChrome() on a canvas ONLY deletes canvas:<id> and NEVER deletes shared default scope, while exposing trayTools & sidebarTools", async () => {
@@ -497,6 +497,110 @@ describe("Declarative Canvas Chrome fixes (chrome-config & CanvasHost)", () => {
       input.remove();
       textarea.remove();
       editable.remove();
+    }
+  });
+
+  it("propagates missing macro steps, failed embedded client-commands, and allows sequential tool reuse", async () => {
+    const cfg: CanvasChromeConfig = {
+      version: 1,
+      tools: [
+        {
+          id: "add-one",
+          name: "Add one",
+          icon: "sticky-note",
+          placement: "sidebar",
+          order: 10,
+          action: { kind: "macro", steps: [{ command: "add-note" }] },
+        },
+        {
+          id: "reuse-twice",
+          name: "Reuse twice",
+          icon: "sticky-note",
+          placement: "sidebar",
+          order: 11,
+          action: { kind: "macro", steps: [{ command: "add-one" }, { command: "add-one" }] },
+        },
+        {
+          id: "missing-step",
+          name: "Missing step",
+          icon: "sticky-note",
+          placement: "sidebar",
+          order: 12,
+          action: { kind: "macro", steps: [{ command: "does-not-exist" }] },
+        },
+        {
+          id: "bad-embedded",
+          name: "Bad embedded",
+          icon: "sticky-note",
+          placement: "sidebar",
+          order: 13,
+          action: {
+            kind: "macro",
+            steps: [{
+              command: "client-command",
+              args: { command: { type: "activate_action", actionId: "unknown-nested-action" } },
+            }],
+          },
+        },
+      ],
+    };
+    stubFetch({}, (url, init) => {
+      if ((!init?.method || init.method === "GET") && url.startsWith("/api/chrome")) {
+        return Response.json({ config: url === "/api/chrome?scope=canvas:test" ? cfg : null });
+      }
+      return null;
+    });
+    const doc = createCanvasDoc();
+    renderHost(doc);
+    await waitFor(() => expect(screen.getByTestId("canvas-host")).toBeTruthy());
+
+    const reuseRes = await act(async () =>
+      dispatchClientCommand({ type: "activate_action", actionId: "reuse-twice" }, "cmd_reuse"),
+    );
+    expect(reuseRes.ok).toBe(true);
+    expect(listCards(doc).filter((c) => c.cardKind === "note")).toHaveLength(2);
+
+    const missingRes = await act(async () =>
+      dispatchClientCommand({ type: "activate_action", actionId: "missing-step" }, "cmd_missing"),
+    );
+    expect(missingRes.ok).toBe(false);
+
+    const badEmbedRes = await act(async () =>
+      dispatchClientCommand({ type: "activate_action", actionId: "bad-embedded" }, "cmd_embed"),
+    );
+    expect(badEmbedRes.ok).toBe(false);
+  });
+
+  it("scrolls nested same-origin iframe elements using their owner window HTMLElement constructor", async () => {
+    const host = document.createElement("div");
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("data-live-panel-id", "lp_crosswin");
+    host.appendChild(iframe);
+    document.body.appendChild(host);
+    try {
+      const idoc = iframe.contentDocument!;
+      idoc.body.innerHTML = '<div id="scroller" style="overflow:auto;height:100px">x</div>';
+      const scroller = idoc.getElementById("scroller")!;
+      let scrolledTo: unknown = null;
+      Object.defineProperty(scroller, "scrollTo", {
+        value: (opts: unknown) => { scrolledTo = opts; },
+        configurable: true,
+      });
+      // Force cross-realm constructor check by overriding parent HTMLElement prototype mismatch
+      const winScroll = vi.fn();
+      Object.defineProperty(iframe.contentWindow!, "scrollTo", { value: winScroll, configurable: true });
+      const res = await interactWithPreview(host, {
+        type: "interact_preview",
+        targetId: "lp_crosswin",
+        action: "scroll",
+        selector: "#scroller",
+        x: 12,
+        y: 34,
+      });
+      expect(res.ok).toBe(true);
+      expect(scrolledTo).toEqual({ left: 12, top: 34 });
+    } finally {
+      host.remove();
     }
   });
 });

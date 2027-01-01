@@ -678,4 +678,69 @@ describe("LivePanelNode & GeneratedBlock widget integration", () => {
     fireEvent.keyDown(host, { key: "Backspace" });
     expect(getLivePanel(doc, id)).toBeNull();
   });
+
+  it("micro-React preserves keyed state, runs unmount cleanups, keeps input focus, and guards swatch/grid", async () => {
+    const reactArt = makeArtifact({
+      id: "cmp_reconcile",
+      runtime: "react",
+      code: `
+function Row({ name }) {
+  const [val, setVal] = useState(name);
+  useEffect(() => {
+    window.__mounts = (window.__mounts || 0) + 1;
+    return () => { window.__cleanups = (window.__cleanups || 0) + 1; };
+  }, []);
+  return h("input", { "data-row": name, value: val, onChange: (e) => setVal(e.target.value) });
+}
+function Widget() {
+  const [showA, setShowA] = useState(true);
+  const [text, setText] = useState("");
+  return h("div", null,
+    h("button", { id: "drop", onClick: () => setShowA(false) }, "Drop A"),
+    h("input", { id: "ctrl", value: text, onChange: (e) => setText(e.target.value) }),
+    showA ? h(Row, { key: "a", name: "First" }) : null,
+    h(Row, { key: "b", name: "Second" }),
+  );
+}`,
+    });
+    const html = buildSandboxSrcDoc(reactArt, {});
+    const vc = new VirtualConsole();
+    const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true, virtualConsole: vc });
+    const win = dom.window as typeof dom.window & { __mounts?: number; __cleanups?: number };
+    await new Promise((r) => setTimeout(r, 10));
+
+    // P1-05: typing into controlled input preserves the exact DOM node and focus
+    const ctrl = win.document.getElementById("ctrl") as HTMLInputElement;
+    ctrl.focus();
+    ctrl.value = "a";
+    ctrl.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.document.getElementById("ctrl")).toBe(ctrl);
+    expect(win.document.activeElement).toBe(ctrl);
+
+    // P1-03 + P1-04: removing keyed A runs A's cleanup and keeps B's own state ("Second")
+    const beforeCleanups = win.__cleanups ?? 0;
+    (win.document.getElementById("drop") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.__cleanups).toBe(beforeCleanups + 1);
+    expect(win.document.querySelector('[data-row="First"]')).toBeNull();
+    expect((win.document.querySelector('[data-row="Second"]') as HTMLInputElement).value).toBe("Second");
+
+    // Self-02: declarative swatch rejects CSS injection and grid clamps columns
+    const declArt = makeArtifact({
+      id: "cmp_decl_guard",
+      runtime: "declarative",
+      code: JSON.stringify({
+        type: "grid",
+        columns: 999,
+        children: [{ type: "swatch", color: "red;position:fixed;inset:0", label: "Bad" }],
+      }),
+    });
+    const ddom = new JSDOM(buildSandboxSrcDoc(declArt, {}), { runScripts: "dangerously", virtualConsole: vc });
+    const grid = ddom.window.document.querySelector("#stash-root > div") as HTMLElement;
+    expect(grid.style.cssText).toContain("repeat(12,");
+    const dot = ddom.window.document.querySelector("#stash-root span") as HTMLElement;
+    expect(dot.style.position).toBe("");
+    expect(dot.style.background).toBe("rgb(99, 102, 241)");
+  });
 });

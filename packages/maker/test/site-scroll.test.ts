@@ -491,4 +491,13 @@ describe("films the visitor plays", () => {
     const r = await run(PLAYER, async () => { throw new ScrubEncodeError("no"); });
     expect([r.film, r.warnings.includes(PLAY_FALLBACK_WARNING)]).toEqual(["raw-video", true]);
   });
+
+  it("patch 7: destroy clears reveal timer and detaches video listeners so torn-down stage is never mutated", () => {
+    const src = readFileSync(join(SCROLL_RUNTIME_DIR, "scrollcraft.js"), "utf8");
+    expect(src).toContain("if (scDead || V.painted) return; // Stash patch 7");
+    expect(src).toContain("V.revealTimer = setTimeout(reveal, 2500); // Stash patch 7");
+    expect(src).toContain("if (V.revealTimer) { clearTimeout(V.revealTimer); V.revealTimer = 0; } // Stash patch 7");
+    expect(src).toContain("V.el.removeEventListener('loadedmetadata', V.onMeta)");
+    expect(src).toContain("V.el.removeEventListener('seeked', V.onSeeked)");
+  });
 });

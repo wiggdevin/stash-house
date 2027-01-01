@@ -11,21 +11,38 @@ const SCRIPTS = ["scrollcraft.js", "boot.js"] as const;
 const hex = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 export const runtimeIntegrity = (f: ScrollRuntimeFile) => `sha256-${Buffer.from(SCROLL_RUNTIME_SERVED_HASHES[f], "hex").toString("base64")}`;
 
-// Reverts Stash patches 1-6 on scrollcraft.js to reconstruct byte-identical upstream 0.3.1 for stored revs.
+// Reverts Stash patches 1-7 on scrollcraft.js to reconstruct byte-identical upstream 0.3.1 for stored revs.
 const UPSTREAM_HUNKS: readonly [number, number, string][] = [
-  [49, 50, '     data-sc-parallax="-0.2"  translateY by rate * act-progress * viewport.\n'], [116, 117, "   prefers-reduced-motion. Touch never fires them.\n"], [151, 157, ""], [316, 319, ""], [382, 383, ""],
+  [49, 50, '     data-sc-parallax="-0.2"  translateY by rate * act-progress * viewport.\n'],
+  [116, 117, "   prefers-reduced-motion. Touch never fires them.\n"],
+  [151, 157, ""],
+  [316, 319, ""],
+  [382, 383, ""],
   [416, 419, "        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0] || 0, to: nums[1] || 0.5 });\n"],
-  [433, 434, "          el: c, a: num(nums[0]), b: num(nums[1]),\n"], [559, 561, "        var ms = parseFloat(c.getAttribute('data-sc-count-ms')) || 1400;\n"],
-  [917, 923, ""], [947, 948, ""], [951, 960, "          if (q.to === null) {\n"],
-  [991, 995, "          var on = vis > 0.5;\n          if (on !== (q.state === 1)) { q.state = on ? 1 : 0; q.el.style.pointerEvents = on ? 'auto' : 'none'; }\n"],
-  [1008, 1016, "          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n"],
-  [1028, 1029, "          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n"],
-  [1042, 1043, "          driftB = drifts[d - 1] || D;\n"], [1049, 1051, ""],
-  [1167, 1168, ""],
-  [1170, 1171, "        tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });\n"],
-  [1173, 1174, "        magnets.push({ el: el, k: parseFloat(el.getAttribute('data-sc-magnet')) || 0.3, x: 0, y: 0, tx: 0, ty: 0 });\n"],
-  [1225, 1326, ""],
-  [1384, 1385, ""],
+  [433, 434, "          el: c, a: num(nums[0]), b: num(nums[1]),\n"],
+  [559, 561, "        var ms = parseFloat(c.getAttribute('data-sc-count-ms')) || 1400;\n"],
+  [682, 684, "          V.el.addEventListener('loadedmetadata', function () {\n"],
+  [698, 700, "          });\n"],
+  [704, 705, "            if (V.painted) return;\n"],
+  [706, 707, ""],
+  [710, 711, ""],
+  [719, 720, "          setTimeout(reveal, 2500);\n"],
+  [921, 927, ""],
+  [951, 952, ""],
+  [955, 964, "          if (q.to === null) {\n"],
+  [995, 999, "          var on = vis > 0.5;\n"
+    + "          if (on !== (q.state === 1)) { q.state = on ? 1 : 0;"
+    + " q.el.style.pointerEvents = on ? 'auto' : 'none'; }\n"],
+  [1012, 1020, "          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n"],
+  [1032, 1033, "          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n"],
+  [1046, 1047, "          driftB = drifts[d - 1] || D;\n"],
+  [1053, 1055, ""],
+  [1171, 1172, ""],
+  [1174, 1175, "        tilts.push({ el: el, max: parseFloat(el.getAttribute('data-sc-tilt')) || 6, x: 0, ty: 0, tx: 0, y: 0 });\n"],
+  [1177, 1178, "        magnets.push({ el: el, k: parseFloat(el.getAttribute('data-sc-magnet')) || 0.3, x: 0, y: 0, tx: 0, ty: 0 });\n"],
+  [1229, 1330, ""],
+  [1388, 1389, ""],
+  [1404, 1407, ""],
 ];
 
 function unpatchScrollcraft(served: Buffer): Buffer {

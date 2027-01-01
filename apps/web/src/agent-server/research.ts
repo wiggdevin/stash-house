@@ -824,15 +824,36 @@ export async function safeFetch(
   throw new AgentHttpError(502, "too many redirects");
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+function safeUrlFilename(rawUrl: string): string {
+  const url = new URL(rawUrl);
+  const seg = url.pathname.split("/").pop();
+  if (!seg) return url.hostname;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
 export function cleanText(raw: string | null | undefined, max = 300): string {
   if (!raw) return "";
   return raw
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&(amp|lt|gt|quot|apos|#39);|&#(\d+);/gi, (match, name: string | undefined, num: string | undefined) => {
+      if (num !== undefined) {
+        const cp = Number(num);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      }
+      const key = (name ?? "").toLowerCase();
+      return key === "#39" ? "'" : (HTML_ENTITIES[key] ?? match);
+    })
     .replace(CTRL, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -1191,7 +1212,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
         const sniffed = sniffUpload(fetched.bytes);
         const host = new URL(fetched.finalUrl).hostname;
         buckets.url.push(candidate("url", {
-          title: decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || host).slice(0, 160),
+          title: safeUrlFilename(fetched.finalUrl).slice(0, 160),
           url: fetched.finalUrl,
           snippet: `${sniffed?.mime ?? (fetched.contentType || "remote asset")} (${fetched.bytes.byteLength} bytes)`,
           ...(sniffed?.kind === "image" ? { imageUrl: fetched.finalUrl } : {}),
@@ -1590,8 +1611,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
     const saved = saveUpload(fetched.bytes, store);
     let item: StashItem;
     try {
-      const fallbackTitle = decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || new URL(fetched.finalUrl).hostname);
-      const title = cleanText(input.title || fallbackTitle, 200) || "Web asset";
+      const title = cleanText(input.title || safeUrlFilename(fetched.finalUrl), 200) || "Web asset";
       const rights = defaultRights(fetched.finalUrl, title, now, research);
       const origin = {
         source: RESEARCH_ITEM_SOURCE,

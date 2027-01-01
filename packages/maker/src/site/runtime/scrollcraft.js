@@ -680,7 +680,8 @@
           // Listeners and preload BEFORE src. Assigning src starts the load, so
           // attaching afterwards and then calling load() restarts it and aborts
           // the first request (visible as ERR_ABORTED on the blob URL).
-          V.el.addEventListener('loadedmetadata', function () {
+          V.onMeta = function () {
+            if (scDead) return; // Stash patch 7
             V.ready = true;
             // Force one seek even when the target is already 0. The reveal is
             // gated on a 'seeked' event, and the raf loop only seeks when the
@@ -695,16 +696,19 @@
             // Power Mode, data saver), and there the rejection is harmless: the
             // gesture listeners below retry on the next real touch.
             primeClip(V);
-          });
+          };
+          V.el.addEventListener('loadedmetadata', V.onMeta);
           // Reveal only once a real frame has painted. iOS keeps a seeked-but-
           // never-played muted video blank, so hiding the poster on metadata
           // alone flashes an empty stage.
           var reveal = function () {
-            if (V.painted) return;
+            if (scDead || V.painted) return; // Stash patch 7
             V.painted = true;
+            V.revealTimer = 0; // Stash patch 7
             V.host.classList.add('sc-has-clip');
             V.el.classList.add('sc-has-clip');
           };
+          V.onSeeked = reveal; // Stash patch 7
           V.el.addEventListener('seeked', reveal, { once: true });
           // Never let visibility depend only on an event that may not arrive.
           // On iOS a clip that has not been played can accept a seek and never
@@ -713,7 +717,7 @@
           // act is fine because by then the reader has touched the screen and
           // the decoder is live. Reveal on a timer as well. A stage that is
           // briefly blank is a smaller fault than one that never shows its clip.
-          setTimeout(reveal, 2500);
+          V.revealTimer = setTimeout(reveal, 2500); // Stash patch 7
           V.el.preload = 'auto';
           V.el.muted = true;            // as a property, not only an attribute
           V.el.playsInline = true;
@@ -1398,6 +1402,9 @@
       // leaves the element holding the resource.
       for (var v = 0; v < playheads.length; v++) {
         var V = playheads[v];
+        if (V.revealTimer) { clearTimeout(V.revealTimer); V.revealTimer = 0; } // Stash patch 7
+        if (V.onMeta) { V.el.removeEventListener('loadedmetadata', V.onMeta); V.onMeta = null; } // Stash patch 7
+        if (V.onSeeked) { V.el.removeEventListener('seeked', V.onSeeked); V.onSeeked = null; } // Stash patch 7
         try { V.el.pause(); } catch (e) {}
         if (V.objectURL) {
           try { V.el.removeAttribute('src'); V.el.load(); } catch (e) {}
