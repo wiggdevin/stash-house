@@ -1,7 +1,7 @@
 import { CreateItemInputSchema, ListItemsQuerySchema, type ItemsPage, type StoreAgentChange } from "@stash/schema";
 import { buildUserItem, createItemWithChange, isItemExistsError, uploadExists, uploadPathsOf } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
-import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
+import { apiRoute, badInput, jsonRoute, normalizeColorsParam, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
 import { agentSearch, findBoard, isRankedCursor, listItems, pillFilter, RankedCursorExpiredError, similarItems, suggestions, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
 import type { ImageFeatures } from "@/insights-server/query";
 import { uploadDimensions } from "@/library/server/crop";
@@ -26,10 +26,8 @@ export const GET = apiRoute(path, "GET", (req) => {
   if (raw.cursor !== undefined && !(ranked && isRankedCursor(raw.cursor)) && (!/^-?\d+$/.test(raw.cursor) || !Number.isSafeInteger(Number(raw.cursor)))) {
     return badInput("cursor must be a pageInfo.nextCursor from this listing, or a safe integer offset (negative means zero); omit it for the first page");
   }
-  if (raw.colors !== undefined) {
-    raw.colors = raw.colors.replace(/(^|,)#/g, "$1");
-    if (!/^[a-f0-9]{6}(,[a-f0-9]{6}){0,4}$/i.test(raw.colors)) return badInput("colors must be 1 to 5 comma-separated six-digit hex values, e.g. F76B15");
-  }
+  const colorsErr = normalizeColorsParam(raw);
+  if (colorsErr) return colorsErr;
   const parsed = ListItemsQuerySchema.safeParse(raw);
   if (!parsed.success) return badInput(parsed.error.issues);
   const store = storeOf(req);
