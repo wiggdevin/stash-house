@@ -4,7 +4,7 @@ import { itemId, nnInt, nodeId, posInt, trimStr } from "./maker/shared";
 
 const GenModeSchema = z.enum(["generate", "remix"]);
 export type GenMode = z.infer<typeof GenModeSchema>;
-export const GenProviderSchema = z.enum(["mock", "higgsfield", "kie"]);
+export const GenProviderSchema = z.enum(["mock", "higgsfield", "kie", "codex"]);
 export type GenProvider = z.infer<typeof GenProviderSchema>;
 export const GenJobStatusSchema = z.enum(["initiated", "in_progress", "success", "failure"]);
 export type GenJobStatus = z.infer<typeof GenJobStatusSchema>;

@@ -106,6 +106,13 @@ export const HIGGSFIELD_TABLE: ProviderTable = {
   ]),
 };
 
+export const CODEX_TABLE: ProviderTable = {
+  provider: "codex", livePrice: false, defaults: { generate: "codex-images", remix: "codex-images" },
+  models: catalog([
+    { id: "codex-images", label: "Codex Images", kind: "image", modes: BOTH, resolution: null, quality: null, maxSources: REFS, aspects: GPT_ASPECTS, fixed: {} },
+  ]),
+};
+
 const MOCK_DEFAULT_MODEL = "mock-image-1";
 export const MOCK_TABLE: ProviderTable = {
   provider: "mock", livePrice: true, defaults: { generate: MOCK_DEFAULT_MODEL, remix: MOCK_DEFAULT_MODEL },

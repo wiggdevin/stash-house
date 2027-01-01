@@ -82,17 +82,17 @@ export function GenerationResultActions({ job, request, approvalKey, status, mar
           <p role="status" className={cn("font-medium", ready ? "text-foreground" : "text-destructive")}>{ready ? "Ready" : "Failed"}</p>
           {status !== "Failed" && <p data-testid="agent-estimate-status" className="break-words text-muted-foreground">{status}{ready && libraryNote(draft, job)}</p>}
           <ChargeNotice job={job} className="block" />
-          {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>Needs a fix</Button></div>}
+          {ready && <div className={cn("flex flex-wrap gap-1", !marked && "-ml-3")}><Button size="sm" variant="quiet" icon={marked ? Check : undefined} pressed={marked} onClick={onMark}>Good</Button><Button ref={fix} size="sm" variant="quiet" disabled={pendingQuote} aria-expanded={editing} onClick={() => (editing ? close() : setPrompt(""))}>{job.provider === "codex" ? "New angle or edit" : "Needs a fix"}</Button></div>}
         </div>
       </div>
       {ready ? <ResultButtons jobs={[job]} editing={editing} /> : <Button size="sm" className="self-start" disabled={busy || pendingQuote} onClick={() => void quote()}>{busy ? "Estimating…" : "Try again"}</Button>}
       {editing && (
         <form ref={form} className="scroll-mb-4" data-hotkey-boundary="" data-testid="agent-fix-form" onSubmit={(e) => { e.preventDefault(); void quote(); }} onKeyDown={onEscape(close)}>
-          <Field as="textarea" label="What should change?" autoFocus rows={2} aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="resize-none" />
+          <Field as="textarea" label="What should change?" placeholder={job.provider === "codex" ? "Move the camera to water level. Keep the dawn light." : undefined} autoFocus rows={2} aria-invalid={limit.over || undefined} value={prompt} onChange={(e) => setPrompt(e.target.value)} readOnly={busy} onKeyDown={onEnterSubmit(() => form.current?.requestSubmit())} className="resize-none" />
           <PromptLimit limit={limit} testId="agent-fix-limit" className="mt-1" />
           <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
             <span className="mr-auto text-muted-foreground">Uses this image{(job.frameId || request.canvas?.frameId) ? " · Frame unchanged" : ""}</span>
-            <Button size="sm" variant="quiet" onClick={close}>Cancel</Button><Button type="submit" size="sm" disabled={!prompt.trim() || limit.over || busy || pendingQuote}>{busy ? "Estimating…" : "Estimate"}</Button>
+            <Button size="sm" variant="quiet" onClick={close}>Cancel</Button><Button type="submit" size="sm" disabled={!prompt.trim() || limit.over || busy || pendingQuote}>{job.provider === "codex" ? (busy ? "Checking…" : "Review") : (busy ? "Estimating…" : "Estimate")}</Button>
           </div>
         </form>
       )}

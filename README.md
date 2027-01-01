@@ -69,7 +69,7 @@ image provider for the installation, independently of the chat model. People who
 run generation on that installation use the server account’s subscription limits.
 
 Ask canvas chat for an image or use Generate. To explore another angle, select the
-result and choose Remix. Try “Move the camera to the boat looking up. Keep the
+result and choose Remix, or click **New angle or edit** on the chat result. Try “Move the camera to the boat looking up. Keep the
 yellow staircase, dawn light and copper dome.” Review the reference list before
 running it. Those images go to OpenAI. Keep the original on the canvas as a
 reference for later shots. Details can shift between views.

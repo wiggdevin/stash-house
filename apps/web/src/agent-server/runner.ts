@@ -160,6 +160,7 @@ export function generationOptionsRule(): string {
     const parts = [m.resolution && `resolution ${m.resolution.values.join("/")}`, m.quality && `quality ${m.quality.values.join("/")}`, m.modes.length < 2 && `${m.modes[0]} only`].filter(Boolean);
     return `${m.id} (${m.label}${parts.length ? `; ${parts.join("; ")}` : ""})`;
   });
+  if (table.provider === "codex") return `Image models: ${models.join(", ")}. Uses the ChatGPT subscription. Use the default model ${table.defaults.generate} and omit resolution and quality. For another angle or a revision, call estimate_generation in remix mode with the referenced image as a source. Use the named or selected image first. For "that last shot", verify the latest successful result in this conversation against the canvas. If unclear, ask which image to use. Preserve the subject, setting, lighting and landmarks unless asked to change them. For multiple views of one scene, use the same reference for each view. If it does not exist yet, have the user run the establishing shot first. Never substitute a text-only generation for a missing reference.`;
   return `Image models: ${models.join(", ")}. Default: ${table.defaults.generate}. Pass model, resolution and quality to estimate_generation only from this list. Use the default model and level unless the user names one. Never quote a price from memory, and call a choice the cheapest only after comparing live estimates.`;
 }
 
@@ -401,7 +402,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   update_card: cardChanged, set_card_row: cardChanged, add_card_row: "row added",
   remove_card_row: (d) => (d.removed === true ? "row removed" : "row already gone"),
   explode_node: (d) => `${arrLen(d.partNodeIds)} part nodes`,
-  estimate_generation: (d) => `${Number(d.estimate?.credits) || 0} credits${d.estimate?.allowed === false ? " (over the daily cap)" : ""}`,
+  estimate_generation: (d) => d.estimate?.provider === "codex" ? "ChatGPT subscription" : `${Number(d.estimate?.credits) || 0} credits${d.estimate?.allowed === false ? " (over the daily cap)" : ""}`,
   generate_image: genSummary, remix_image: genSummary, get_generation: genSummary,
   search_web_references: (d) => `${arrLen(d.results)} web references, set ${typeof d.setId === "string" && /^wr_[0-9a-f]{16}$/.test(d.setId) ? d.setId : "?"}`,
   build_site: siteSummary(true), change_site: siteSummary(true), edit_site: siteSummary(false), rebuild_site_section: siteSummary(false),

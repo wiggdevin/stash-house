@@ -7,7 +7,7 @@ import type { AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
 import { childEnv, contentText, guarded, killGroup, logRaw, SESSION_RE, STASH_SURFACE, str, surfaceOf, type DriverInput, type DriverRun, type SurfaceDriver, type McpLaunch, type Sink, type ToolSurface } from "./types";
 
-const CODEX_FEATURES_OFF = [
+export const CODEX_FEATURES_OFF = [
   "apps", "browser_annotation_api", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "code_mode", "code_mode_host",
   "computer_use", "goals", "hooks", "image_generation", "in_app_browser", "in_app_local_automation", "multi_agent_v2", "plugin_sharing",
   "plugins", "remote_plugin", "shell_snapshot", "shell_tool", "skill_mcp_dependency_install", "sleep_tool", "tool_suggest", "unified_exec",
