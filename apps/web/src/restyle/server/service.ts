@@ -77,6 +77,14 @@ const setRow = (s: Stored, index: number, fields: Partial<RestyleRow>) => { cons
 const pauseQueued = (s: Stored, reason: string) => { for (const r of s.rows) if (r.state === "queued") Object.assign(r, { state: "paused", reason }); };
 const refOf = (r: { itemId: string; part: string | null }): GenSource => ({ itemId: r.itemId, part: r.part });
 const used = (s: Stored) => (s.approval?.items ?? []).reduce((n, i) => n + i.used, 0);
+const usedLive = (scope: StoreScope, s: Stored) => {
+  const store = agentStore(scope);
+  return (s.approval?.items ?? []).reduce((n, i) => {
+    const r = rowOf(s, i.index);
+    const live = r?.state === "running" && r.jobId ? store.spendOf(r.jobId) : 0;
+    return n + Math.max(i.used, live);
+  }, 0);
+};
 const WORKING: ReadonlySet<string> = new Set(["queued", "running", "scoring"]);
 const active = (s: Stored) => s.rows.some((r) => WORKING.has(r.state));
 
@@ -207,7 +215,7 @@ async function pump(scope: StoreScope, id: string, quoteId: string): Promise<voi
     const { index } = item, credits = item.credits!, row = rowOf(s, index)!;
     // Each row was priced inside the total. This also stops the rest once a finished row was charged more than its price;
     // rows that are already with the provider by then cannot be called back.
-    if (used(s) + credits > a.total + EPS) {
+    if (usedLive(scope, s) + credits > a.total + EPS) {
       change(scope, id, (now) => pauseQueued(now, `An earlier picture cost more than its price, so sending this one would go over the ${a.total} credits you approved. ${AGAIN}`));
       return;
     }
@@ -216,7 +224,7 @@ async function pump(scope: StoreScope, id: string, quoteId: string): Promise<voi
     // same transaction that reserves its credits.
     const onReserve = (made: GenJob) => {
       const now = load(scope, id);
-      if (!now || now.approval?.quoteId !== quoteId || rowOf(now, index)?.state !== "queued" || used(now) + credits > now.approval.total + EPS) throw new Withdrawn();
+      if (!now || now.approval?.quoteId !== quoteId || rowOf(now, index)?.state !== "queued" || usedLive(scope, now) + credits > now.approval.total + EPS) throw new Withdrawn();
       change(scope, id, (n) => sent(n, index, made));
     };
     let job: GenJob;
@@ -232,6 +240,7 @@ async function pump(scope: StoreScope, id: string, quoteId: string): Promise<voi
       if (known?.status === 429) { await aSlot(); continue; }
       if (!known) console.warn("[restyle] a row could not start:", e instanceof Error ? e.name : "error");
       change(scope, id, (now) => {
+        if (now.approval?.quoteId !== quoteId || rowOf(now, index)?.state !== "queued") return;
         if (known && STOPS_ALL.has(known.code)) pauseQueued(now, stopReason(known.code));
         else if (known?.status === 503) setRow(now, index, { state: "paused", reason: known.message.slice(0, 500) });
         else setRow(now, index, { state: "failed", reason: refusal(known, credits) });
