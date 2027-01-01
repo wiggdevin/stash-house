@@ -115,3 +115,40 @@ test("svgPng mutex: aborting a queued thumb render preserves mutual exclusion fo
   assert.equal(entered, 2);
   assert.equal(maxActive, 1);
 });
+
+test("svgPng mutex: aborting the active render holds the lock until drawSvg settles", async () => {
+  const firstHold = gate<void>();
+  let active = 0, maxActive = 0, entered = 0;
+  const okSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>';
+  const w = await worker({
+    store: paired(LOOP),
+    perms: ["http://127.0.0.1/*", "http://localhost/*"],
+    inject: {
+      rebuildSvg: async () => {
+        active++;
+        entered++;
+        maxActive = Math.max(maxActive, active);
+        if (entered === 1) await firstHold.wait;
+        active--;
+        return { svg: okSvg, w: 1, h: 1 };
+      },
+      svgToPng: async () => ({ b64: b64(PNG), w: 1, h: 1 }),
+    },
+  });
+  const p1 = "44444444-4444-4444-8444-444444444444";
+  const p2 = "55555555-5555-4555-8555-555555555555";
+  const req1 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:0:1", svg: { index: 0, hash: 1 }, panel: p1, scanId: 1 });
+  await tick(20);
+  const req2 = w.panel({ type: "thumb", tabId: 7, documentId: "doc-1", url: "inline-svg:1:2", svg: { index: 1, hash: 2 }, panel: p2, scanId: 1 });
+  await tick(20);
+  // Cancel the ACTIVE render (p1): req1 rejects early, but req2 must NOT enter drawSvg until req1's drawSvg finishes.
+  await w.panel({ type: "cancelThumbs", panel: p1, scanId: 2 });
+  await req1;
+  await tick(30);
+  assert.equal(entered, 1);
+  assert.equal(maxActive, 1);
+  firstHold.open();
+  await req2;
+  assert.equal(entered, 2);
+  assert.equal(maxActive, 1);
+});

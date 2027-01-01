@@ -1,7 +1,7 @@
 "use client";
 import {
   addCard, agentOrigin, CARD_SIZE, createUndoManager, deletedGroup, DETACH_META, duplicate, findFreeCentre,
-  get as getEntity, getFrame, groupMemberIds, groupNodes, listCards, listGroups, liveGroupOf, LOCAL, lockedPartOf,
+  get as getEntity, getFrame, groupMemberIds, groupNodes, listCards, listGroups, listItemNodes, listLivePanels, liveGroupOf, LOCAL, lockedPartOf,
   markMembershipStep, membershipUndoProblem, ops, partBase, pinWidgetPanel, placedSize, referenceTargetProblem, renameGroup, reorder,
   reorderInFrame, replaceItemNode, replaceItemProblem, setBounds, setGroup, setGroupProblem, setItemParts, setLocked,
   setReference, setText, toWorld, trackMembership, undoStepItemIds, ungroup,
@@ -413,6 +413,35 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   const step = (what: string, fn: () => void) => (ownsCapture(drag.current) ? setError(`${what} ${HELD_NOTICE}`) : run(what, fn));
 
+  const readLiveDoc = (d: Y.Doc | null) => {
+    if (!d || d.isDestroyed) return null;
+    const liveItems = listItemNodes(d);
+    const liveMaker = readMakerNodes(d);
+    const liveCards = listCards(d);
+    const livePanels = listLivePanels(d);
+    const liveGroups = d.getMap("sections").size ? listGroups(d) : [];
+    const itemById = new Map(liveItems.map((n) => [n.id, n]));
+    const cardMap = new Map(liveCards.map((c) => [c.id, c]));
+    const floatMap = new Map<string, (typeof liveCards)[number] | (typeof livePanels)[number]>([
+      ...liveCards.map((c) => [c.id, c] as const),
+      ...livePanels.map((p) => [p.id, p] as const),
+    ]);
+    const entity = (id: string) => itemById.get(id) ?? liveMaker.byId.get(id) ?? floatMap.get(id);
+    const arrangeable = (ids: readonly string[]) =>
+      ids.length === 1 ? (itemById.get(ids[0]!) ?? liveMaker.byId.get(ids[0]!) ?? cardMap.get(ids[0]!) ?? null) : null;
+    const lockable = (ids: readonly string[]) =>
+      ids.flatMap((id) => itemById.get(id) ?? liveMaker.byId.get(id) ?? cardMap.get(id) ?? []);
+    const frameFor = (ids: readonly string[]) => {
+      for (const id of ids) {
+        const m = liveMaker.byId.get(id);
+        if (m?.type === "frame") return m;
+        const f = m ? liveMaker.byId.get(m.parentId ?? "") : undefined;
+        if (f?.type === "frame") return f;
+      }
+      return null;
+    };
+    return { liveItems, liveMaker, liveCards, livePanels, liveGroups, itemById, cardMap, floatMap, entity, arrangeable, lockable, frameFor };
+  };
   const arrangeableOf = (ids: readonly string[]) =>
     ids.length === 1 ? (byId.get(ids[0]!) ?? maker.byId.get(ids[0]!) ?? cardById.get(ids[0]!) ?? null) : null;
   const lockableOf = (ids: readonly string[]) =>
@@ -421,7 +450,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const lockable = lockableOf(sel);
   const allLocked = lockable.length > 0 && lockable.every((n) => n.locked);
   const arrange = (where: ArrangeWhere, ids: readonly string[] = sel) => {
-    const n = arrangeableOf(ids);
+    const liveState = readLiveDoc(doc);
+    const n = liveState ? liveState.arrangeable(ids) : arrangeableOf(ids);
     if (!doc || !n) return;
     if (n.locked) {
       const name = n.type === "item" ? n.cache.title : n.type === "frame" ? n.name : n.type === CANVAS_CARD_NODE_TYPE ? cardLabel(n) : layerLabel(n.name);
@@ -435,13 +465,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const blockedBy = ids.find((id) => !isLockedNode(doc, id) && lockedPartOf(doc, id));
     const open = ids.filter((id) => !isLockedNode(doc, id) && !lockedPartOf(doc, id));
     if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
-    if (blockedBy) setError(`Delete: the ${partCaptionText(partCaption(null, lockedPartOf(doc, blockedBy)!.part ?? ""))} part of ${byId.get(blockedBy)?.cache.title || "this card"} is locked; unlock it first`);
+    if (blockedBy) {
+      const title = (artboards(doc).get(blockedBy)?.toJSON() as ItemNode | undefined)?.cache?.title ?? byId.get(blockedBy)?.cache.title;
+      setError(`Delete: the ${partCaptionText(partCaption(null, lockedPartOf(doc, blockedBy)!.part ?? ""))} part of ${title || "this card"} is locked; unlock it first`);
+    }
     const kept = ids.filter((id) => !open.includes(id));
     setSelected(kept);
     return kept;
   };
   const toggleLock = (ids: readonly string[] = sel) => {
-    const targets = lockableOf(ids);
+    const liveState = readLiveDoc(doc);
+    const targets = liveState ? liveState.lockable(ids) : lockableOf(ids);
     if (!doc || !targets.length) return;
     const lockedNow = targets.every((n) => n.locked);
     if (document.activeElement?.closest("[data-testid^=canvas-node-resize-]")) hostRef.current?.focus();
@@ -449,7 +483,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   const motionWhy = sel.length === 1 ? motionBlock(one) : "select one image or video card";
   const makeMotion = async (ids: readonly string[] = sel, workingSel?: { ids: string[] }) => {
-    const n = ids.length === 1 ? byId.get(ids[0]!) : undefined;
+    const liveState = readLiveDoc(doc);
+    const n = ids.length === 1 ? (liveState ? liveState.itemById.get(ids[0]!) : byId.get(ids[0]!)) : undefined;
     if (!doc || !n || motionBlock(n) || motionBusy.current || undoBusy.current) return;
     if (ownsCapture(drag.current)) return setError(`Make motion ${HELD_NOTICE}`);
     motionBusy.current = true; setMotionReading(true);
@@ -1022,9 +1057,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const startTitle = (g: GroupInfo) => { setRenaming(g.id); setVp((v) => titleInView(v, size, g, leftW)); };
   const makeGroup = (ids: readonly string[] = sel, workingSel?: { ids: string[] }) => {
     if (!doc || !ids.length || refuseHeld("Group")) return;
+    const liveState = readLiveDoc(doc);
     const idSet = new Set(ids);
     run("Group", () => {
-      const id = groupNodes(doc, ids.filter((nid) => !idSet.has(byId.get(nid)?.parentId ?? "")), undefined, LOCAL);
+      const id = groupNodes(doc, ids.filter((nid) => !idSet.has((liveState ? liveState.itemById.get(nid)?.parentId : byId.get(nid)?.parentId) ?? "")), undefined, LOCAL);
       setSelecting(false); setSelected([]); if (workingSel) workingSel.ids = []; startTitle(listGroups(doc).find((g) => g.id === id)!);
     });
   };
@@ -1321,14 +1357,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   // A group is not a node: show its outline, and select what is in it.
   const focusOn = (ids: readonly string[], select = true, currentSel: readonly string[] = sel) => {
-    const groupById = new Map(groups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
-    const found = wanted.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
+    const liveState = readLiveDoc(doc);
+    const liveGroups = liveState ? liveState.liveGroups : groups;
+    const groupById = new Map(liveGroups.map((g) => [g.id, g])), wanted = [...new Set(ids)];
+    const lookup = (id: string) => (liveState ? liveState.entity(id) : entityOf(id));
+    const found = wanted.flatMap((id) => lookup(id) ?? []) as unknown as CanvasItemNode[], shown = wanted.flatMap((id) => groupById.get(id) ?? []);
     if (!found.length && !shown.length) return null;
     const there = new Set([...found, ...shown].map((n) => n.id)), focused = wanted.filter((id) => there.has(id));
     const picked = [...new Set(focused.flatMap((id) => groupById.get(id)?.memberIds ?? [id]))];
     if (select) setSelected(picked);
     // selecting anything in a frame opens the inspector: keep clear of it
-    const frame = select ? frameOf(picked) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
+    const frame = select ? (liveState ? liveState.frameFor(picked) : frameOf(picked)) : activeFrame, pad = frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false);
     if (shown.length) pad.top = Math.max(pad.top, 100);
     setVp(fitViewport(contentRect([...found, ...shown.map((g) => g.bounds)]), size, pad));
     return { focused, selected: select ? picked : [...currentSel] };
@@ -1449,8 +1488,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const rawNorm = rawRef.trim().toLowerCase().replace(/_/g, "-");
     const ref = normalizeBuiltInRef(rawRef);
     const activeSel = workingSel ? workingSel.ids : sel;
-    const activeOne = activeSel.length === 1 ? byId.get(activeSel[0]!) : undefined;
-    const activeLockable = lockableOf(activeSel);
+    const liveState = readLiveDoc(doc);
+    const activeOne = activeSel.length === 1 ? (liveState ? liveState.itemById.get(activeSel[0]!) : byId.get(activeSel[0]!)) : undefined;
+    const activeLockable = liveState ? liveState.lockable(activeSel) : lockableOf(activeSel);
     const applySel = (next: string[]) => {
       setSelected(next);
       if (workingSel) workingSel.ids = [...next];
@@ -1548,7 +1588,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         return true;
       }
       case "detach": {
-        const target = typeof args?.nodeId === "string" ? byId.get(args.nodeId) : activeOne;
+        const target = typeof args?.nodeId === "string"
+          ? (liveState ? liveState.itemById.get(args.nodeId) : byId.get(args.nodeId))
+          : activeOne;
         if (target) await detachPart(target);
         return true;
       }
@@ -1578,24 +1620,40 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "redo":
         stepUndo("redo");
         return true;
-      case "select-all":
-        applySel([...nodes, ...maker.frames, ...floats].filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
+      case "select-all": {
+        const all = liveState
+          ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+          : [...nodes, ...maker.frames, ...floats];
+        applySel(all.filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
         return true;
+      }
       case "clear-selection":
       case "deselect":
         applySel([]);
         return true;
-      case "focus-nodes":
-        if (Array.isArray(args?.ids)) {
-          const out = focusOn(args.ids.filter((x): x is string => typeof x === "string"), true, activeSel);
-          if (out && workingSel) workingSel.ids = [...out.selected];
+      case "focus-nodes": {
+        if (!Array.isArray(args?.ids)) return false;
+        const ids = args.ids.filter((x): x is string => typeof x === "string");
+        if (!args.ids.length) {
+          applySel([]);
+          return true;
         }
+        if (!ids.length) return false;
+        const out = focusOn(ids, true, activeSel);
+        if (!out) return false;
+        if (workingSel) workingSel.ids = [...out.selected];
         return true;
-      case "open-inspector":
-        if (typeof args?.targetId === "string" && entityOf(args.targetId)) applySel([args.targetId]);
+      }
+      case "open-inspector": {
+        if (typeof args?.targetId === "string") {
+          const exists = liveState ? !!liveState.entity(args.targetId) : !!entityOf(args.targetId);
+          if (!exists) return false;
+          applySel([args.targetId]);
+        }
         setInspectorOpen(args?.open !== false);
         if (args?.open !== false && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); }
         return true;
+      }
       case "prompt":
       case "open-chat":
         openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : typeof args?.text === "string" ? args.text : "");
@@ -1690,9 +1748,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
     if (cmd.type === "set_viewport") {
       if (cmd.fit) {
-        const rect = contentRect([...allNodes(), ...groups.map((g) => g.bounds)]);
+        const liveState = readLiveDoc(doc);
+        const liveNodes = liveState
+          ? [...liveState.liveItems, ...liveState.liveMaker.frames, ...liveState.liveCards, ...liveState.livePanels]
+          : allNodes();
+        const liveGroups = liveState ? liveState.liveGroups : groups;
+        const rect = contentRect([...liveNodes, ...liveGroups.map((g) => g.bounds)]);
         const pad = insets(!!activeFrame && (!narrow || inspectorOpen));
-        if (groups.length) pad.top = Math.max(pad.top, 100);
+        if (liveGroups.length) pad.top = Math.max(pad.top, 100);
         const nextVp = rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 };
         setVp(nextVp);
         return { ok: true, result: { fit: true, viewport: nextVp } };
@@ -1707,8 +1770,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
 
     if (cmd.type === "open_inspector") {
+      const liveState = readLiveDoc(doc);
       if (cmd.targetId) {
-        if (!entityOf(cmd.targetId)) return { ok: false, error: `Target node ${cmd.targetId} not found` };
+        const exists = liveState ? !!liveState.entity(cmd.targetId) : !!entityOf(cmd.targetId);
+        if (!exists) return { ok: false, error: `Target node ${cmd.targetId} not found` };
         setSelected([cmd.targetId]);
         if (workingSel) workingSel.ids = [cmd.targetId];
       }
@@ -1718,7 +1783,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         setDockClose((n) => n + 1);
       }
       if (cmd.open && narrow) {
-        const targetFrame = cmd.targetId ? frameOf([cmd.targetId]) : activeFrame;
+        const targetFrame = cmd.targetId ? (liveState ? liveState.frameFor([cmd.targetId]) : frameOf([cmd.targetId])) : activeFrame;
         if (targetFrame) fitFrame(targetFrame.id, true);
       }
       return { ok: true, result: { open: cmd.open, targetId: cmd.targetId ?? null } };
@@ -1834,7 +1899,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "motion":
         return { name: "motion", label: motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion", disabled: !!motionWhy || motionReading, icon: <Film className="size-4" />, onClick: () => void makeMotion() };
       case "lock":
-        return { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: toggleLock };
+        return { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: () => toggleLock() };
       case "front":
       case "forward":
       case "backward":
@@ -2102,7 +2167,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
         <SelectionTools left={leftW} right={rightReserve} count={sel.length} selecting={selecting} toggle={() => setSelecting(!selecting)}
-          group={!selecting && selectedMaker?.type === "layer" ? undefined : makeGroup} note={reference && !selecting ? () => openReference(reference.id) : undefined}
+          group={!selecting && selectedMaker?.type === "layer" ? undefined : () => makeGroup()} note={reference && !selecting ? () => openReference(reference.id) : undefined}
           replace={one && !selecting && !replaceItemProblem(doc, one.id) ? () => openReference(one.id, true) : undefined} attachedPart={attachedPart}
           remove={groupedSelection && !setGroupProblem(doc, sel, null) ? () => !refuseHeld("Remove") && run("Remove", () => setGroup(doc, sel, null, LOCAL)) : undefined} />
       )}
@@ -2139,7 +2204,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           ) : null}
           open={inspectorOpen} yielded={inspectorYielded} dock={inspectorDock}
           onOpenChange={(o) => { setInspectorOpen(o); if (o && narrow) fitFrame(panelFrame.id, true); if (o && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); } }}
-          act={run} guarded={step} onSelect={setSelected} onArrange={arrange} onLock={toggleLock} />
+          act={run} guarded={step} onSelect={setSelected} onArrange={(w) => arrange(w)} onLock={() => toggleLock()} />
       )}
       {doc && <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={panelSel} focusNodes={focusNodesStable} />}
       {ghost && (

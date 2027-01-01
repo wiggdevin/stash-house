@@ -77,7 +77,15 @@ export function usePictures() {
     held: (wanted: readonly ChatPicture[]) => wanted.filter(w => current.current.some(p => p.id === w.id)),
     /** A refused send: the held copies go now (one a run still holds stays, the server keeps it). */
     refused: (sent: readonly ChatPicture[]) => { for (const p of sent) discard(p.id); },
-    sent: () => { update(current.current.filter(p => !entries.includes(p))); warn(""); },
+    sent: (sentIds?: readonly string[]) => {
+      if (sentIds) {
+        const ids = new Set(sentIds);
+        update(current.current.filter(p => !(p.id && ids.has(p.id))));
+      } else {
+        update(current.current.filter(p => !entries.includes(p)));
+      }
+      warn("");
+    },
   };
 }
 

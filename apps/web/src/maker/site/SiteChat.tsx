@@ -234,7 +234,7 @@ export function SiteChat({ makeId, state, page, pick, onClearPick, onApplyEdit, 
       setNotice("Could not send right now. Try again.");
       return;
     }
-    if (target.pictures?.length) pictures.sent();
+    if (target.pictures?.length) pictures.sent(target.pictures.map((p) => p.id));
     setNotice(null);
     if (!continuing) ctl.setDraft((d) => (d === text ? "" : d));
     ctl.setView("thread");

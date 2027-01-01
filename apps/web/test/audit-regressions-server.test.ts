@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { addMakeVersion, buildUserItem, getStore, MakeStore } from "@stash/data";
+import { addMakeVersion, buildUserItem, getStore, MakeStore, retireApprovalRecord } from "@stash/data";
 import { openRunJournal, readRunJournal } from "@/agent-server/recovery/journal";
 import { manage, resetBrokerForTests, work, type BrokerConnection } from "@/agent-server/connect/broker";
+import { estimateForRequest, startJob } from "@/agent-server/jobs";
+import { agentGlobals, agentStore } from "@/agent-server/state";
 import { googleCallback, googleStart } from "@/lib/auth/http";
 import { FLOW_COOKIE } from "@/lib/auth/context";
 import { agentSearch } from "@/library/server/catalog";
@@ -33,7 +35,7 @@ afterAll(() => {
 });
 
 describe("web server audit regressions", () => {
-  it("A1-9: companion broker redelivers unapproved awaiting job after lease expires, never after approve", () => {
+  it("A1-9: companion broker redelivers unapproved awaiting job after lease expires and rejects stale decline/approve after redelivery", () => {
     const owner = "owner_a19";
     const created = manage(owner, { action: "create", name: "Comp", kind: "companion", scope: { type: "library" } });
     const connection = created.connection!;
@@ -44,17 +46,93 @@ describe("web server audit regressions", () => {
     const conn = (globalThis as Record<symbol, Map<string, BrokerConnection>>)[Symbol.for("stash.v2.connection-broker")]!.get(connection.id)!;
     const first = work(conn, { action: "poll" });
     expect(first.job?.message).toBe("Do work");
+    expect(first.job?.deliveryId).toMatch(/^[a-f0-9]{32}$/);
     // Immediate retry within delivery lease does not redeliver.
     expect(work(conn, { action: "poll" }).job).toBeNull();
-    // After 10s delivery lease expires, lost poll response can be recovered.
+    // After 10s delivery lease expires, lost poll response can be recovered with a new deliveryId.
     spy.mockReturnValue(now + 10_001);
     const redelivered = work(conn, { action: "poll" });
     expect(redelivered.job?.id).toBe(first.job!.id);
-    // Once approved (running), job is never redelivered.
-    const approved = work(conn, { action: "approve", jobId: first.job!.id });
+    expect(redelivered.job?.deliveryId).not.toBe(first.job!.deliveryId);
+    // Stale first delivery cannot approve after redelivery.
+    expect(() => work(conn, { action: "approve", jobId: first.job!.id, deliveryId: first.job!.deliveryId })).toThrow(/Delivery is no longer current/);
+    // Current delivery approves the job.
+    const approved = work(conn, { action: "approve", jobId: first.job!.id, deliveryId: redelivered.job!.deliveryId });
     expect(approved.token).toBeTruthy();
+    // Stale first delivery declining (with stale deliveryId, no deliveryId, or declined flag) cannot kill the approved running job.
+    expect(() => work(conn, { action: "finish", jobId: first.job!.id, ok: false, text: "Declined", deliveryId: first.job!.deliveryId, declined: true })).toThrow(/Delivery is no longer current/);
+    expect(() => work(conn, { action: "finish", jobId: first.job!.id, ok: false, text: "Declined" })).toThrow(/Delivery is no longer current/);
+    expect(() => work(conn, { action: "finish", jobId: first.job!.id, ok: false, text: "Declined", deliveryId: redelivered.job!.deliveryId, declined: true })).toThrow(/Request already approved/);
+    expect(work(conn, { action: "status", jobId: first.job!.id }).active).toBe(true);
+    // Once approved (running), job is never redelivered.
     spy.mockReturnValue(now + 30_000);
     expect(work(conn, { action: "poll" }).job).toBeNull();
+    // Current delivery finishes cleanly.
+    expect(work(conn, { action: "finish", jobId: first.job!.id, ok: true, text: "All done", deliveryId: redelivered.job!.deliveryId }).ok).toBe(true);
+  });
+
+  it("generation approval retirement inside reservation tx rejects retired key and retry never refunds another worker's initiated job", async () => {
+    vi.stubEnv("STASH_GEN_PROVIDER", "mock");
+    vi.stubEnv("STASH_AUTH_MODE", "open");
+    const scope = fixtureScope();
+    const est = await estimateForRequest(scope, { mode: "generate", prompt: "atomic test", sources: [] });
+    const store = getStore(scope);
+    const aStore = agentStore(scope);
+    const req = {
+      mode: "generate" as const,
+      prompt: "atomic test",
+      sources: [],
+      maxCredits: est.credits,
+      approved: {
+        key: est.approvalKey!,
+        provider: est.provider,
+        model: est.model,
+        resolution: est.resolution ?? null,
+        quality: est.quality ?? null,
+        aspect: est.aspect ?? "",
+        sourceCount: est.sourceCount ?? 0,
+        credits: est.credits,
+      },
+    };
+    // Simulate concurrent worker retiring approval in DB after pre-check / before reservation tx.
+    const est2 = await estimateForRequest(scope, { mode: "generate", prompt: "atomic test", sources: [] });
+    expect(retireApprovalRecord(store, est.approvalKey!, est2.approvalKey!)).toBe(true);
+    await expect(startJob(scope, req, { requestedBy: "personal" })).rejects.toThrow(/priced again/i);
+    expect(aStore.findJobByApprovalKey(est.approvalKey!)).toBeNull();
+
+    // Retry while another worker holds an initiated job (not in this process's agentGlobals().jobs map) must NOT fail or refund it.
+    const est3 = await estimateForRequest(scope, { mode: "generate", prompt: "other worker", sources: [] });
+    const now = new Date().toISOString();
+    const otherJobId = `g_${"a".repeat(32)}`;
+    aStore.reserveSpend(otherJobId, "mock", est3.credits, "2027-01-01", 1000);
+    aStore.putJob({
+      id: otherJobId, status: "initiated", mode: "generate", provider: "mock", model: est3.model,
+      resolution: est3.resolution ?? null, quality: est3.quality ?? null, aspect: est3.aspect ?? "",
+      prompt: "other worker", sources: [], credits: est3.credits, approvedCredits: est3.credits,
+      chargedCredits: null, itemId: `u_${"b".repeat(32)}`, canvasId: null, nodeId: null, frameId: null,
+      approvalKey: est3.approvalKey!, width: est3.width ?? 1024, height: est3.height ?? 1024,
+      requestedBy: "personal", errorCode: null, createdAt: now, updatedAt: now,
+    });
+    agentGlobals().recovered = true;
+    const retry = await startJob(scope, {
+      mode: "generate",
+      prompt: "other worker",
+      sources: [],
+      maxCredits: est3.credits,
+      approved: {
+        key: est3.approvalKey!,
+        provider: est3.provider,
+        model: est3.model,
+        resolution: est3.resolution ?? null,
+        quality: est3.quality ?? null,
+        aspect: est3.aspect ?? "",
+        sourceCount: est3.sourceCount ?? 0,
+        credits: est3.credits,
+      },
+    }, { requestedBy: "personal" });
+    expect(retry.id).toBe(otherJobId);
+    expect(retry.status).toBe("initiated");
+    expect(aStore.getJob(otherJobId)?.status).toBe("initiated");
   });
 
   it("A1-10: RunJournal.keep(false) leaves ended=false for recovery when final reply save failed", () => {

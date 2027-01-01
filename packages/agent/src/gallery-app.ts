@@ -279,7 +279,8 @@ function paint(id) {
     const b = li.querySelector(".tile"), ph = b.querySelector(".ph");
     if (ph) { const img = el("img"); img.alt = ""; img.src = thumbs.get(id); ph.replaceWith(img); }
   }
-  if (box.open && view.items[box.i] && view.items[box.i].id === id && !box.large) setPic(thumbs.get(id));
+  const openItem = box.open ? activeBoxItem() : null;
+  if (openItem && openItem.id === id && !boxState.large) setPic(thumbs.get(id));
 }
 
 // ---- actions ----

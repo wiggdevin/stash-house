@@ -27,7 +27,7 @@ const validOrigin = (value: string) => {
   return u.origin;
 };
 let activeStop: (() => void) | undefined;
-type WorkerJob = { id: string; message: string; token: string; scope: { type: "library" } | { type: "canvas"; canvasId?: string }; history?: { message: string; text: string }[] };
+type WorkerJob = { id: string; message: string; token: string; deliveryId?: string; scope: { type: "library" } | { type: "canvas"; canvasId?: string }; history?: { message: string; text: string }[] };
 
 export async function runJob(driver: Driver, model: "claude-sonnet-5-6" | "gpt-6.3-astra" | "gemini-4-neon-high" | "grok-4.7", origin: string, job: WorkerJob): Promise<{ ok: boolean; text: string }> {
   const dir = mkdtempSync(join(tmpdir(), "stash-companion-")), settings = join(dir, "connection.json");
@@ -104,10 +104,11 @@ async function main() {
       const ok = (await rl.question("Run this request with your own account? [y/N] ")).trim().toLowerCase() === "y";
       if (stopping) break;
       let result = { ok: false, text: "Request declined on the companion device." };
+      const delivery = job.deliveryId ? { deliveryId: job.deliveryId } : {};
       if (ok) {
         try {
           const [driver, model] = DRIVERS[choice];
-          const { token: runToken } = await call({ action: "approve", driver: choice, model, jobId: job.id }) as { token: string };
+          const { token: runToken } = await call({ action: "approve", driver: choice, model, jobId: job.id, ...delivery }) as { token: string };
           if (stopping) result = { ok: false, text: "Companion disconnected before the agent started." };
           else {
             let checking = false, active = true;
@@ -119,7 +120,7 @@ async function main() {
           }
         } catch { console.log("Request expired or was cancelled; no agent was started."); continue; }
       }
-      try { await call({ action: "finish", jobId: job.id, ...result }); } catch { console.log("Request expired or was cancelled; reconnect if needed."); }
+      try { await call({ action: "finish", jobId: job.id, ...delivery, ...(!ok ? { declined: true } : {}), ...result }); } catch { console.log("Request expired or was cancelled; reconnect if needed."); }
     }
   } finally { rl.close(); }
 }

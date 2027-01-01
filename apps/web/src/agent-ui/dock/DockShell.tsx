@@ -254,7 +254,7 @@ export function DockShell(props: DockShellProps) {
     target.autonomous = autonomy?.on === true;
     const run = startChat(scope, text, getContext(excluded, checked, batchSnapshot?.annotations), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
-    if (target.pictures?.length) pictures.sent();
+    if (target.pictures?.length) pictures.sent(target.pictures.map((p) => p.id));
     setNotice(null);
     if (!target.frame) { ctl.setDraft((d) => (d === rawDraft ? "" : d)); setExcluded(new Set()); }
     ctl.setView("thread");
@@ -285,16 +285,17 @@ export function DockShell(props: DockShellProps) {
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
   };
-  const send = (text = ctl.draft, continuing = false, attach = false, overrideNotes?: readonly CanvasNote[], pictureIds?: readonly string[]) => {
+  const send = (text = ctl.draft, continuing = false, attach = false, overrideNotes?: readonly CanvasNote[], pictureKeys?: readonly number[]) => {
     const batchNotes = overrideNotes ? [...overrideNotes] : attach && !continuing && annotations?.notes.length ? [...annotations.notes] : [];
     const batchSnapshot = batchNotes.length
       ? { annotations: toAgentAnnotations(batchNotes), refs: batchNotes.map((n) => ({ id: n.id, rev: n.rev })) }
       : undefined;
     const outgoing = batchNotes.length ? formatAnnotationsMessage(batchNotes, text) : text;
+    const picturesBlocked = attach && (pictureKeys ? pictures.entries.some((p) => pictureKeys.includes(p.key) && !p.id) : pictures.blocked);
     const attachedPictures = attach
-      ? (pictureIds ? pictures.ready.filter((p) => pictureIds.includes(p.id)) : pictures.ready)
+      ? (pictureKeys ? pictures.ready.filter((p) => pictureKeys.includes(p.key)) : pictures.ready)
       : [];
-    if ((attach && !pictureIds && pictures.blocked) || (!outgoing.trim() && !attachedPictures.length) || codePointLength(outgoing) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
+    if (picturesBlocked || (!outgoing.trim() && !attachedPictures.length) || codePointLength(outgoing) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
     const target = sendTarget(scope);
     if (attach) target.pictures = attachedPictures;
     // Multi-note canvas annotations run on the main canvas agent rather than a single-frame parallel fence.
@@ -373,19 +374,21 @@ export function DockShell(props: DockShellProps) {
     requestAnimationFrame(step);
   });
   useBump(closeRequest, () => { if (stateRef.current.pinned) { setInstantExit(true); dispatch({ type: "unpin" }); } apply(dispatch({ type: "close" }), false); });
-  const pendingBatchSubmit = useRef<{ draft: string; notes: CanvasNote[]; target: SendTarget; pictureIds: string[] } | null>(null);
+  const pendingBatchSubmit = useRef<{ draft: string; notes: CanvasNote[]; target: SendTarget; pictureKeys: number[] } | null>(null);
   useBump(annotations?.submitRequest ?? 0, () => {
     if (!annotations?.notes.length) return;
     loop.setOpen(false);
     if (imageOpen) closeImage();
     setInstantExit(false);
     dispatch({ type: "open", via: "pointer", thread: true });
-    const snapshot = { draft: ctl.draft, notes: [...annotations.notes], target: sendTarget(scope), pictureIds: pictures.ready.map((p) => p.id) };
-    if (sendBlocked(getSession(scope))) {
+    const pictureKeys = pictures.entries.map((p) => p.key);
+    const snapshot = { draft: ctl.draft, notes: [...annotations.notes], target: sendTarget(scope), pictureKeys };
+    const snapshotPicturesBlocked = pictures.entries.some((p) => pictureKeys.includes(p.key) && !p.id);
+    if (sendBlocked(getSession(scope)) || snapshotPicturesBlocked || busy || waiting) {
       pendingBatchSubmit.current = snapshot;
       return;
     }
-    send(snapshot.draft, false, true, snapshot.notes, snapshot.pictureIds);
+    send(snapshot.draft, false, true, snapshot.notes, snapshot.pictureKeys);
   });
   useEffect(() => {
     const queued = pendingBatchSubmit.current;
@@ -395,9 +398,10 @@ export function DockShell(props: DockShellProps) {
       pendingBatchSubmit.current = null;
       return;
     }
-    if (blocked || busy || waiting) return;
+    const queuedPicturesBlocked = pictures.entries.some((p) => queued.pictureKeys.includes(p.key) && !p.id);
+    if (blocked || busy || waiting || queuedPicturesBlocked) return;
     pendingBatchSubmit.current = null;
-    send(queued.draft, false, true, queued.notes, queued.pictureIds);
+    send(queued.draft, false, true, queued.notes, queued.pictureKeys);
   });
   useEffect(() => (hotkey ? onOpenAgentDock(() => { setInstantExit(false); apply(dispatch({ type: "open", via: "key", thread: hasThread() })); }) : undefined), [hotkey, dispatch, apply, hasThread]);
   useLayoutEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);

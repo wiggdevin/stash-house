@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain ESM tool without types
 import { readFullBackup, takeFullBackup } from "../../../tools/backup/core.mjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import {
   AgentStore, buildUserItem, checkAgentChangeRevert, deleteUploads, findApprovalRetiredBy, openIdentityStore,
-  recoverOutstandingGeneration, retireApprovalRecord, saveApprovalRecord, saveUpload,
+  recoverOutstandingGeneration, retireApprovalRecord, runInTransaction, saveApprovalRecord, saveUpload,
   sweepWorkspaceUploads, updatePicksWithChange, uploadExists,
 } from "../src/index";
 import { fixtureStore, hex32, PNG, type FixtureStore } from "./fixture-store";
@@ -93,7 +94,7 @@ describe("data & backup audit regressions", () => {
     expect(findApprovalRetiredBy(s, "k1")).toBeNull();
   });
 
-  it("A2-2 & A2-10: saveUpload unlinks on rollback, deleteUploads preserves on rollback, sweep preserves unregistered files", () => {
+  it("A2-2 & A2-10: saveUpload unlinks on rollback, deleteUploads/sweep defer unlink until commit, sweep preserves valid unregistered files", () => {
     const dir = tempDir("stash-data-a22-");
     const s = makeStore(dir);
 
@@ -101,24 +102,77 @@ describe("data & backup audit regressions", () => {
     expect(() => s.transaction(() => {
       rolledPath = saveUpload(PNG, s).path;
       expect(uploadExists(rolledPath, s)).toBe(true);
+      expect(existsSync(join(dir, "store/workspaces/personal", rolledPath))).toBe(true);
       throw new Error("abort upload");
     })).toThrow("abort upload");
     expect(uploadExists(rolledPath, s)).toBe(false);
+    expect(existsSync(join(dir, "store/workspaces/personal", rolledPath))).toBe(false);
 
     const kept = saveUpload(PNG, s).path;
+    const keptAbs = join(dir, "store/workspaces/personal", kept);
     expect(() => s.transaction(() => {
       deleteUploads([kept], s);
       throw new Error("abort delete");
     })).toThrow("abort delete");
     expect(uploadExists(kept, s)).toBe(true);
+    expect(existsSync(keptAbs)).toBe(true);
 
-    const orphanAbs = join(dir, "store/workspaces/personal/uploads/orphan.png");
+    expect(deleteUploads([kept], s)).toBe(1);
+    expect(existsSync(keptAbs)).toBe(false);
+
+    // Register an expired unreferenced upload + drop a valid-named unregistered upload beside it.
+    const expired = saveUpload(PNG, s).path;
+    const expiredAbs = join(dir, "store/workspaces/personal", expired);
+    s.prepare("UPDATE uploads SET created_at=? WHERE workspace_id=:workspace AND path=?").run("2020-01-01T00:00:00.000Z", expired);
+    const orphanRel = `uploads/u_${"a".repeat(32)}.png`;
+    const orphanAbs = join(dir, "store/workspaces/personal", orphanRel);
     mkdirSync(join(dir, "store/workspaces/personal/uploads"), { recursive: true });
     writeFileSync(orphanAbs, PNG);
+
+    // Nested sweep inside a rolled-back outer transaction must not delete the file on disk.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    sweepWorkspaceUploads({ db: s.db });
+    expect(() => runInTransaction(s.db, () => {
+      sweepWorkspaceUploads({ db: s.db }, Date.parse("2027-01-01T00:00:00.000Z"));
+      throw new Error("outer rollback");
+    })).toThrow("outer rollback");
+    expect(existsSync(expiredAbs)).toBe(true);
     expect(existsSync(orphanAbs)).toBe(true);
-    expect(warn).toHaveBeenCalled();
+
+    // Top-level sweep removes expired tracked upload while warning & preserving the unregistered file.
+    warn.mockClear();
+    const swept = sweepWorkspaceUploads({ db: s.db }, Date.parse("2027-01-01T00:00:00.000Z"));
+    expect(swept).toEqual([`personal/${expired}`]);
+    expect(existsSync(expiredAbs)).toBe(false);
+    expect(existsSync(orphanAbs)).toBe(true);
+    expect(warn).toHaveBeenCalledWith("upload sweep preserved unregistered upload file", "personal", orphanRel);
+  });
+
+  it("store.onCommit/onRollback restore TX_DEPTH before hooks so DB calls inside hooks do not leak open transactions", () => {
+    const dir = tempDir("stash-data-txdepth-");
+    const s = makeStore(dir);
+    let sawCommitBoards = 0;
+    s.transaction(() => {
+      s.createBoard({ title: "Committed" });
+      s.onCommit(() => {
+        expect(s.db.isTransaction).toBe(false);
+        sawCommitBoards = s.listBoards().length;
+        s.transaction(() => { s.createBoard({ title: "From Hook" }); });
+      });
+    });
+    expect(sawCommitBoards).toBe(1);
+    expect(s.db.isTransaction).toBe(false);
+    expect(s.listBoards()).toHaveLength(2);
+
+    let sawRollbackBoards = -1;
+    expect(() => s.transaction(() => {
+      s.onRollback(() => {
+        expect(s.db.isTransaction).toBe(false);
+        sawRollbackBoards = s.listBoards().length;
+      });
+      throw new Error("boom");
+    })).toThrow("boom");
+    expect(sawRollbackBoards).toBe(2);
+    expect(s.db.isTransaction).toBe(false);
   });
 
   it("A2-7: pick undo refuses to restore a removed pick when a different item instance occupies the same id", () => {
@@ -173,5 +227,21 @@ describe("data & backup audit regressions", () => {
     expect(() => readFullBackup(badBackup)).toThrow();
     expect(s.listBoards()).toEqual([]);
     expect(readFileSync(join(badBackup, "manifest.json"), "utf8")).toContain("version");
+
+    // Staged DB + staged store validation after tidy() rejects a marker mutated mid-copy.
+    const cdb = new DatabaseSync(join(live, "canvas.db"));
+    try {
+      cdb.exec("PRAGMA journal_mode=WAL; CREATE TABLE doc_updates (seq INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, workspace_id TEXT, canvas_id TEXT, subdoc_guid TEXT, data BLOB, created_at INTEGER);");
+    } finally { cdb.close(); }
+    await expect(takeFullBackup(
+      { db: join(live, "stash.db"), canvas: join(live, "canvas.db"), store: join(live, "store"), library: null, out },
+      {
+        at: (phase: string) => {
+          if (phase === "databases") {
+            writeFileSync(join(live, "store/workspaces/.stash-store-layout"), "mutated-during-copy");
+          }
+        },
+      },
+    )).rejects.toThrow(/layout marker is missing or different/i);
   });
 });

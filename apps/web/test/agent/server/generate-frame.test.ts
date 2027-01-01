@@ -237,7 +237,7 @@ describe("W1-B1 frame generation", () => {
     const jK1 = (await run(mkB(k1))).body.job!; await settleJobs();
     expect([(await keyStatus(k0.approvalKey!)).body.key, (await routeEstimate({ ...target(plain), replaces: k1.approvalKey })).status]).toEqual([expect.objectContaining({ status: "job", job: expect.objectContaining({ id: jK1.id }) }), 409]);
     delete (globalThis as Record<symbol, unknown>)[BOOK_KEY];
-    expect([(await keyStatus(k1.approvalKey!)).body.key, (await keyStatus(k0.approvalKey!)).body.key, (await run(mkB(k0))).status, (await routeEstimate({ ...target(plain), replaces: k0.approvalKey })).status]).toEqual([expect.objectContaining({ status: "job", job: expect.objectContaining({ id: jK1.id }) }), { status: "unknown" }, 409, 409]);
+    expect([(await keyStatus(k1.approvalKey!)).body.key, (await keyStatus(k0.approvalKey!)).body.key, (await run(mkB(k0))).status, (await routeEstimate({ ...target(plain), replaces: k0.approvalKey })).status]).toEqual([expect.objectContaining({ status: "job", job: expect.objectContaining({ id: jK1.id }) }), expect.objectContaining({ status: "job", job: expect.objectContaining({ id: jK1.id }) }), 409, 409]);
 
     const small = await toolEstimate("gf-fb", { selectedNodeIds: [plain] }, { frameId: plain }), named = await toolEstimate("gf-fb", { selectedNodeIds: [plain] }, { frameId: plain, resolution: small.estimate.resolution });
     await onDoc("gf-fb", (doc) => doc.transact(() => { const m = doc.getMap("artboards").get(plain) as Y.Map<unknown>; m.set("width", 3000); m.set("height", 3750); }, LOCAL));

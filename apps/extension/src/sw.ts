@@ -245,19 +245,31 @@ type SvgSource = { index: number; hash: number } | { text: string };
 async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, signal?: AbortSignal): Promise<{ blob: Blob; w: number; h: number }> {
   const prev = svgTail;
   let release!: () => void, timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, acquired = false;
+  let done: Promise<unknown> | undefined;
   svgTail = new Promise<void>((r) => (release = r));
   const cancelled = new Promise<never>((_, rej) => { onAbort = () => rej(new MediaError("Cancelled: a newer scan", true)); if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true }); });
   cancelled.catch(noop);
   try {
     await Promise.race([prev, cancelled]);
     acquired = true;
-    const late = new Promise<never>((_, rej) => (timer = setTimeout(() => rej(svgRefused()), 5000))), work = drawSvg(t, source, size);
+    const late = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(svgRefused()), 5000);
+      (timer as { unref?: () => void }).unref?.();
+    });
+    const work = drawSvg(t, source, size);
     late.catch(noop); work.catch(noop);
-    return await Promise.race([work, late, cancelled]);
+    done = Promise.race([work, late]);
+    done.catch(noop);
+    return await Promise.race([done, cancelled]);
   } finally {
-    clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
-    if (acquired) release(); else void prev.then(release, release);
+    const finish = () => { clearTimeout(timer); release(); };
+    if (done) {
+      void done.then(finish, finish);
+    } else {
+      clearTimeout(timer);
+      if (acquired) release(); else void prev.then(release, release);
+    }
   }
 }
 async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }) {

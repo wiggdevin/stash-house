@@ -1,7 +1,7 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { UPLOAD_MAX_BYTES, UPLOAD_PATH_PATTERN, StashItemSchema, GenJobSchema, AGENT_TOOL_NAMES, ChatEventSchema, AgentContextSchema, type StashItem } from "@stash/schema";
-import { runInTransaction, type Store, type IdentityStore } from "./store";
+import { onTransactionCommit, runInTransaction, type Store, type IdentityStore } from "./store";
 import { workspaceMediaPath, uploadsHome } from "./config";
 import { hex32, nowIso } from "./util";
 
@@ -314,7 +314,12 @@ export function deleteUploads(paths: string[], store: Store): number {
         store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p);
         if (existsSync(abs)) toUnlink.push(abs);
       }
-      if (toUnlink.length) store.onCommit(() => { for (const abs of toUnlink) rmSync(abs, { force: true }); });
+      if (toUnlink.length) store.onCommit(() => {
+        for (const abs of toUnlink) {
+          try { rmSync(abs, { force: true }); }
+          catch (e) { console.warn("stash: could not remove upload file", abs, e instanceof Error ? e.message : e); }
+        }
+      });
       return toUnlink.length;
     });
   } catch (e) {
@@ -329,15 +334,14 @@ export function sweepWorkspaceUploads(identity: IdentityStore, now = Date.now())
   for (const { id } of db.prepare("SELECT id FROM workspaces").all()) {
     const scope = { workspaceId: String(id) };
     try {
-      const toUnlink: { key: string; abs: string }[] = [];
-      runInTransaction(db, () => {
+      const swept = runInTransaction(db, () => {
         const has = (table: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
         const used = references(scope.workspaceId, (sql) => db.prepare(`${sql} WHERE workspace_id=?`).all(scope.workspaceId), has, now), ws = workspaceMediaPath(scope), root = uploadsHome(scope);
         // Holds past MEDIA_HOLD_TTL_MS belong to changes that never reached a receipt; they no longer keep anything.
         if (has("media_holds")) for (const r of db.prepare("SELECT id, path, created_at FROM media_holds WHERE workspace_id=?").all(scope.workspaceId))
           if (!holdLive(r.created_at, now)) db.prepare("DELETE FROM media_holds WHERE workspace_id=? AND id=? AND path=?").run(scope.workspaceId, String(r.id), String(r.path));
         if (existsSync(ws)) for (const name of readdirSync(ws)) if (!["uploads", "makes", "web-refs"].includes(name) || !lstatSync(workspaceMediaPath(scope, name)).isDirectory()) throw new Error("unknown workspace media layout");
-        if (!existsSync(root)) return;
+        if (!existsSync(root)) return [];
         const rows = db.prepare("SELECT path,created_at,status FROM uploads WHERE workspace_id=?").all(scope.workspaceId);
         for (const r of rows) if (!UPLOAD_PATH_PATTERN.test(String(r.path)) || !Number.isFinite(Date.parse(String(r.created_at)))) throw new Error("invalid upload row");
         const reg = new Set(rows.map((r) => String(r.path)));
@@ -346,15 +350,21 @@ export function sweepWorkspaceUploads(identity: IdentityStore, now = Date.now())
           if (!UPLOAD_PATH_PATTERN.test(path) || !lstatSync(workspaceMediaPath(scope, path)).isFile()) throw new Error("unknown uploads layout");
           if (!reg.has(path)) console.warn("upload sweep preserved unregistered upload file", scope.workspaceId, path);
         }
+        const toUnlink: { key: string; abs: string }[] = [];
         for (const { path, abs } of rows.filter((r) => r.status === "ready" && !used.has(String(r.path)) && now - Date.parse(String(r.created_at)) >= 86_400_000).map((r) => ({ path: String(r.path), abs: workspaceMediaPath(scope, String(r.path)) }))) {
           db.prepare("DELETE FROM uploads WHERE workspace_id=? AND path=?").run(scope.workspaceId, path);
           toUnlink.push({ key: `${scope.workspaceId}/${path}`, abs });
         }
+        if (toUnlink.length) {
+          onTransactionCommit(db, () => {
+            for (const { key, abs } of toUnlink) {
+              try { if (existsSync(abs)) rmSync(abs); } catch (e) { console.warn("upload sweep could not remove file", key, e instanceof Error ? e.message : e); }
+            }
+          });
+        }
+        return toUnlink.map((x) => x.key);
       });
-      for (const { key, abs } of toUnlink) {
-        try { if (existsSync(abs)) rmSync(abs); } catch (e) { console.warn("upload sweep could not remove file", key, e instanceof Error ? e.message : e); }
-        gone.push(key);
-      }
+      gone.push(...swept);
     } catch (e) { console.warn("upload sweep skipped workspace", scope.workspaceId, e instanceof Error ? e.message : e); }
   }
   return gone;

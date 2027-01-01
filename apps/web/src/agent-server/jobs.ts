@@ -328,8 +328,11 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
       state: target?.state ?? null, authority: run ? "run" : "owner", levelNamed,
     };
     const expiresAtMs = Date.now() + APPROVAL_TTL_MS, expiresAt = new Date(expiresAtMs).toISOString();
-    const store = getStore(storeScope);
+    const store = getStore(storeScope), aStore = agentStore(storeScope);
     store.transaction(() => {
+      if (replaces && aStore.findJobByApprovalKey(replaces)) {
+        throw err(409, "This estimate already made a picture. Ask for a new estimate.");
+      }
       saveApprovalRecord(store, { key, quote, expiresAt });
       if (replaces && !retireApprovalRecord(store, replaces, key)) {
         throw err(409, "This estimate was already priced again in another place. Ask for a new estimate.");
@@ -368,13 +371,6 @@ function approvalMismatch(a: GenApproval, e: GenEstimate): string | null {
 interface Claim { key: string; quote: Quote; slot: string | null; }
 type Submission = { choice: GenChoice; sources: ResolvedSource[]; runId?: string; stillApproved?: () => boolean; cleanup?: () => Promise<void>; };
 
-function settleOrphanedInitiated(storeScope: StoreScope, job: GenJob): GenJob {
-  if (job.status !== "initiated" || job.providerJobId || agentGlobals().jobs.has(job.id)) return job;
-  const failed = recordJobFailure(storeScope, job.id, "internal", { refund: true, frameId: job.frameId });
-  if (failed?.canvasId && !failed.frameId) void canvasWrite(failed.canvasId, (doc) => setGenerationStatus(doc, failed.id, "failure", "internal", SERVER));
-  return failed ?? job;
-}
-
 export async function startJob(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions): Promise<GenJob> {
   recoverOpenJobs(storeScope);
   const key = req.approved?.key ?? null;
@@ -385,7 +381,7 @@ export async function startJob(storeScope: StoreScope, req: GenerateRequest, opt
   const a = scopeOf(key, storeScope);
   if (a?.starting) return a.starting;
   const prior = agentStore(storeScope).findJobByApprovalKey(key);
-  if (prior) return settleOrphanedInitiated(storeScope, prior);
+  if (prior) return prior;
   if (book().retired.has(key) || persistedRetiredBy(storeScope, key)) throw err(409, "this estimate was priced again; run the new one", "estimate_changed");
   if (!a) throw err(409, "this estimate has expired; check the price again", "estimate_changed");
   const moved = quoteMismatch(a, req);
@@ -470,12 +466,25 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
       const existing = store.store.transaction(() => {
         const previous = claim && store.findJobByApprovalKey(claim.key);
         if (previous) return previous;
+        if (claim) {
+          const rec = getApprovalRecord<Quote>(store.store, claim.key);
+          if (!rec || !sameActor(rec.quote, storeScope)) {
+            throw err(409, "this estimate has expired; check the price again", "estimate_changed");
+          }
+          if (rec.retiredBy !== null || book().retired.has(claim.key)) {
+            throw err(409, "this estimate was priced again; run the new one", "estimate_changed");
+          }
+          const expiresAt = Date.parse(rec.expiresAt);
+          if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+            throw err(409, "this estimate has expired; check the price again", "estimate_changed");
+          }
+        }
         if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) throw err(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
         store.putJob(job); store.putFollowContext(job.id, context);
         opts.onReserve?.(job);
         return null;
       });
-      if (existing) return settleOrphanedInitiated(storeScope, existing);
+      if (existing) return existing;
 
       if (req.canvas && !frameId) {
         const node = placedSize({ cache: { title: "", cover: null, ...size } }), canvas = req.canvas;

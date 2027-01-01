@@ -190,13 +190,17 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const frame: TxHooks = { onCommit: [], onRollback: [] };
   stack.push(frame);
   TX_HOOKS.set(db, stack);
+  let settled = false;
   try {
     const out = fn();
     if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
     assertTransactionUsable(db);
     db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
     stack.pop();
+    TX_DEPTH.set(db, depth);
+    settled = true;
     if (depth === 0) {
+      DOOMED.delete(db);
       TX_HOOKS.delete(db);
       for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db);
       PENDING_READY.delete(db);
@@ -208,7 +212,10 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
     return out;
   } catch (e) {
     const err = depth === 0 ? endFailedTransaction(db, e) : endFailedLevel(db, depth, name, e);
+    TX_DEPTH.set(db, depth);
+    settled = true;
     if (depth === 0) {
+      DOOMED.delete(db);
       const all = stack.splice(0);
       TX_HOOKS.delete(db);
       for (let i = all.length - 1; i >= 0; i--) runTxHooks(all[i]!.onRollback, true);
@@ -218,8 +225,10 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
     }
     throw err;
   } finally {
-    TX_DEPTH.set(db, depth);
-    if (depth === 0) DOOMED.delete(db);
+    if (!settled) {
+      TX_DEPTH.set(db, depth);
+      if (depth === 0) DOOMED.delete(db);
+    }
   }
 }
 

@@ -1,9 +1,10 @@
 import { createRequire } from "node:module";
-import { createCanvasDoc, LOCAL, ops } from "@stash/doc";
+import { createCanvasDoc, listGroups, LOCAL, ops } from "@stash/doc";
 import type { ComponentArtifact } from "@stash/schema";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeClientCommand } from "@/agent-ui/client-bridge-ui";
+import { usePictures } from "@/agent-ui/dock/Pictures";
 import { __resetAgentStores, getSession, resetSession, sendChat, takeLastChatReply } from "@/agent-ui/store";
 import { CLIENT_COMMAND_EVENT, type ClientCommandEventDetail, type ClientCommandResponse } from "@/canvas/chrome-config";
 import { interactWithPreview } from "@/canvas/client-command";
@@ -206,5 +207,141 @@ describe("web UI audit regressions", () => {
     }));
     expect(res.ok).toBe(true);
     expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([id1]);
+  });
+
+  it("CanvasHost macros abort on failed focus-nodes, read live Yjs across duplicate -> lock -> delete, and Group/Lock button clicks work", async () => {
+    const doc = createCanvasDoc();
+    const cache = { title: "Card", colors: [], aspect: 1, cover: null };
+    const id1 = ops.placeItem(doc, { itemId: "it_1", itemKind: "image", x: 0, y: 0, cache }, LOCAL);
+    const id2 = ops.placeItem(doc, { itemId: "it_2", itemKind: "image", x: 400, y: 0, cache }, LOCAL);
+
+    let loadedChrome = false;
+    stubFetch({}, (url, init) => {
+      if ((!init?.method || init.method === "GET") && url.startsWith("/api/chrome")) {
+        loadedChrome = true;
+        return Response.json({
+          config: {
+            version: 1,
+            tools: [
+              {
+                id: "builtin-lock",
+                name: "Lock",
+                icon: "lock",
+                placement: "rail",
+                order: 29,
+                action: { kind: "builtin", ref: "lock" },
+              },
+              {
+                id: "macro-missing-focus",
+                name: "Missing Focus Then Delete",
+                icon: "sparkles",
+                placement: "rail",
+                order: 30,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "focus-nodes", args: { ids: ["does-not-exist"] } },
+                    { command: "delete" },
+                  ],
+                },
+              },
+              {
+                id: "macro-dup-lock-delete",
+                name: "Duplicate Lock Delete",
+                icon: "sparkles",
+                placement: "rail",
+                order: 31,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "duplicate" },
+                    { command: "lock" },
+                    { command: "delete" },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return null;
+    });
+
+    const { getByRole, getByTestId } = renderHost(doc);
+    await waitFor(() => expect(loadedChrome).toBe(true));
+
+    // Select id1, then run a macro whose focus-nodes fails: must abort and keep id1 intact.
+    fireEvent.pointerDown(getByTestId(`canvas-node-${id1}`), { button: 0 });
+    fireEvent.pointerUp(getByTestId(`canvas-node-${id1}`), { button: 0 });
+    const failedFocus = await act(async () => new Promise<ClientCommandResponse>((resolve) => {
+      window.dispatchEvent(new CustomEvent<ClientCommandEventDetail>(CLIENT_COMMAND_EVENT, {
+        detail: { commandId: "cmd_missing_focus", command: { type: "activate_action", actionId: "macro-missing-focus" }, respond: resolve },
+      }));
+    }));
+    expect(failedFocus.ok).toBe(false);
+    expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([id1, id2]);
+
+    // Duplicate -> Lock -> Delete must lock the newly duplicated node from live Yjs and refuse to delete it.
+    const dupLockDel = await act(async () => new Promise<ClientCommandResponse>((resolve) => {
+      window.dispatchEvent(new CustomEvent<ClientCommandEventDetail>(CLIENT_COMMAND_EVENT, {
+        detail: { commandId: "cmd_dup_lock_del", command: { type: "activate_action", actionId: "macro-dup-lock-delete" }, respond: resolve },
+      }));
+    }));
+    expect(dupLockDel.ok).toBe(true);
+    const afterDup = ops.listItemNodes(doc);
+    expect(afterDup).toHaveLength(3);
+    const dupNode = afterDup.find((n) => n.id !== id1 && n.id !== id2);
+    expect(dupNode?.locked).toBe(true);
+
+    // Click toolbar Lock and SelectionTools Group buttons with real MouseEvents (never pass MouseEvent as ids).
+    fireEvent.pointerDown(getByTestId(`canvas-node-${id1}`), { button: 0 });
+    fireEvent.pointerUp(getByTestId(`canvas-node-${id1}`), { button: 0 });
+    fireEvent.click(getByTestId("canvas-tool-lock"));
+    expect(ops.listItemNodes(doc).find((n) => n.id === id1)?.locked).toBe(true);
+    fireEvent.click(getByTestId("canvas-tool-lock"));
+    expect(ops.listItemNodes(doc).find((n) => n.id === id1)?.locked).toBe(false);
+
+    fireEvent.pointerDown(getByTestId(`canvas-node-${id2}`), { button: 0, shiftKey: true });
+    fireEvent.pointerUp(getByTestId(`canvas-node-${id2}`), { button: 0, shiftKey: true });
+
+    fireEvent.click(getByRole("button", { name: "Group" }));
+    expect(listGroups(doc)).toHaveLength(1);
+  });
+
+  it("usePictures.sent(sentIds) removes only sent attachment ids and keeps unsent or still-uploading files", async () => {
+    let resolveSecond!: (res: Response) => void;
+    let uploads = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (String(url).includes("/api/agent/attachments") && init?.method === "POST") {
+        uploads++;
+        if (uploads === 1) return Promise.resolve(Response.json({ attachmentId: "att_first" }));
+        return new Promise<Response>((r) => { resolveSecond = r; });
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }));
+
+    let api!: ReturnType<typeof usePictures>;
+    function Harness() {
+      api = usePictures();
+      return <div data-testid="pic-count">{api.entries.length}</div>;
+    }
+    render(<Harness />);
+
+    const f1 = new File([new Uint8Array([1, 2, 3])], "one.png", { type: "image/png" });
+    const f2 = new File([new Uint8Array([4, 5, 6])], "two.png", { type: "image/png" });
+    act(() => api.add([f1, f2]));
+    await waitFor(() => expect(api.ready.map((p) => p.id)).toEqual(["att_first"]));
+    expect(api.entries).toHaveLength(2);
+    expect(api.blocked).toBe(true);
+
+    // Marking only att_first as sent preserves f2 (still uploading).
+    act(() => api.sent(["att_first"]));
+    expect(api.entries).toHaveLength(1);
+    expect(api.entries[0]?.file).toBe(f2);
+
+    // Once f2 finishes uploading, it becomes ready and is never lost.
+    resolveSecond(Response.json({ attachmentId: "att_second" }));
+    await waitFor(() => expect(api.ready.map((p) => p.id)).toEqual(["att_second"]));
+    expect(api.blocked).toBe(false);
   });
 });

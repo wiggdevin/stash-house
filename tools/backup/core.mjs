@@ -301,6 +301,8 @@ export async function takeFullBackup(input, deps = {}) {
     }
 
     const folders = tidy(files, staged, copied.folders), entry = ({ bytes, sha256, mtimeMs }) => ({ bytes, sha256, mtimeMs });
+    if (!folders.includes(PERSONAL_DIR)) throw new BackupError("the backup is missing store/workspaces/personal");
+    requireSameStore(join(files, DB), join(files, STORE));
     for (const name of Object.keys(databases)) staged.set(name, readThrough(join(files, name)));
     const manifest = {
       format: FORMAT, takenAt, rounds, library: library !== null, databases, folders,
