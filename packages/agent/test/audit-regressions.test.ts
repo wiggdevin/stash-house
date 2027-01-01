@@ -12,7 +12,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("agent audit regressions", () => {
   it("B17: gallery closes modal on view replacement and guards large-preview updates by active view/item", async () => {
     const html = galleryHtml();
-    expect(html).toContain("boxState.view === v && boxState.id === it.id && view === v");
+    expect(html).toContain("const cur = activeBoxItem();");
+    expect(html).toContain("if (box.open && cur && cur.id === it.id) { boxState.large = true; setPic(url); }");
     expect(html).toContain("if (box.open) box.close()");
     type DomEl = { open: boolean; showModal(): void; close(): void; click(): void };
     type DomWin = {
