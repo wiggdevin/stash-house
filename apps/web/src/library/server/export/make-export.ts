@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { MakeRevConflict, MakeStore, getStore, makePath } from "@stash/data";
 import { ExportLimitError, renderPage } from "@stash/maker/export";
@@ -37,18 +37,24 @@ export async function exportMake(storeScope: StoreScope, make: Make, input: Expo
   if (owner && owner.canvasId === make.canvasId && (MULTI_FRAME_MAKE_TYPES as readonly string[]).includes(owner.makeType)) throw new MakeExportError(`that frame belongs to make ${owner.id}; export it through that make`, 409);
   const width = Math.round(snap.frame.width), height = Math.round(snap.frame.height), scale = input.scale ?? 1;
   const token = holdSnapshot(make.canvasId, frameId, snap);
-  const result = await withHeld(token, () => (deps.render ?? renderPage)({ url: framePageUrl(origin, make.canvasId, frameId, input.t, token), width, height, format: input.format, scale, quality: input.format === "jpg" ? input.quality : undefined, javaScript: false }));
+  const result = await withHeld(token, () => (deps.render ?? renderPage)({ url: framePageUrl(origin, make.canvasId, frameId, input.t, token), width, height, format: input.format, scale, quality: input.format === "jpg" ? input.quality : undefined, javaScript: false, requireLoadedAssets: true }));
   if (result.bytes.byteLength === 0) throw new ExportLimitError("the export produced no bytes");
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x${deps.journal ? `-${deps.journal.id}` : ""}.${input.format}`, storeScope);
+  const suffix = deps.journal ? deps.journal.id : crypto.randomUUID().slice(0, 8);
+  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x-${suffix}.${input.format}`, storeScope);
   mkdirSync(dirname(abs), { recursive: true });
   deps.journal?.touch(abs);
   writeFileSync(abs, result.bytes);
   const provenance = frameProvenance(snap, make.madeFrom);
   const file = { kind: input.format, media: { root: "store" as const, path: mediaPath }, ...(input.format !== "pdf" ? { frameFingerprint } : {}), width: input.format === "pdf" ? width : width * scale, height: input.format === "pdf" ? height : height * scale, bytes: result.bytes.byteLength, ...(provenance ? { provenance } : {}) };
   let next = make, output: MakeOutput;
-  if (deps.journal) output = deps.journal.addOutput(make.rev, file);
-  else { readyForOutput(makes, make); next = makes.addOutput(make.id, file); output = next.outputs.at(-1)!; }
+  try {
+    if (deps.journal) output = deps.journal.addOutput(make.rev, file);
+    else { readyForOutput(makes, make); next = makes.addOutput(make.id, file); output = next.outputs.at(-1)!; }
+  } catch (e) {
+    if (!deps.journal) try { rmSync(abs, { force: true }); } catch {}
+    throw e;
+  }
   if (make.makeType === "motion" && !deps.journal) {
     const cur = next.spec ?? {};
     next = makes.update(make.id, { spec: { ...cur, motion: { ...((cur.motion ?? {}) as Record<string, unknown>), poster: { path: mediaPath, fingerprint: motionFingerprint(snap.frame, snap.children) } } } });

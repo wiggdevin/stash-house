@@ -2,10 +2,12 @@ import { targetedChangesSinceBuild, type SiteState } from "@stash/schema";
 
 export function contentRev(state: SiteState, rev: number): number {
   const byRev = new Map(state.versions.map((v) => [v.rev, v]));
+  const seen = new Set<number>();
   let r = rev;
-  for (let i = 0; i < 50; i++) {
+  while (!seen.has(r)) {
+    seen.add(r);
     const v = byRev.get(r);
-    if (v?.kind !== "restore" || v.fromRev === null || v.fromRev >= r) break;
+    if (v?.kind !== "restore" || typeof v.fromRev !== "number" || v.fromRev >= r) break;
     r = v.fromRev;
   }
   return r;

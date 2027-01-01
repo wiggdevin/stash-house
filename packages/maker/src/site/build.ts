@@ -495,9 +495,10 @@ export function sectionRange(html: string, key: string): { start: number; end: n
 export function maxStashCounter(html: string, pageIndex: number): number {
   const prefix = `s${pageIndex.toString(36)}`;
   let max = -1;
-  for (const m of html.matchAll(/data-stash-id="(s[0-9a-z]+)"/g)) {
-    if (!m[1]!.startsWith(prefix)) continue;
-    const n = parseInt(m[1]!.slice(prefix.length), 36);
+  for (const el of elementsInOrder(parse(html) as unknown as HtmlNode, true)) {
+    const sid = attrVal(el, "data-stash-id");
+    if (!sid || !/^s[0-9a-z]+$/.test(sid) || !sid.startsWith(prefix)) continue;
+    const n = parseInt(sid.slice(prefix.length), 36);
     if (Number.isFinite(n) && n > max) max = n;
   }
   return max;

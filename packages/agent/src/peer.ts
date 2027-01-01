@@ -394,12 +394,21 @@ export class CanvasPeer {
     for (const notify of [...this.onBreak]) notify();
     setTimeout(() => { try { provider.destroy(); } catch { /* already gone */ } }, 0);
   }
+  private closed = false;
   /** A fresh copy from the server after a refusal: whatever this peer wrote that the server did not store is dropped. */
   private reopen(): Promise<void> {
+    if (this.closed) return Promise.reject(new ToolError("the canvas connection is closed"));
     return (this.reopening ??= (async () => {
+      if (this.closed) throw new ToolError("the canvas connection is closed");
       const old = this.current;
       try { old.provider.destroy(); } catch { /* already gone */ }
-      this.current = await connect(this.o, this.observe, this.timeoutMs);
+      const next = await connect(this.o, this.observe, this.timeoutMs);
+      if (this.closed) {
+        try { next.provider.destroy(); } catch { /* already gone */ }
+        next.doc.destroy();
+        throw new ToolError("the canvas connection is closed");
+      }
+      this.current = next;
       noteOwnCopy(this.current.doc, this.clients);
       this.retired.set(old.doc, this.broken?.reason ?? LOST);
       // calls queued on the old copy and calls on the new one keep one order (canvas-order.ts)
@@ -408,13 +417,15 @@ export class CanvasPeer {
       this.broken = null;
       // the old copy is not destroyed: a call that still holds it may write to it, and that write is noted as lost
       // (CanvasProvider.destroy), never confirmed by what the call wrote there before
-    })().catch((e) => { throw new ToolError(e instanceof Error ? e.message.slice(0, 300) : "could not reload the canvas"); }).finally(() => { this.reopening = null; }));
+    })().catch((e) => { throw e instanceof ToolError ? e : new ToolError(e instanceof Error ? e.message.slice(0, 300) : "could not reload the canvas"); }).finally(() => { this.reopening = null; }));
   }
   async ready(): Promise<void> {
+    if (this.closed) throw new ToolError("the canvas connection is closed");
     if (this.broken) await this.reopen();
+    if (this.closed) throw new ToolError("the canvas connection is closed");
     return waitFor(this.provider, ["synced"], () => this.provider.synced, this.timeoutMs, "lost the sync connection and it did not come back");
   }
-  live(): boolean { return !this.broken && this.provider.socketOpen && this.provider.synced; }
+  live(): boolean { return !this.closed && !this.broken && this.provider.socketOpen && this.provider.synced; }
   /**
    * The current copy once it holds everything the sync server holds now: a sync round trip on the live connection, or
    * the copy reloaded after a refusal. A call reads this after the server confirmed its writes, to see the writes of
@@ -505,6 +516,7 @@ export class CanvasPeer {
     throw new CanvasWriteRefused(reason ?? "unknown copy", `the change did not reach the canvas: ${what}; this run's copy of the canvas was reloaded, so look at the canvas again`);
   }
   close(): void {
+    this.closed = true;
     try { this.provider.destroy(); } catch { /* destroyed already after a refusal */ }
     this.doc.destroy();
   }

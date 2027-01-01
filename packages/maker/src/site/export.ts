@@ -1,5 +1,6 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parse } from "parse5";
 import { elementsInOrder, type HtmlNode } from "./html";
 import { isScrollSiteDir, readScrollRuntime, SCROLL_RUNTIME_FOLDER, SCROLL_SCRIPT_SRCS, scrollRuntimeProblems } from "./scroll";
@@ -53,6 +54,7 @@ export function revMediaNames(revDir: string): Set<string> {
 export function exportSite(revDir: string, mediaDir: string, outDir: string): SiteExportResult {
   const pages = readdirSync(revDir).filter((f) => f.endsWith(".html") || f === "styles.css").sort();
   if (!pages.includes("index.html")) throw new SiteExportError("the site has no index.html");
+  if (!pages.includes("styles.css")) throw new SiteExportError("the site has no styles.css");
   const scroll = isScrollSiteDir(revDir), problems = scroll ? scrollRuntimeProblems(revDir) : [], used = new Set<string>(), texts = new Map<string, string>();
   for (const f of pages) {
     if (plainFile(join(revDir, f)) === null) throw new SiteExportError(`${f} is not a plain file`);
@@ -68,15 +70,26 @@ export function exportSite(revDir: string, mediaDir: string, outDir: string): Si
     if (size === null) throw new SiteExportError(`media/${name} is missing`);
     sizes.set(name, size);
   }
-  if (existsSync(outDir)) rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(join(outDir, "media"), { recursive: true });
+  mkdirSync(dirname(outDir), { recursive: true });
+  const stage = `${outDir}.stage-${randomUUID()}`, prev = `${outDir}.prev-${randomUUID()}`;
   let bytes = 0;
   const files: string[] = [];
-  for (const [f, text] of texts) { writeFileSync(join(outDir, f), text); bytes += Buffer.byteLength(text); files.push(f); }
-  if (scroll) {
-    mkdirSync(join(outDir, SCROLL_RUNTIME_FOLDER), { recursive: true });
-    for (const [f, b] of readScrollRuntime()) { const rel = `${SCROLL_RUNTIME_FOLDER}/${f}`; writeFileSync(join(outDir, rel), b); bytes += b.byteLength; files.push(rel); }
+  let movedOld = false;
+  try {
+    mkdirSync(join(stage, "media"), { recursive: true });
+    for (const [f, text] of texts) { writeFileSync(join(stage, f), text); bytes += Buffer.byteLength(text); files.push(f); }
+    if (scroll) {
+      mkdirSync(join(stage, SCROLL_RUNTIME_FOLDER), { recursive: true });
+      for (const [f, b] of readScrollRuntime()) { const rel = `${SCROLL_RUNTIME_FOLDER}/${f}`; writeFileSync(join(stage, rel), b); bytes += b.byteLength; files.push(rel); }
+    }
+    for (const [name, size] of sizes) { copyFileSync(join(mediaDir, name), join(stage, "media", name)); bytes += size; files.push(`media/${name}`); }
+    if (existsSync(outDir)) { renameSync(outDir, prev); movedOld = true; }
+    renameSync(stage, outDir);
+  } catch (e) {
+    if (movedOld && !existsSync(outDir) && existsSync(prev)) { try { renameSync(prev, outDir); } catch {} }
+    rmSync(stage, { recursive: true, force: true });
+    throw e;
   }
-  for (const [name, size] of sizes) { copyFileSync(join(mediaDir, name), join(outDir, "media", name)); bytes += size; files.push(`media/${name}`); }
+  if (movedOld) rmSync(prev, { recursive: true, force: true });
   return { files, bytes };
 }

@@ -351,7 +351,7 @@ export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchM
   const all = scored.filter((r) => r.hits.every(Boolean)), ranked = fontsOnly && !query.sort;
   // One or two fonts are no choice: a font search widens until there is a shortlist, unless it asked for one or the other.
   const used: SearchMatch = match === undefined && words.length >= 2 && (all.length === 0 || (ranked && all.length < FONT_SHORTLIST)) ? "any" : (match ?? "all");
-  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0 || (fontsOnly && !asksForSomething(words)));
+  let picked = used === "all" || words.length === 0 ? all : scored.filter((r) => r.matched > 0 || (fontsOnly && !asksForSomething(words)));
   if (ranked) picked = [...picked].sort((a, b) => Number(b.whole) - Number(a.whole) || b.fit - a.fit || a.index - b.index);
   else if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
   const page = slicePage(picked.map((r) => r.s), query);

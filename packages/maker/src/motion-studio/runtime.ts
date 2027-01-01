@@ -544,6 +544,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
 
   /** Waits for something a video tells. Whoever holds `group` can end the wait early; either way it lets go of all it used. */
   function waitOn(el: HTMLVideoElement, group: Set<(why?: Error) => void>, start: (done: (why?: Error) => void, on: (type: string, fn: () => void) => void, cleanUp: (fn: () => void) => void) => void): Promise<void> {
+    if (dead) return group === loads ? Promise.resolve() : Promise.reject(removed);
     return new Promise((resolve, reject) => {
       const offs: (() => void)[] = [];
       const done = (why?: Error) => { if (!group.delete(done)) return; for (const off of offs) off(); if (why) reject(why); else resolve(); };
@@ -739,7 +740,9 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
   function sure(f: (typeof facts)[number]) { if (!f.soon) return; clearTimeout(f.soon); f.soon = 0; run(f.i, true); }
   /** The one way that anything stops being held. */
   function drop(gone: (f: (typeof facts)[number]) => boolean) {
-    const ended = facts.filter(gone).map((f) => f.i);
+    const dropped = facts.filter(gone);
+    for (const f of dropped) if (f.soon !== undefined) clearTimeout(f.soon);
+    const ended = dropped.map((f) => f.i);
     facts = facts.filter((f) => !gone(f));
     for (const clock of new Set(ended.map((i) => i.clock))) {
       // After a click or a time that was set, one that ends is played back only from its own end.
@@ -895,7 +898,9 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
       for (const el of parts.values()) if (el.textContent) { const s = getComputedStyle(el), font = `${s.fontStyle} ${s.fontWeight} 16px ${s.fontFamily}`; fonts.set(font, (fonts.get(font) ?? ` ${later}`) + cased(el.textContent, s.textTransform)); }
       await Promise.all([...fonts].map(([font, text]) => faces?.load(font, text).catch(() => { throw new Error(`a font file for ${font} cannot be loaded`); })));
       await faces?.ready;
+      if (dead) return;
       await Promise.all(media.map(({ slot, el }) => {
+        if (dead) return undefined;
         if (el instanceof view.HTMLImageElement && el.getAttribute("src")) return el.decode().catch(() => { throw new Error(`the picture in slot "${slot}" cannot be loaded`); });
         if (!(el instanceof view.HTMLVideoElement) || !el.getAttribute("src") || el.readyState >= 2) return undefined;
         const bad = () => new Error(`the video in slot "${slot}" cannot be loaded`);
