@@ -770,69 +770,90 @@ export async function safeFetch(
   );
   let current = await resolveSafePublicUrl(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let status: number;
+    let location: string | null;
+    let contentType: string;
+    let bytes: Uint8Array;
     if (!customFetch) {
       const res = await pinnedHttpsRequest(current, opts);
-      if (res.status >= 300 && res.status < 400) {
-        if (!res.location || hop === MAX_REDIRECTS) {
-          throw new AgentHttpError(502, "too many or invalid redirects");
-        }
-        let nextUrl: string;
-        try {
-          nextUrl = new URL(res.location, current.url).toString();
-        } catch {
-          throw new AgentHttpError(502, "too many or invalid redirects");
-        }
-        current = await resolveSafePublicUrl(nextUrl);
-        continue;
+      status = res.status;
+      location = res.location;
+      contentType = res.contentType;
+      bytes = res.bytes;
+    } else {
+      let res: Response;
+      try {
+        res = await customFetch(current.url.toString(), {
+          headers: { "user-agent": USER_AGENT, accept: opts.accept },
+          redirect: "manual",
+          signal: AbortSignal.timeout(opts.timeoutMs),
+        });
+      } catch (e) {
+        throw unreachableError(e);
       }
-      return { finalUrl: current.url.toString(), contentType: res.contentType, bytes: res.bytes };
+      status = res.status;
+      if (status >= 300 && status < 400) {
+        void res.body?.cancel().catch(() => undefined);
+        location = res.headers.get("location");
+        contentType = "";
+        bytes = new Uint8Array();
+      } else if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined);
+        throw remoteStatusError(status);
+      } else {
+        location = null;
+        contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+        bytes = await readStreamCapped(res, opts.maxBytes);
+      }
     }
-
-    let res: Response;
-    try {
-      res = await customFetch(current.url.toString(), {
-        headers: { "user-agent": USER_AGENT, accept: opts.accept },
-        redirect: "manual",
-        signal: AbortSignal.timeout(opts.timeoutMs),
-      });
-    } catch (e) {
-      throw unreachableError(e);
-    }
-    if (res.status >= 300 && res.status < 400) {
-      void res.body?.cancel().catch(() => undefined);
-      const loc = res.headers.get("location");
-      if (!loc || hop === MAX_REDIRECTS) {
+    if (status >= 300 && status < 400) {
+      if (!location || hop === MAX_REDIRECTS) {
         throw new AgentHttpError(502, "too many or invalid redirects");
       }
       let nextUrl: string;
       try {
-        nextUrl = new URL(loc, current.url).toString();
+        nextUrl = new URL(location, current.url).toString();
       } catch {
         throw new AgentHttpError(502, "too many or invalid redirects");
       }
       current = await resolveSafePublicUrl(nextUrl);
       continue;
     }
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => undefined);
-      throw remoteStatusError(res.status);
-    }
-    const contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-    const bytes = await readStreamCapped(res, opts.maxBytes);
     return { finalUrl: current.url.toString(), contentType, bytes };
   }
   throw new AgentHttpError(502, "too many redirects");
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+function safeUrlFilename(rawUrl: string): string {
+  const url = new URL(rawUrl);
+  const seg = url.pathname.split("/").pop();
+  if (!seg) return url.hostname;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
 export function cleanText(raw: string | null | undefined, max = 300): string {
   if (!raw) return "";
   return raw
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&(amp|lt|gt|quot|apos|#39);|&#(\d+);/gi, (match, name: string | undefined, num: string | undefined) => {
+      if (num !== undefined) {
+        const cp = Number(num);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      }
+      const key = (name ?? "").toLowerCase();
+      return key === "#39" ? "'" : (HTML_ENTITIES[key] ?? match);
+    })
     .replace(CTRL, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -1191,7 +1212,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
         const sniffed = sniffUpload(fetched.bytes);
         const host = new URL(fetched.finalUrl).hostname;
         buckets.url.push(candidate("url", {
-          title: decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || host).slice(0, 160),
+          title: safeUrlFilename(fetched.finalUrl).slice(0, 160),
           url: fetched.finalUrl,
           snippet: `${sniffed?.mime ?? (fetched.contentType || "remote asset")} (${fetched.bytes.byteLength} bytes)`,
           ...(sniffed?.kind === "image" ? { imageUrl: fetched.finalUrl } : {}),
@@ -1590,8 +1611,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
     const saved = saveUpload(fetched.bytes, store);
     let item: StashItem;
     try {
-      const fallbackTitle = decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || new URL(fetched.finalUrl).hostname);
-      const title = cleanText(input.title || fallbackTitle, 200) || "Web asset";
+      const title = cleanText(input.title || safeUrlFilename(fetched.finalUrl), 200) || "Web asset";
       const rights = defaultRights(fetched.finalUrl, title, now, research);
       const origin = {
         source: RESEARCH_ITEM_SOURCE,

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Store } from "./store";
+import { applySchemaObjects, schemaObjectsMatch } from "./util.ts";
 
 /**
  * The outside-assistant ledger: per-connection daily quotas for the separately granted abilities (previews, boards,
@@ -30,22 +31,17 @@ const OBJECTS: Array<[type: "table", name: string, sql: string]> = [
 export const ASSISTANT_LEDGER_DDL = OBJECTS.map(([, , sql]) => `${sql};`).join("\n");
 export const ASSISTANT_LEDGER_DIGEST = createHash("sha256").update(ASSISTANT_LEDGER_DDL).digest("hex");
 export const ASSISTANT_LEDGER_TABLES = OBJECTS.map(([, name]) => name);
-const ifNotExists = (sql: string) => sql.replace(/^CREATE TABLE /, "CREATE TABLE IF NOT EXISTS ");
-const norm = (sql: string) => sql.replace(" IF NOT EXISTS", "").replace(/;$/, "").replace(/\s+/g, " ").trim();
-
 /** Every ledger table present, exactly as the migration made it, plus its receipt. */
 export function hasAssistantLedgerSchema(db: DatabaseSync): boolean {
-  const get = db.prepare("SELECT sql FROM sqlite_schema WHERE type=? AND name=?");
-  for (const [type, name, sql] of OBJECTS) {
-    const row = get.get(type, name);
-    if (typeof row?.sql !== "string" || norm(row.sql) !== norm(sql)) return false;
-  }
-  return db.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(ASSISTANT_LEDGER_VERSION)?.receipt_digest === ASSISTANT_LEDGER_DIGEST;
+  if (!schemaObjectsMatch(db, OBJECTS)) return false;
+  const row = db.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(ASSISTANT_LEDGER_VERSION);
+  return row?.receipt_digest === ASSISTANT_LEDGER_DIGEST;
 }
 
 /** "none" when no ledger table or receipt exists, "full" when all exist and match, else "partial". */
 export function assistantLedgerState(db: DatabaseSync): "none" | "full" | "partial" {
-  const found = db.prepare(`SELECT count(*) n FROM sqlite_schema WHERE name IN (${OBJECTS.map(() => "?").join(",")})`).get(...ASSISTANT_LEDGER_TABLES)?.n;
+  const qs = OBJECTS.map(() => "?").join(",");
+  const found = db.prepare(`SELECT count(*) n FROM sqlite_schema WHERE name IN (${qs})`).get(...ASSISTANT_LEDGER_TABLES)?.n;
   const receipt = db.prepare("SELECT count(*) n FROM schema_migrations WHERE version=?").get(ASSISTANT_LEDGER_VERSION)?.n;
   if (found === 0 && receipt === 0) return "none";
   return hasAssistantLedgerSchema(db) ? "full" : "partial";
@@ -57,13 +53,7 @@ export function verifyAssistantLedgerSchema(db: DatabaseSync): void {
 
 /** Run inside the caller's transaction. Idempotent; refuses a same-named object that differs. */
 export function applyAssistantLedgerSchema(db: DatabaseSync): void {
-  const get = db.prepare("SELECT type, sql FROM sqlite_schema WHERE name=?");
-  for (const [type, name, sql] of OBJECTS) {
-    const row = get.get(name);
-    if (row && (row.type !== type || typeof row.sql !== "string" || norm(row.sql) !== norm(sql))) throw new Error(`assistant-ledger object ${name} exists and differs; refusing`);
-  }
-  for (const [, , sql] of OBJECTS) db.exec(ifNotExists(sql));
-  db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)").run(ASSISTANT_LEDGER_VERSION, new Date().toISOString(), ASSISTANT_LEDGER_DIGEST, "");
+  applySchemaObjects(db, OBJECTS, ASSISTANT_LEDGER_VERSION, ASSISTANT_LEDGER_DIGEST, "assistant-ledger");
   verifyAssistantLedgerSchema(db);
 }
 

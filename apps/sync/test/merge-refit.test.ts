@@ -7,7 +7,10 @@ import {
 } from "@stash/doc";
 import type { OpOrigin } from "@stash/doc";
 import { basisNamedBy, type SyncServerHandle } from "../src/server";
-import { createHarness, pause, readStoredDoc, setDefaultOrigins, settled, until } from "./harness";
+import {
+  art as node, createHarness, holds as docHolds, liveDoc,
+  pause, readStoredDoc, setDefaultOrigins, settled, until, width,
+} from "./harness";
 
 setDefaultOrigins();
 const h = createHarness();
@@ -19,17 +22,16 @@ const RACES: [Edit, Order][] = [
   ["move X to -4000", "restore first"], ["move X to -4000", "edit first"],
   ["put Y at 5000 in the group", "restore first"], ["put Y at 5000 in the group", "edit first"],
 ];
-const width = (d: Y.Doc, id: string) => (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.get("width");
-const node = (d: Y.Doc, id: string) => (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
-const client = (id: number, from?: Y.Doc) => { const d = createCanvasDoc(); d.clientID = id; if (from) Y.applyUpdate(d, Y.encodeStateAsUpdate(from)); return d; };
-const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc | undefined;
+const client = (id: number, from?: Y.Doc) => {
+  const d = createCanvasDoc();
+  d.clientID = id;
+  if (from) Y.applyUpdate(d, Y.encodeStateAsUpdate(from));
+  return d;
+};
 /** The server's document holds every change `doc` holds. */
 function holds(s: SyncServerHandle, name: string, doc: Y.Doc): boolean {
   const live = liveDoc(s, name);
-  if (!live) return false;
-  const have = Y.decodeStateVector(Y.encodeStateVector(live));
-  for (const [c, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) if ((have.get(c) ?? 0) < clock) return false;
-  return true;
+  return !!live && docHolds(live, doc);
 }
 /** Sends `doc` through its own provider and waits for the server's acknowledgement and for the server to hold it. */
 async function deliver(s: SyncServerHandle, canvasId: string, doc: Y.Doc) {

@@ -341,9 +341,19 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
   if (outcome === "already-undone" || (!known && !partly && !retryable)) {
     throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`, { failure: { status: res.status } });
   }
-  const hint = known?.hint ?? (partly
-    ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
-    : "Undo the same receipt again later.");
+  const terminalPending = outcome === "refused-pending"
+    && body?.retryable === false
+    && /will not finish|not sent again|so it is not sent\b/i.test(why);
+  const hint = terminalPending
+    ? "The data changes were undone, but undoing this receipt again will not finish the canvas restore; "
+      + "check the canvas directly."
+    : known?.hint ?? (partly
+      ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${
+        retryable
+          ? "undo the same receipt again to finish."
+          : "check the canvas for them, since undoing this receipt again will not restore them."
+      }`
+      : "Undo the same receipt again later.");
   // every id the change schema allows is kept, whatever characters it holds; safeJson encodes it below
   const ids: string[] = Array.isArray(body?.unconfirmedNodeIds) ? body.unconfirmedNodeIds.filter(isUndoNodeId) : [];
   const detail = {
@@ -1438,5 +1448,8 @@ For a file already uploaded here, media is {"root":"store","path":...} with the 
   create_component: "Create an interactive component/widget artifact (declarative, html or react) and optionally pin it to a canvas.",
   update_component: "Update an existing interactive component/widget artifact's code, CSS, props or interaction model.",
   video_to_component: "Give the link that opens a video item in Motion, the page that rebuilds its motion as an editable component. It makes nothing itself: the person starts the work there.",
-  undo_run: "Undo agent actions. With no arguments: the latest earlier reply in this chat that left a receipt. A receiptId or runId names one instead. It cannot undo this reply while it is running: edit those nodes back, or the person can undo the reply from the chat. A value someone changed since is kept, and the answer says partial.",
+  undo_run: "Undo agent actions. With no arguments: the latest earlier reply in this chat that left a receipt. "
+    + "A receiptId or runId names one instead. It cannot undo this reply while it is running: edit those nodes back, "
+    + "or the person can undo the reply from the chat. Changed store rows may refuse the undo; changed canvas edits "
+    + "may be kept with a partial result.",
 };

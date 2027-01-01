@@ -176,6 +176,135 @@ export class LivePublisher {
   }
 }
 
+export function makeObserverOps<
+  Obs extends { observed?: { views: unknown[] }; images?: { count: number } },
+>(deps: {
+  api: Pick<ReturnType<typeof makeConnectApi>, "owner">;
+  authenticate: (req: Request, kind: "observer") => Obs;
+  sync: {
+    hocuspocus: unknown;
+    db: unknown;
+  };
+  withFixtureDoc: (hp: unknown, canvasId: string, fn: (doc: Doc) => unknown) => Promise<unknown>;
+  canvasDocName: (ws: string, canvasId: string) => string;
+  workspaceId: string;
+  loadDocState: (db: unknown, name: string) => Uint8Array | null;
+  updateCount: (db: unknown, name: string) => number;
+  pixelState: () => unknown;
+  observerState: () => unknown;
+  heldCount: () => number;
+  framePage: (req: Request, ctx: { params: Promise<{ canvasId: string; nodeId: string }> }) => Promise<Response>;
+  sheetPage?: () => Promise<(req: Request, ctx: { params: Promise<{ canvasId: string; nodeId: string }> }) => Promise<Response>>;
+  pages?: string[];
+  onAbort?: () => void;
+}) {
+  const findObs = (token: string) =>
+    deps.authenticate(
+      new Request("http://127.0.0.1/", { headers: { authorization: "Bearer " + token } }),
+      "observer",
+    );
+  const fresh = (token: string) => {
+    findObs(token).observed!.views = [];
+  };
+  const countOf = (token: string) => findObs(token).images!.count;
+  const revOf = async (id: string) => revisionOf(await replicaOf(deps.sync.hocuspocus, deps.withFixtureDoc, id));
+  const pub = (cookie: string, canvasId: string) =>
+    new LivePublisher(deps.api.owner, revOf, cookie, canvasId, { focused: true, visible: true });
+  const stored = (canvasId: string) =>
+    storedDoc(deps.sync.db, deps.canvasDocName(deps.workspaceId, canvasId), deps.loadDocState, deps.updateCount);
+  const settled = () => {
+    expect(deps.pixelState()).toEqual({ flights: 0, callers: 0 });
+    expect(deps.observerState()).toMatchObject({ permits: 0, peers: 0 });
+    expect(deps.heldCount()).toBe(0);
+  };
+  async function screenshot(r: { url: string; width: number; height: number; scale?: number }) {
+    const u = new URL(r.url);
+    const [, , kind, canvasId, nodeId] = u.pathname.split("/");
+    const page = kind === "frame-motion" && deps.sheetPage ? await deps.sheetPage() : deps.framePage;
+    const res = await page(new Request(r.url, { headers: { host: u.host } }), {
+      params: Promise.resolve({
+        canvasId: decodeURIComponent(canvasId!),
+        nodeId: decodeURIComponent(nodeId!),
+      }),
+    });
+    expect(res.status).toBe(200);
+    if (deps.pages) deps.pages.push(await res.text());
+    const scale = r.scale ?? 1;
+    return {
+      bytes: jpegOf(Math.round(r.width * scale), Math.round(r.height * scale)),
+      contentType: "image/jpeg" as const,
+      blocked: [] as string[],
+    };
+  }
+  function gated(
+    setImpl: (fn: (r: { url: string; width: number; height: number; scale?: number }, d?: { signal?: AbortSignal }) => Promise<{
+      bytes: Buffer;
+      contentType: "image/jpeg";
+      blocked: string[];
+    }>) => void,
+  ) {
+    const g = deferred();
+    const seen = { aborted: 0 };
+    setImpl((r, d) => new Promise((res, rej) => {
+      d?.signal?.addEventListener("abort", () => {
+        seen.aborted++;
+        rej(new Error("export cancelled"));
+      }, { once: true });
+      void g.promise.then(() => screenshot(r)).then(res, rej);
+    }));
+    return { open: g.resolve, seen };
+  }
+  return { findObs, fresh, countOf, pub, stored, settled, screenshot, gated };
+}
+
+export const uploadTail = (text: string) =>
+  Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from("free" + text)]);
+
+export function makeMediaOps<Rights, Item extends { id: string; kind: string; payload: unknown }>(deps: {
+  getStore: () => { putItem(item: Item): Item };
+  saveUpload: (bytes: Uint8Array, store: unknown) => { path: string };
+  buildUserItem: (input: unknown) => Record<string, unknown>;
+  parseCreate: (input: unknown) => unknown;
+}) {
+  let uploads = 0;
+  const upload = (bytes: Uint8Array, unique = false) => {
+    const body = unique
+      ? Buffer.concat([bytes, uploadTail(String(++uploads).padStart(8, "0"))])
+      : bytes;
+    return { root: "store" as const, path: deps.saveUpload(body, deps.getStore()).path };
+  };
+  const putImage = (title: string, rights: Rights, bytes: Uint8Array, width: number, height: number, unique = false) =>
+    deps.getStore().putItem({
+      ...deps.buildUserItem(deps.parseCreate({
+        kind: "image", title, payload: { media: upload(bytes, unique), width, height },
+      })),
+      rights,
+    } as unknown as Item);
+  const putVideo = (title: string, rights: Rights, bytes: Uint8Array, poster: Uint8Array, unique = false) =>
+    deps.getStore().putItem({
+      ...deps.buildUserItem(deps.parseCreate({
+        kind: "video", title,
+        payload: { media: upload(bytes, unique), poster: upload(poster, unique), width: 64, height: 36 },
+      })),
+      rights,
+    } as unknown as Item);
+  const mediaPath = (item: Item) => (item.payload as { media: { path: string } }).media.path;
+  const layerOf = (
+    item: Item,
+    media: unknown = (item.payload as { media: unknown }).media,
+    mediaKind: "image" | "video" = "image",
+    part: string | null = null,
+  ) => ({
+    itemId: item.id,
+    itemKind: item.kind as Item["kind"],
+    part,
+    media: media as never,
+    mediaKind,
+    item: item as never,
+  });
+  return { upload, putImage, putVideo, mediaPath, layerOf };
+}
+
 export type SdkClient = {
   connect(t: unknown): Promise<void>; close(): Promise<void>;
   listTools(): Promise<{ tools: { name: string; inputSchema: { properties?: Record<string, unknown>; additionalProperties?: unknown } }[] }>;

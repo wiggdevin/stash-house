@@ -413,7 +413,21 @@ export type JointSizes = readonly ({ most: number; least: number } | null)[];
  * pose: joints placed there. minScale: judge faces with joints at no less than this. travel, sizes, out: a scaleFloor
  * query. keptPose: the posed joints as the exporter keeps them (see posedBounds).
  */
-type ProfileQuery = { pose?: readonly Mat4[]; minScale?: number; travel?: readonly number[]; sizes?: JointSizes; out?: ScaleFloor; digest?: string; floored?: readonly number[]; keptPose?: readonly Mat4[]; points?: Vec3[]; faces?: [number, number, number][]; boneRest?: boolean; bindSpread?: { most: number } };
+type ProfileQuery = {
+  pose?: readonly Mat4[];
+  minScale?: number;
+  travel?: readonly number[];
+  sizes?: JointSizes;
+  out?: ScaleFloor;
+  digest?: string;
+  floored?: readonly number[];
+  keptPose?: readonly Mat4[];
+  points?: Vec3[];
+  faces?: [number, number, number][];
+  boneRest?: boolean;
+  bindSpread?: { most: number };
+  parsed?: { json: J; bin: Uint8Array };
+};
 
 /**
  * What raising every joint scale under `min` to `min` could move, for an exporter that cannot write smaller ones.
@@ -480,8 +494,15 @@ function forExport(v: unknown, top = false): unknown {
   return out;
 }
 
-function profile(bytes: Uint8Array, lim: GlbLimits, { pose, minScale = 0, travel, sizes, out, digest: known, floored, keptPose, points, faces, boneRest, bindSpread }: ProfileQuery = {}): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
-  const { json, bin } = readContainer(bytes, lim);
+function profile(
+  bytes: Uint8Array,
+  lim: GlbLimits,
+  {
+    pose, minScale = 0, travel, sizes, out, digest: known, floored,
+    keptPose, points, faces, boneRest, bindSpread, parsed,
+  }: ProfileQuery = {},
+): { profile: AssetProfile; report: GlbReport; motion: AssetMotion } {
+  const { json, bin } = parsed ?? readContainer(bytes, lim);
   const notes: string[] = [];
   const asset = json.asset;
   if (!isObj(asset) || asset.version !== "2.0") refuse("the GLB is not glTF version 2.0");
@@ -1460,14 +1481,21 @@ export type Renamer = (prefix: string) => { ok: true; glb: ExportGlb } | { ok: f
  * rewriteForExport does) without reading the file again. `digest`, when given, is the SHA-256 of `bytes` the caller has
  * just computed; it is not hashed again.
  */
-export function inspectForExport(bytes: Uint8Array, limits: Partial<GlbLimits> = {}, digest?: string): (Extract<GlbResult, { ok: true }> & { rename: Renamer }) | { ok: false; errors: string[] } {
+export function inspectForExport(
+  bytes: Uint8Array,
+  limits: Partial<GlbLimits> = {},
+  digest?: string,
+): (Extract<GlbResult, { ok: true }> & { rename: Renamer }) | { ok: false; errors: string[] } {
   const lim = limitsOf(limits);
+  let read: { json: J; bin: Uint8Array };
   let checked: GlbResult;
-  try { checked = { ok: true, ...profile(bytes, lim, digest === undefined ? {} : { digest }) }; } catch (e) {
+  try {
+    read = readContainer(bytes, lim);
+    checked = { ok: true, ...profile(bytes, lim, { ...(digest === undefined ? {} : { digest }), parsed: read }) };
+  } catch (e) {
     if (e instanceof Refusal) return { ok: false, errors: [e.message] };
     return { ok: false, errors: [`the file could not be read safely (${e instanceof Error ? e.name : "error"})`] };
   }
-  const read = readContainer(bytes, lim);
   const json = forExport(read.json, true) as J;
   return { ...checked, rename: (prefix) => renamed(json, read.bin, prefix) };
 }

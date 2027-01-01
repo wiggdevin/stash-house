@@ -6,9 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Doc, type Map as YMap } from "yjs";
 import type { RenderRequest, RenderResult } from "@stash/maker/export";
 import {
-  assertDeliveredJpeg, assertGeneric, assertRefused, deferred, EDUCATIONAL_RIGHTS as EDUCATIONAL, EMPTY_MP4, jpegOf,
-  LivePublisher, makeConnectApi, makeTempLibrary, OPEN_RIGHTS as OPEN, parseOutcome, pause, REAL_JPEG, replicaOf,
-  revisionOf, storedDoc, storeFile, until, type Rpc, type ViewOutcome,
+  assertDeliveredJpeg, assertGeneric, assertRefused, deferred, EDUCATIONAL_RIGHTS as EDUCATIONAL, EMPTY_MP4,
+  jpegOf, makeConnectApi, makeMediaOps, makeObserverOps, makeTempLibrary, OPEN_RIGHTS as OPEN, parseOutcome,
+  pause, REAL_JPEG, storeFile, until, uploadTail, type Rpc, type ViewOutcome,
 } from "./_harness";
 
 const lib = makeTempLibrary("pixels-library-");
@@ -91,41 +91,50 @@ const api = makeConnectApi({ GET, POST, mcp, origin: ORIGIN });
 const view = (token: string, args: Record<string, unknown>, signal?: AbortSignal) => api.callTool(token, PIXELS_TOOL, args, signal);
 const viewOut = async (token: string, args: Record<string, unknown>, signal?: AbortSignal) => parseOutcome(await view(token, args, signal));
 const frameMotion = async (token: string, args: Record<string, unknown>) => parseOutcome(await api.callTool(token, FRAME_MOTION, args));
-const findObs = (token: string) => authenticate(new Request("http://127.0.0.1/", { headers: { authorization: "Bearer " + token } }), "observer");
-const fresh = (token: string) => { findObs(token).observed!.views = []; };
-const countOf = (token: string) => findObs(token).images!.count;
-const refused = (o: ViewOutcome, code: string, secrets: string[] = [], revision?: string) => assertRefused(o, code, PIXEL_REFUSALS, secrets, revision);
-const refusedFm = (o: ViewOutcome, code: string, secrets: string[] = []) => assertRefused(o, code, FRAME_MOTION_REFUSALS, secrets, undefined, false);
-
-let uploads = 0, sync: Awaited<ReturnType<typeof startTestSync>>, seq = 0;
+const refused = (o: ViewOutcome, code: string, secrets: string[] = [], revision?: string) =>
+  assertRefused(o, code, PIXEL_REFUSALS, secrets, revision);
+const refusedFm = (o: ViewOutcome, code: string, secrets: string[] = []) =>
+  assertRefused(o, code, FRAME_MOTION_REFUSALS, secrets, undefined, false);
 const store = () => getStore(ensurePersonalOwner(getIdentityStore()));
-const tail = (text: string) => Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from("free" + text)]);
-const upload = (bytes: Uint8Array, unique = false) => ({ root: "store" as const, path: saveUpload(unique ? Buffer.concat([bytes, tail(String(++uploads).padStart(8, "0"))]) : bytes, store()).path });
+const media = makeMediaOps<Rights, StashItem>({
+  getStore: store,
+  saveUpload: (b, s) => saveUpload(b, s as ReturnType<typeof store>),
+  buildUserItem: (i) => buildUserItem(i as never) as unknown as Record<string, unknown>,
+  parseCreate: (i) => CreateItemInputSchema.parse(i),
+});
+let sync: Awaited<ReturnType<typeof startTestSync>>, seq = 0;
+const { upload, mediaPath } = media;
+const tail = uploadTail;
 const storeItem = (title: string, rights: Rights, unique = false) =>
-  store().putItem({ ...buildUserItem(CreateItemInputSchema.parse({ kind: "image", title, payload: { media: upload(REAL_JPEG, unique), width: 80, height: 100 } })), rights } as StashItem);
+  media.putImage(title, rights, REAL_JPEG, 80, 100, unique);
 const videoItem = (title: string, rights: Rights) =>
-  store().putItem({ ...buildUserItem(CreateItemInputSchema.parse({ kind: "video", title, payload: { media: upload(EMPTY_MP4, true), poster: upload(REAL_JPEG, true), width: 64, height: 36 } })), rights } as StashItem);
-const mediaPath = (item: StashItem) => (item.payload as { media: { path: string } }).media.path;
-const layerOf = (item: StashItem, mediaKind: "image" | "video" = "image") => ({ itemId: item.id, itemKind: item.kind, part: null, media: (item.payload as unknown as { media: never }).media, mediaKind, item: item as never });
-const pub = (cookie: string, canvasId: string) => new LivePublisher(api.owner, async (id) => revisionOf(await replicaOf(sync.hocuspocus, withFixtureDoc, id)), cookie, canvasId, { focused: true, visible: true });
-const stored = (canvasId: string) => storedDoc(sync.db, canvasDocName(PERSONAL_WORKSPACE_ID, canvasId), loadDocState, updateCount);
-const awarenessOf = (canvasId: string) => sync.hocuspocus.documents.get(canvasDocName(PERSONAL_WORKSPACE_ID, canvasId))?.awareness.getStates().size ?? 0;
+  media.putVideo(title, rights, EMPTY_MP4, REAL_JPEG, true);
+const layerOf = (item: StashItem, mediaKind: "image" | "video" = "image") =>
+  media.layerOf(item, undefined, mediaKind);
+const awarenessOf = (canvasId: string) =>
+  sync.hocuspocus.documents.get(canvasDocName(PERSONAL_WORKSPACE_ID, canvasId))?.awareness.getStates().size ?? 0;
 const edit = <T>(canvasId: string, fn: (doc: Doc) => T) => withFixtureDoc(sync.hocuspocus, canvasId, fn);
-const settled = () => { expect(pixelStateForTests()).toEqual({ flights: 0, callers: 0 }); expect(observerStateForTests()).toMatchObject({ permits: 0, peers: 0 }); expect(heldCount()).toBe(0); };
-
-async function screenshot(r: RenderRequest): Promise<RenderResult> {
-  const u = new URL(r.url), [, , kind, canvasId, nodeId] = u.pathname.split("/");
-  const sheetRoute = fileURLToPath(new URL("../../../src/app/export/frame-motion/[canvasId]/[nodeId]/route.ts", import.meta.url));
-  const page = kind === "frame-motion" ? ((await import(/* @vite-ignore */ sheetRoute)) as { GET: typeof framePage }).GET : framePage;
-  const res = await page(new Request(r.url, { headers: { host: u.host } }), { params: Promise.resolve({ canvasId: decodeURIComponent(canvasId!), nodeId: decodeURIComponent(nodeId!) }) });
-  expect(res.status).toBe(200); browser.pages.push(await res.text());
-  return { bytes: jpegOf(Math.round(r.width * r.scale!), Math.round(r.height * r.scale!)), contentType: "image/jpeg", blocked: [] };
-}
-function gated() {
-  const g = deferred(), seen = { aborted: 0 };
-  browser.impl = (r, d) => new Promise((res, rej) => { d?.signal?.addEventListener("abort", () => { seen.aborted++; rej(new Error("export cancelled")); }, { once: true }); void g.promise.then(() => screenshot(r)).then(res, rej); });
-  return { open: g.resolve, seen };
-}
+const sheetRoute = fileURLToPath(
+  new URL("../../../src/app/export/frame-motion/[canvasId]/[nodeId]/route.ts", import.meta.url),
+);
+const obs = makeObserverOps({
+  api,
+  authenticate,
+  get sync() { return sync; },
+  withFixtureDoc: withFixtureDoc as never,
+  canvasDocName,
+  workspaceId: PERSONAL_WORKSPACE_ID,
+  loadDocState: loadDocState as never,
+  updateCount: updateCount as never,
+  pixelState: pixelStateForTests,
+  observerState: observerStateForTests,
+  heldCount,
+  framePage,
+  pages: browser.pages,
+  sheetPage: async () => ((await import(/* @vite-ignore */ sheetRoute)) as { GET: typeof framePage }).GET,
+});
+const { findObs, fresh, countOf, pub, stored, settled, screenshot } = obs;
+const gated = () => obs.gated((fn) => { browser.impl = fn as Browser; });
 async function world() {
   const canvasId = `pixels-${++seq}`; fixtureGrant(canvasId);
   const art = storeItem("Open pixel artwork", OPEN), secret = storeItem("Educational pixel artwork", EDUCATIONAL);

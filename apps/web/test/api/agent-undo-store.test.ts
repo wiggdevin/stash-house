@@ -16,6 +16,7 @@ import { parseAgentChange, type AgentReceipt, type BoardRowSnapshot, type StashI
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
+import { makeRunHelpers, makeUndoReq, makeUndoSeq } from "./agent-undo-helpers";
 
 const dir = tempStore("undo-store");
 const libDir = mkdtempSync(join(tmpdir(), "stash-undo-store-lib-"));
@@ -38,30 +39,20 @@ const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute, itemByIdRou
 ]);
 
 const store = () => getStore(fixtureScope());
-let seq = 0;
-const nextRunId = () => `r_${(0x5000 + ++seq).toString(16).padStart(32, "0")}`;
-const uniq = (p: string) => `${p}-${++seq}`;
+const idsSeq = makeUndoSeq(0x5000);
+const nextRunId = idsSeq.nextRunId;
+const uniq = (p: string) => idsSeq.uniq(p, "-");
+const { req: postReq, idCtx } = makeUndoReq(BASE);
 const req = (path: string, method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request(`${BASE}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const idCtx = (id: string) => ({ params: Promise.resolve({ id }) });
+  postReq(path, body, headers, method);
 const json = async (res: Response) => ({ status: res.status, body: (await res.json()) as Record<string, any> });
-
-function liveRunFor(runId: string, opts: { workspaceId?: string; userId?: string } = {}): LiveRun {
-  const base = fixtureScope();
-  const run: LiveRun = {
-    runId, scope: "library", agentName: "test-agent", conversationId: "c_" + "3".repeat(32),
-    storeScope: { workspaceId: opts.workspaceId ?? base.workspaceId, userId: opts.userId ?? base.userId },
-    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), ended: new AbortController(), push: () => {},
-  };
-  agentGlobals().runs.set(runId, run);
-  return run;
-}
-/** What the runner does at run end: the run's changes become one receipt. */
-function flush(run: LiveRun): AgentReceipt {
-  const { changes, labels } = takeRunChanges(run);
-  agentGlobals().runs.delete(run.runId);
-  return new ReceiptStore(store()).record({ runId: run.runId, scope: run.scope, summary: labels.join(", ") || "changes", changes });
-}
+const { liveRunFor, flush } = makeRunHelpers({
+  baseScope: fixtureScope,
+  globals: agentGlobals,
+  takeChanges: takeRunChanges,
+  receipts: () => new ReceiptStore(store()),
+  defaultScope: "library",
+});
 const undo = async (body: Record<string, unknown>, query = "") => json(await undoRoute.POST(req(`/api/agent/undo${query}`, "POST", body)));
 const undoneAt = (id: string) => new ReceiptStore(store()).get(id)?.undoneAt ?? null;
 

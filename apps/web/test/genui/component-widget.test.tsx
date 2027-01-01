@@ -678,4 +678,154 @@ describe("LivePanelNode & GeneratedBlock widget integration", () => {
     fireEvent.keyDown(host, { key: "Backspace" });
     expect(getLivePanel(doc, id)).toBeNull();
   });
+
+  it("micro-React preserves keyed state, runs unmount cleanups, keeps input focus, and guards swatch/grid", async () => {
+    const reactArt = makeArtifact({
+      id: "cmp_reconcile",
+      runtime: "react",
+      code: `
+function Row({ name }) {
+  const [val, setVal] = useState(name);
+  useEffect(() => {
+    window.__mounts = (window.__mounts || 0) + 1;
+    return () => { window.__cleanups = (window.__cleanups || 0) + 1; };
+  }, []);
+  return h("input", { "data-row": name, value: val, onChange: (e) => setVal(e.target.value) });
+}
+function Widget() {
+  const [showA, setShowA] = useState(true);
+  const [text, setText] = useState("");
+  return h("div", null,
+    h("button", { id: "drop", onClick: () => setShowA(false) }, "Drop A"),
+    h("input", { id: "ctrl", value: text, onChange: (e) => setText(e.target.value) }),
+    showA ? h(Row, { key: "a", name: "First" }) : null,
+    h(Row, { key: "b", name: "Second" }),
+  );
+}`,
+    });
+    const html = buildSandboxSrcDoc(reactArt, {});
+    const vc = new VirtualConsole();
+    const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true, virtualConsole: vc });
+    const win = dom.window as typeof dom.window & { __mounts?: number; __cleanups?: number };
+    await new Promise((r) => setTimeout(r, 10));
+
+    // P1-05: typing into controlled input preserves the exact DOM node and focus
+    const ctrl = win.document.getElementById("ctrl") as HTMLInputElement;
+    ctrl.focus();
+    ctrl.value = "a";
+    ctrl.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.document.getElementById("ctrl")).toBe(ctrl);
+    expect(win.document.activeElement).toBe(ctrl);
+
+    // P1-03 + P1-04: removing keyed A runs A's cleanup and keeps B's own state ("Second")
+    const beforeCleanups = win.__cleanups ?? 0;
+    (win.document.getElementById("drop") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.__cleanups).toBe(beforeCleanups + 1);
+    expect(win.document.querySelector('[data-row="First"]')).toBeNull();
+    expect((win.document.querySelector('[data-row="Second"]') as HTMLInputElement).value).toBe("Second");
+
+    // Self-02: declarative swatch rejects CSS injection and grid clamps columns
+    const declArt = makeArtifact({
+      id: "cmp_decl_guard",
+      runtime: "declarative",
+      code: JSON.stringify({
+        type: "grid",
+        columns: 999,
+        children: [{ type: "swatch", color: "red;position:fixed;inset:0", label: "Bad" }],
+      }),
+    });
+    const ddom = new JSDOM(buildSandboxSrcDoc(declArt, {}), { runScripts: "dangerously", virtualConsole: vc });
+    const grid = ddom.window.document.querySelector("#stash-root > div") as HTMLElement;
+    expect(grid.style.cssText).toContain("repeat(12,");
+    const dot = ddom.window.document.querySelector("#stash-root span") as HTMLElement;
+    expect(dot.style.position).toBe("");
+    expect(dot.style.background).toBe("rgb(99, 102, 241)");
+  });
+
+  it("micro-React handles keyed fragments, remounts on key change, clears null props, and resets refs", async () => {
+    const reactArt = makeArtifact({
+      id: "cmp_reconcile_edge",
+      runtime: "react",
+      code: `
+function Row({ name }) {
+  const [val] = useState(name);
+  useEffect(() => {
+    return () => { window.__cleaned = (window.__cleaned || []).concat(name); };
+  }, []);
+  return h("span", { "data-row": name }, val);
+}
+function Widget() {
+  const [phase, setPhase] = useState(0);
+  const sharedRef = useRef(null);
+  const cbCalls = useRef([]);
+  const cbRef = useCallback((el) => {
+    cbCalls.current.push(el ? el.tagName : null);
+    window.__cbRef = cbCalls.current.slice();
+  }, []);
+  window.__sharedRef = sharedRef;
+  window.__setPhase = setPhase;
+  return h("div", null,
+    h(Fragment, null,
+      phase === 0 ? h(Row, { key: "a", name: "A" }) : null,
+      h(Row, { key: phase < 2 ? "b" : "b2", name: phase < 2 ? "B" : "B2" }),
+    ),
+    h("input", { id: "nullval", value: null }),
+    h("button", {
+      id: "act",
+      className: phase === 0 ? "active" : null,
+      onClick: phase === 0 ? () => { window.__hits = (window.__hits || 0) + 1; } : null,
+    }, "Act"),
+    h("div", { id: "early" }, phase === 1 ? h("em", { ref: cbRef }, "moved") : null),
+    h("div", { id: "late" }, phase === 0 ? h("span", { ref: cbRef }, "orig") : null),
+    phase === 0
+      ? h("span", { id: "r1", ref: sharedRef }, "one")
+      : phase === 1
+        ? h("em", { id: "r2", ref: sharedRef }, "two")
+        : null,
+  );
+}`,
+    });
+    const vc = new VirtualConsole();
+    const dom = new JSDOM(buildSandboxSrcDoc(reactArt, {}), { runScripts: "dangerously", virtualConsole: vc });
+    const win = dom.window as typeof dom.window & {
+      __cleaned?: string[];
+      __hits?: number;
+      __sharedRef?: { current: Element | null };
+      __cbRef?: (string | null)[];
+      __setPhase?: (n: number) => void;
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 10));
+    await tick();
+
+    const nullInput = win.document.getElementById("nullval") as HTMLInputElement;
+    nullInput.value = "typed";
+    const act = win.document.getElementById("act") as HTMLButtonElement;
+    expect(act.className).toBe("active");
+    act.click();
+    expect(win.__hits).toBe(1);
+    expect(win.__sharedRef?.current?.id).toBe("r1");
+
+    // Phase 1: remove keyed A inside Fragment, null out onClick & className, keep typed value with value={null},
+    // replace shared object ref host, and move shared callback ref from later parent to earlier parent
+    win.__setPhase!(1);
+    await tick();
+    expect(win.__cleaned).toEqual(["A"]);
+    expect(win.document.querySelector('[data-row="B"]')?.textContent).toBe("B");
+    expect(nullInput.value).toBe("typed");
+    expect(act.className).toBe("");
+    act.click();
+    expect(win.__hits).toBe(1);
+    expect(win.__sharedRef?.current?.id).toBe("r2");
+    expect(win.__cbRef).toEqual(["SPAN", null, "EM"]);
+
+    // Phase 2: change surviving Row's key (remounts) and unmount sharedRef & cbRef hosts
+    win.__setPhase!(2);
+    await tick();
+    expect(win.__cleaned).toEqual(["A", "B"]);
+    expect(win.document.querySelector('[data-row="B2"]')?.textContent).toBe("B2");
+    expect(win.__sharedRef?.current).toBeNull();
+    expect(win.__cbRef).toEqual(["SPAN", null, "EM", null]);
+  });
 });

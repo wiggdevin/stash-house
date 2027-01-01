@@ -1,6 +1,4 @@
-import { getIdentityStore, requireCanvasPhase } from "@stash/data";
-import { CANVAS_ID_PATTERN } from "@stash/schema";
-import { apiRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
+import { apiRoute, canvasScopeOrNotFound, notFound, scopedOptions } from "@/lib/api-kit";
 import { smartRunRefusal } from "@/library/server/smart-routes";
 
 const path = "/api/canvases/[canvasId]/restore";
@@ -12,10 +10,9 @@ type Ctx = { params: Promise<{ canvasId: string }> };
 export const POST = apiRoute(path, "POST", async (req, ctx: Ctx) => {
   const refused = smartRunRefusal(req);
   if (refused) return refused;
-  requireCanvasPhase(getIdentityStore());
-  const id = safeDecode((await ctx.params).canvasId);
-  if (!CANVAS_ID_PATTERN.test(id)) return notFound("unknown canvas");
-  const store = storeOf(req);
+  const scope = await canvasScopeOrNotFound(req, ctx);
+  if (scope instanceof Response) return scope;
+  const { id, store } = scope;
   store.restoreCanvasByPerson(id);
   const canvas = store.listCanvasSummaries().find((c) => c.id === id);
   return canvas ? Response.json({ canvas }) : notFound("unknown canvas");

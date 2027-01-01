@@ -1581,8 +1581,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "command": {
         const parsed = ClientCommandSchema.safeParse(args?.command);
         if (!parsed.success) return false;
-        await handleClientCommand(parsed.data, "macro", visited);
-        return true;
+        const res = await handleClientCommand(parsed.data, "macro", visited);
+        if (res?.ok === true) return true;
+        if (res?.error) setError(res.error);
+        return false;
       }
       default:
         return false;
@@ -1604,15 +1606,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       }
       for (const macroStep of tool.action.steps) {
         const ran = await runBuiltInAction(macroStep.command, macroStep.args, visited);
-        if (!ran) {
-          const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
-          if (nested) await runChromeTool(nested, visited);
-        }
+        if (ran) continue;
+        const cmdNorm = normalizeBuiltInRef(macroStep.command);
+        if (cmdNorm === "client-command" || cmdNorm === "command") return false;
+        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
+        if (!nested) return false;
+        if (visited.has(nested.id)) continue;
+        if (!(await runChromeTool(nested, visited))) return false;
       }
       return true;
     } catch (err) {
       setError(`Tool ${tool.name}: ${errMsg(err)}`);
       return false;
+    } finally {
+      visited.delete(tool.id);
     }
   };
 
@@ -1671,6 +1678,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           (t) => t.id === cmd.actionId || (t.action.kind === "builtin" && normalizeBuiltInRef(t.action.ref) === normalizeBuiltInRef(cmd.actionId)),
         );
         if (tool && tool.action.kind !== "builtin") {
+          if (visited.has(tool.id)) {
+            return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind, skipped: "cycle" } };
+          }
           const ran = await runChromeTool(tool, visited);
           if (!ran) return { ok: false, error: `Action cycle or failure in tool: ${tool.id}` };
           return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };

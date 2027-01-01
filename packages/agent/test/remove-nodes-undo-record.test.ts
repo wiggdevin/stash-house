@@ -533,6 +533,17 @@ describe("undo_run refusals", () => {
       [[503, { ok: false, undone: false, retryable: true, error: "The canvas did not confirm the restore, so the data changes were put back." }],
         /^undo_run did not undo receipt rec_2: The canvas did not confirm the restore, so the data changes were put back\. Undo the same receipt again later\. \{/,
         { outcome: null, status: 503, retryable: true, pending: false, dataUndone: false }],
+      [[409, {
+        ok: false,
+        undone: false,
+        outcome: "refused-pending",
+        pending: true,
+        retryable: false,
+        error: "This undo's canvas restore was sent 4 times without a confirmation, "
+          + "so it is not sent again: undoing again will not finish it.",
+      }],
+        /undoing this receipt again will not finish the canvas restore; check the canvas directly\. \{/,
+        { outcome: "refused-pending", status: 409, retryable: false, pending: true, dataUndone: true }],
     ];
     for (const [r, text, detail] of cases) {
       reply = r;

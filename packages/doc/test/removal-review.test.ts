@@ -7,19 +7,8 @@ import {
   type NodeRemovalInverse,
 } from "../src/index.ts";
 import { beginNodeRemoval } from "../src/removal-inverse.ts";
-import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
-
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const stored = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { status: string; conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const box = (d: Y.Doc, id: string) => { const s = secs(d).get(id)!.toJSON(); return { left: s.left, top: s.top, width: s.width, height: s.height }; };
+import { art, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { A, box, codes, json as stored, nodesOf, own, reload, S, updates } from "./removal-helpers.ts";
 
 /** A group whose members include a palette part placed on its own (part set, parent is the group). */
 function groupWithPart(origin: typeof U | typeof A = U) {

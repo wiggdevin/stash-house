@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { MediaRef, StashItem } from "@stash/schema";
+import { applySchemaObjects, schemaObjectsMatch } from "./util.ts";
 
 /**
  * Derived visual understanding of items (palette, caption, embedding), kept beside the items and never in item JSON.
@@ -67,16 +68,9 @@ END`],
 ];
 const DDL = OBJECTS.map(([, , sql]) => `${sql};`).join("\n");
 export const ITEM_INSIGHTS_DIGEST = createHash("sha256").update(DDL).digest("hex");
-const ifNotExists = (sql: string) => sql.replace(/^CREATE (TABLE|INDEX|TRIGGER) /, "CREATE $1 IF NOT EXISTS ");
-const norm = (sql: string) => sql.replace(" IF NOT EXISTS", "").replace(/;$/, "").replace(/\s+/g, " ").trim();
-
 /** Every insight object present, exactly as the migration made it, plus its receipt. */
 export function hasItemInsightsSchema(db: DatabaseSync): boolean {
-  const get = db.prepare("SELECT sql FROM sqlite_schema WHERE type=? AND name=?");
-  for (const [type, name, sql] of OBJECTS) {
-    const row = get.get(type, name);
-    if (typeof row?.sql !== "string" || norm(row.sql) !== norm(sql)) return false;
-  }
+  if (!schemaObjectsMatch(db, OBJECTS)) return false;
   const receipt = db.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(ITEM_INSIGHTS_VERSION);
   const rev = db.prepare("SELECT count(*) n FROM item_insights_revision WHERE id=1").get();
   return receipt?.receipt_digest === ITEM_INSIGHTS_DIGEST && rev?.n === 1;
@@ -97,14 +91,8 @@ export function verifyItemInsightsSchema(db: DatabaseSync): void {
 
 /** Run inside the caller's transaction. Idempotent. */
 export function applyItemInsightsSchema(db: DatabaseSync): void {
-  const get = db.prepare("SELECT type, sql FROM sqlite_schema WHERE name=?");
-  for (const [type, name, sql] of OBJECTS) {
-    const row = get.get(name);
-    if (row && (row.type !== type || typeof row.sql !== "string" || norm(row.sql) !== norm(sql))) throw new Error(`item-insights object ${name} exists and differs; refusing`);
-  }
-  for (const [, , sql] of OBJECTS) db.exec(ifNotExists(sql));
+  applySchemaObjects(db, OBJECTS, ITEM_INSIGHTS_VERSION, ITEM_INSIGHTS_DIGEST, "item-insights");
   db.exec("INSERT OR IGNORE INTO item_insights_revision VALUES (1, 0)");
-  db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)").run(ITEM_INSIGHTS_VERSION, new Date().toISOString(), ITEM_INSIGHTS_DIGEST, "");
   verifyItemInsightsSchema(db);
 }
 

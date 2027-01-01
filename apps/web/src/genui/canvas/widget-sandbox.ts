@@ -810,15 +810,13 @@ function buildBridgeScript(
 }
 
 const MICRO_REACT_RUNTIME = `(function(){
-  var SVG_TAGS = { svg:1, path:1, circle:1, rect:1, line:1, polyline:1, polygon:1, ellipse:1, g:1, defs:1, linearGradient:1, radialGradient:1, stop:1, text:1, tspan:1, clipPath:1, mask:1 };
+  var SVG_TAGS = { svg:1, path:1, circle:1, rect:1, line:1, polyline:1, polygon:1, ellipse:1, g:1, defs:1,
+    linearGradient:1, radialGradient:1, stop:1, text:1, tspan:1, clipPath:1, mask:1 };
+  var UNITLESS = /^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|scale)$/;
   var Fragment = Symbol("Fragment");
-  var rootComponent = null;
-  var rootContainer = null;
-  var hookStates = [];
-  var hookIdx = 0;
-  var pendingEffects = [];
-  var activeCleanups = [];
-  var renderScheduled = false;
+  var rootComponent = null, rootContainer = null, rootInst = null;
+  var currentInst = null, hookIdx = 0, pendingEffects = [], renderScheduled = false;
+  var pendingRefDetach = [], pendingRefAttach = [];
 
   function flatten(arr, out) {
     for (var i = 0; i < arr.length; i++) {
@@ -833,43 +831,39 @@ const MICRO_REACT_RUNTIME = `(function(){
     var children = [];
     for (var i = 2; i < arguments.length; i++) children.push(arguments[i]);
     var nextProps = {};
+    var key = null;
     if (props && typeof props === "object") {
       var keys = Object.keys(props);
-      for (var k = 0; k < keys.length; k++) nextProps[keys[k]] = props[keys[k]];
+      for (var k = 0; k < keys.length; k++) {
+        if (keys[k] === "key" && props.key !== undefined && props.key !== null) key = String(props.key);
+        else nextProps[keys[k]] = props[keys[k]];
+      }
     }
     nextProps.children = flatten(children, []);
-    return { $$vnode: true, type: type, props: nextProps };
+    return { $$vnode: true, type: type, key: key, props: nextProps };
   }
 
   function scheduleRender() {
     if (renderScheduled) return;
     renderScheduled = true;
-    Promise.resolve().then(function() {
-      renderScheduled = false;
-      renderRoot();
-    });
+    Promise.resolve().then(function() { renderScheduled = false; renderRoot(); });
   }
 
   function useState(initial) {
-    var idx = hookIdx++;
-    if (hookStates.length <= idx) {
-      hookStates[idx] = typeof initial === "function" ? initial() : initial;
-    }
+    var inst = currentInst, idx = hookIdx++;
+    if (inst.hooks.length <= idx) inst.hooks[idx] = typeof initial === "function" ? initial() : initial;
     var setState = function(next) {
-      var prev = hookStates[idx];
+      var prev = inst.hooks[idx];
       var resolved = typeof next === "function" ? next(prev) : next;
-      if (resolved !== prev) {
-        hookStates[idx] = resolved;
-        scheduleRender();
-      }
+      if (resolved !== prev) { inst.hooks[idx] = resolved; scheduleRender(); }
     };
-    return [hookStates[idx], setState];
+    return [inst.hooks[idx], setState];
   }
 
   function useRef(initial) {
-    var idx = hookIdx++;
-    if (hookStates.length <= idx) hookStates[idx] = { current: initial };
-    return hookStates[idx];
+    var inst = currentInst, idx = hookIdx++;
+    if (inst.hooks.length <= idx) inst.hooks[idx] = { current: initial };
+    return inst.hooks[idx];
   }
 
   function depsChanged(prev, next) {
@@ -879,104 +873,291 @@ const MICRO_REACT_RUNTIME = `(function(){
   }
 
   function useMemo(factory, deps) {
-    var idx = hookIdx++;
-    var entry = hookStates[idx];
+    var inst = currentInst, idx = hookIdx++, entry = inst.hooks[idx];
     if (!entry || depsChanged(entry.deps, deps)) {
       entry = { value: factory(), deps: deps };
-      hookStates[idx] = entry;
+      inst.hooks[idx] = entry;
     }
     return entry.value;
   }
 
-  function useCallback(fn, deps) {
-    return useMemo(function() { return fn; }, deps);
-  }
+  function useCallback(fn, deps) { return useMemo(function() { return fn; }, deps); }
 
   function useEffect(fn, deps) {
-    var idx = hookIdx++;
-    var entry = hookStates[idx];
+    var inst = currentInst, idx = hookIdx++, entry = inst.hooks[idx];
     if (!entry || deps === undefined || depsChanged(entry.deps, deps)) {
-      hookStates[idx] = { deps: deps };
-      pendingEffects.push({ idx: idx, fn: fn });
+      inst.hooks[idx] = { deps: deps };
+      pendingEffects.push({ inst: inst, idx: idx, fn: fn });
     }
   }
 
-  function toKebab(str) {
-    return str.replace(/[A-Z]/g, function(m) { return "-" + m.toLowerCase(); });
+  function toKebab(str) { return str.replace(/[A-Z]/g, function(m) { return "-" + m.toLowerCase(); }); }
+
+  function isEmpty(v) { return v === null || v === undefined || v === false || v === true; }
+
+  function normVNode(v) {
+    if (isEmpty(v)) return { kind: "text", key: null, text: "" };
+    if (typeof v === "string" || typeof v === "number") return { kind: "text", key: null, text: String(v) };
+    if (Array.isArray(v)) return { kind: "frag", key: null, children: flatten(v, []) };
+    if (!v.$$vnode) return { kind: "text", key: null, text: String(v) };
+    if (v.type === Fragment) return { kind: "frag", key: v.key, children: v.props.children || [] };
+    if (typeof v.type === "function") return { kind: "comp", key: v.key, type: v.type, props: v.props };
+    return { kind: "host", key: v.key, type: String(v.type), props: v.props || {} };
   }
 
-  function mountVNode(vnode) {
-    if (vnode === null || vnode === undefined || vnode === false || vnode === true) return document.createTextNode("");
-    if (typeof vnode === "string" || typeof vnode === "number") return document.createTextNode(String(vnode));
-    if (Array.isArray(vnode)) {
-      var df = document.createDocumentFragment();
-      for (var a = 0; a < vnode.length; a++) df.appendChild(mountVNode(vnode[a]));
-      return df;
+  function eventNameFor(k, tag, props) {
+    var ev = k.slice(2).toLowerCase();
+    if (ev === "change" && (tag === "input" || tag === "textarea") && props.type !== "checkbox" && props.type !== "radio") {
+      return "input";
     }
-    if (!vnode.$$vnode) return document.createTextNode(String(vnode));
-    if (vnode.type === Fragment) {
-      var frag = document.createDocumentFragment();
-      var kids = vnode.props.children || [];
-      for (var f = 0; f < kids.length; f++) frag.appendChild(mountVNode(kids[f]));
-      return frag;
+    return ev;
+  }
+
+  function applyStyle(el, prev, next) {
+    var p = prev && typeof prev === "object" ? prev : {}, n = next && typeof next === "object" ? next : {};
+    var pkeys = Object.keys(p);
+    for (var i = 0; i < pkeys.length; i++) {
+      if (n[pkeys[i]] === undefined || n[pkeys[i]] === null) {
+        if (pkeys[i].indexOf("--") === 0) el.style.removeProperty(pkeys[i]);
+        else el.style.removeProperty(toKebab(pkeys[i]));
+      }
     }
-    if (typeof vnode.type === "function") {
-      return mountVNode(vnode.type(vnode.props));
+    var nkeys = Object.keys(n);
+    for (var j = 0; j < nkeys.length; j++) {
+      var sk = nkeys[j], sv = n[sk];
+      if (sv === undefined || sv === null) continue;
+      if (sk.indexOf("--") === 0) el.style.setProperty(sk, String(sv));
+      else el.style.setProperty(toKebab(sk), typeof sv === "number" && !UNITLESS.test(sk) ? sv + "px" : String(sv));
     }
-    var tag = String(vnode.type);
-    var el = SVG_TAGS[tag]
-      ? document.createElementNS("http://www.w3.org/2000/svg", tag)
-      : document.createElement(tag);
-    var props = vnode.props || {};
-    var keys = Object.keys(props);
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      var val = props[k];
+  }
+
+  function setRef(ref, val, ownerNode) {
+    if (typeof ref === "function") ref(val);
+    else if (ref && typeof ref === "object") {
+      if (val !== null || !ownerNode || ref.current === ownerNode) ref.current = val;
+    }
+  }
+
+  function patchProps(el, tag, prev, next, listeners) {
+    var pkeys = Object.keys(prev);
+    for (var i = 0; i < pkeys.length; i++) {
+      var pk = pkeys[i];
+      if (
+        pk === "children" ||
+        pk === "key" ||
+        prev[pk] === undefined ||
+        prev[pk] === null ||
+        (next[pk] !== undefined && next[pk] !== null)
+      ) {
+        continue;
+      }
+      if (pk === "ref") {
+        pendingRefDetach.push({ ref: prev[pk], node: el });
+      } else if (pk === "className") {
+        if (SVG_TAGS[tag]) el.removeAttribute("class");
+        else el.className = "";
+      } else if (pk === "htmlFor") el.removeAttribute("for");
+      else if (pk === "style") applyStyle(el, prev.style, null);
+      else if (pk === "dangerouslySetInnerHTML") el.innerHTML = "";
+      else if (pk.indexOf("on") === 0 && listeners[pk]) {
+        el.removeEventListener(listeners[pk].ev, listeners[pk].fn);
+        delete listeners[pk];
+      } else if (pk === "value" && (tag === "input" || tag === "textarea" || tag === "select")) el.value = "";
+      else if (pk === "checked" && tag === "input") el.checked = false;
+      else el.removeAttribute(pk);
+    }
+    var nkeys = Object.keys(next);
+    for (var j = 0; j < nkeys.length; j++) {
+      var k = nkeys[j], val = next[k];
       if (k === "children" || k === "key" || val === undefined || val === null) continue;
       if (k === "ref") {
-        if (typeof val === "function") val(el);
-        else if (val && typeof val === "object") val.current = el;
-      } else if (k === "className") {
-        if (SVG_TAGS[tag]) el.setAttribute("class", String(val));
-        else el.className = String(val);
-      } else if (k === "htmlFor") {
-        el.setAttribute("for", String(val));
-      } else if (k === "style" && typeof val === "object") {
-        var skeys = Object.keys(val);
-        for (var s = 0; s < skeys.length; s++) {
-          var sk = skeys[s], sv = val[sk];
-          if (sv === undefined || sv === null) continue;
-          if (sk.indexOf("--") === 0) el.style.setProperty(sk, String(sv));
-          else el.style.setProperty(toKebab(sk), typeof sv === "number" && !/^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|scale)$/.test(sk) ? sv + "px" : String(sv));
+        if (val !== prev.ref) {
+          if (prev.ref !== undefined && prev.ref !== null) {
+            pendingRefDetach.push({ ref: prev.ref, node: el });
+          }
+          pendingRefAttach.push({ ref: val, node: el });
         }
+      } else if (k === "className") {
+        if (val !== prev.className) {
+          if (SVG_TAGS[tag]) el.setAttribute("class", String(val));
+          else el.className = String(val);
+        }
+      } else if (k === "htmlFor") {
+        if (val !== prev.htmlFor) el.setAttribute("for", String(val));
+      } else if (k === "style" && typeof val === "object") {
+        applyStyle(el, prev.style, val);
       } else if (k === "dangerouslySetInnerHTML" && val && typeof val.__html === "string") {
-        el.innerHTML = val.__html;
-      } else if (k.indexOf("on") === 0 && typeof val === "function") {
-        var evName = k.slice(2).toLowerCase();
-        if (evName === "change" && (tag === "input" || tag === "textarea") && props.type !== "checkbox" && props.type !== "radio") {
-          el.addEventListener("input", val);
-        } else {
-          el.addEventListener(evName, val);
+        if (!prev[k] || prev[k].__html !== val.__html) el.innerHTML = val.__html;
+      } else if (k.indexOf("on") === 0) {
+        var old = listeners[k];
+        if (typeof val === "function") {
+          var evName = eventNameFor(k, tag, next);
+          if (!old || old.fn !== val || old.ev !== evName) {
+            if (old) el.removeEventListener(old.ev, old.fn);
+            el.addEventListener(evName, val);
+            listeners[k] = { ev: evName, fn: val };
+          }
+        } else if (old) {
+          el.removeEventListener(old.ev, old.fn);
+          delete listeners[k];
         }
       } else if (k === "value" && (tag === "input" || tag === "textarea" || tag === "select")) {
-        el.value = String(val);
+        var strVal = String(val);
+        if (el.value !== strVal) el.value = strVal;
       } else if (k === "checked" && tag === "input") {
-        el.checked = Boolean(val);
+        var boolVal = Boolean(val);
+        if (el.checked !== boolVal) el.checked = boolVal;
       } else if (typeof val === "boolean") {
         if (val) el.setAttribute(k, "");
-      } else {
+        else el.removeAttribute(k);
+      } else if (val !== prev[k]) {
         el.setAttribute(k, String(val));
       }
     }
-    var children = props.children || [];
-    for (var c = 0; c < children.length; c++) el.appendChild(mountVNode(children[c]));
-    return el;
+  }
+
+  function nodesOf(inst) {
+    if (!inst) return [];
+    if (inst.kind === "text" || inst.kind === "host") return [inst.node];
+    if (inst.kind === "comp") return nodesOf(inst.child);
+    var out = [];
+    for (var i = 0; i < inst.children.length; i++) {
+      var sub = nodesOf(inst.children[i]);
+      for (var j = 0; j < sub.length; j++) out.push(sub[j]);
+    }
+    return out;
+  }
+
+  function removeNodes(inst) {
+    var drop = nodesOf(inst);
+    for (var d = 0; d < drop.length; d++) {
+      if (drop[d].parentNode) drop[d].parentNode.removeChild(drop[d]);
+    }
+  }
+
+  function unmount(inst) {
+    if (!inst) return;
+    if (inst.kind === "comp") {
+      unmount(inst.child);
+      for (var i = 0; i < inst.cleanups.length; i++) {
+        if (typeof inst.cleanups[i] === "function") {
+          try { inst.cleanups[i](); } catch (_) {}
+        }
+      }
+      inst.cleanups = [];
+    } else if (inst.kind === "host") {
+      for (var h = 0; h < inst.children.length; h++) unmount(inst.children[h]);
+      if (inst.props && inst.props.ref) pendingRefDetach.push({ ref: inst.props.ref, node: inst.node });
+    } else if (inst.children) {
+      for (var c = 0; c < inst.children.length; c++) unmount(inst.children[c]);
+    }
+  }
+
+  function sameKind(inst, spec) {
+    if (!inst || inst.kind !== spec.kind || inst.key !== spec.key) return false;
+    if (spec.kind === "host" || spec.kind === "comp") return inst.type === spec.type;
+    return true;
+  }
+
+  function matchChildren(oldList, rawNext) {
+    var oldByKey = Object.create(null), oldUnkeyed = [], used = [];
+    for (var i = 0; i < oldList.length; i++) {
+      used[i] = false;
+      var ok = oldList[i].key;
+      if (ok !== null) {
+        if (!oldByKey[ok]) oldByKey[ok] = [];
+        oldByKey[ok].push(i);
+      } else {
+        oldUnkeyed.push(i);
+      }
+    }
+    var plan = [], uIdx = 0;
+    for (var j = 0; j < rawNext.length; j++) {
+      var spec = normVNode(rawNext[j]), matchIdx = -1;
+      if (spec.key !== null && oldByKey[spec.key]) {
+        var bucket = oldByKey[spec.key];
+        for (var b = 0; b < bucket.length; b++) {
+          if (!used[bucket[b]]) { matchIdx = bucket[b]; break; }
+        }
+      } else if (spec.key === null) {
+        while (uIdx < oldUnkeyed.length && used[oldUnkeyed[uIdx]]) uIdx++;
+        if (uIdx < oldUnkeyed.length) matchIdx = oldUnkeyed[uIdx++];
+      }
+      var matched = matchIdx >= 0 && sameKind(oldList[matchIdx], spec) ? oldList[matchIdx] : null;
+      if (matched) used[matchIdx] = true;
+      plan.push({ matched: matched, spec: spec });
+    }
+    // Unmount removed instances before mounting replacements so shared refs are never cleared after assignment.
+    for (var u = 0; u < oldList.length; u++) {
+      if (!used[u]) {
+        removeNodes(oldList[u]);
+        unmount(oldList[u]);
+      }
+    }
+    var nextList = [];
+    for (var p = 0; p < plan.length; p++) {
+      nextList.push(reconcile(plan[p].matched, plan[p].spec));
+    }
+    return nextList;
+  }
+
+  function reconcileChildren(parentEl, oldList, rawNext, anchor) {
+    var nextList = matchChildren(oldList, rawNext);
+    var cursor = anchor || null;
+    for (var r = nextList.length - 1; r >= 0; r--) {
+      var doms = nodesOf(nextList[r]);
+      for (var n = doms.length - 1; n >= 0; n--) {
+        if (doms[n].parentNode !== parentEl || (doms[n] !== cursor && doms[n].nextSibling !== cursor)) {
+          parentEl.insertBefore(doms[n], cursor);
+        }
+        cursor = doms[n];
+      }
+    }
+    return nextList;
+  }
+
+  function reconcile(inst, spec) {
+    if (inst && !sameKind(inst, spec)) { removeNodes(inst); unmount(inst); inst = null; }
+    if (spec.kind === "text") {
+      if (!inst) return { kind: "text", key: spec.key, node: document.createTextNode(spec.text) };
+      if (inst.node.nodeValue !== spec.text) inst.node.nodeValue = spec.text;
+      return inst;
+    }
+    if (spec.kind === "frag") {
+      if (!inst) inst = { kind: "frag", key: spec.key, children: [] };
+      inst.children = matchChildren(inst.children, spec.children);
+      return inst;
+    }
+    if (spec.kind === "comp") {
+      if (!inst) inst = { kind: "comp", key: spec.key, type: spec.type, hooks: [], cleanups: [], child: null };
+      var prevInst = currentInst, prevIdx = hookIdx;
+      currentInst = inst; hookIdx = 0;
+      var rendered;
+      try { rendered = inst.type(spec.props); } finally { currentInst = prevInst; hookIdx = prevIdx; }
+      inst.child = reconcile(inst.child, normVNode(rendered));
+      return inst;
+    }
+    var tag = spec.type;
+    if (!inst) {
+      var el = SVG_TAGS[tag] ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+      inst = { kind: "host", key: spec.key, type: tag, node: el, props: {}, listeners: {}, children: [] };
+    }
+    patchProps(inst.node, tag, inst.props, spec.props, inst.listeners);
+    inst.props = spec.props;
+    if (!spec.props.dangerouslySetInnerHTML) {
+      inst.children = reconcileChildren(inst.node, inst.children, spec.props.children || [], null);
+    } else if (inst.children.length) {
+      for (var k = 0; k < inst.children.length; k++) unmount(inst.children[k]);
+      inst.children = [];
+    }
+    return inst;
   }
 
   function renderRoot() {
     if (!rootComponent || !rootContainer) return;
-    hookIdx = 0;
     pendingEffects = [];
+    pendingRefDetach = [];
+    pendingRefAttach = [];
     try {
       var props = window.stashWidget.getProps();
       var merged = Object.assign({}, props, {
@@ -985,16 +1166,19 @@ const MICRO_REACT_RUNTIME = `(function(){
         setProps: window.stashWidget.setProps,
         emit: window.stashWidget.emit
       });
-      var tree = rootComponent(merged);
-      rootContainer.innerHTML = "";
-      rootContainer.appendChild(mountVNode(tree));
-      for (var i = 0; i < pendingEffects.length; i++) {
-        var eff = pendingEffects[i];
-        if (typeof activeCleanups[eff.idx] === "function") {
-          try { activeCleanups[eff.idx](); } catch (_) {}
+      var nextTree = reconcileChildren(rootContainer, rootInst ? [rootInst] : [], [createElement(rootComponent, merged)], null);
+      rootInst = nextTree[0] || null;
+      var detaches = pendingRefDetach, attaches = pendingRefAttach, effects = pendingEffects;
+      pendingRefDetach = []; pendingRefAttach = []; pendingEffects = [];
+      for (var d = 0; d < detaches.length; d++) setRef(detaches[d].ref, null, detaches[d].node);
+      for (var a = 0; a < attaches.length; a++) setRef(attaches[a].ref, attaches[a].node, null);
+      for (var i = 0; i < effects.length; i++) {
+        var eff = effects[i];
+        if (typeof eff.inst.cleanups[eff.idx] === "function") {
+          try { eff.inst.cleanups[eff.idx](); } catch (_) {}
         }
         var cleanup = eff.fn();
-        activeCleanups[eff.idx] = typeof cleanup === "function" ? cleanup : null;
+        eff.inst.cleanups[eff.idx] = typeof cleanup === "function" ? cleanup : null;
       }
     } catch (err) {
       if (window.__stashReportError) window.__stashReportError(err);
@@ -1002,13 +1186,8 @@ const MICRO_REACT_RUNTIME = `(function(){
   }
 
   window.React = {
-    createElement: createElement,
-    Fragment: Fragment,
-    useState: useState,
-    useEffect: useEffect,
-    useMemo: useMemo,
-    useRef: useRef,
-    useCallback: useCallback
+    createElement: createElement, Fragment: Fragment,
+    useState: useState, useEffect: useEffect, useMemo: useMemo, useRef: useRef, useCallback: useCallback
   };
   window.h = createElement;
   window.Fragment = Fragment;
@@ -1020,6 +1199,8 @@ const MICRO_REACT_RUNTIME = `(function(){
   window.__stashMountReact = function(comp, container) {
     rootComponent = comp;
     rootContainer = container;
+    rootInst = null;
+    container.innerHTML = "";
     renderRoot();
     window.stashWidget.onProps(function() { renderRoot(); });
   };
@@ -1112,12 +1293,15 @@ const DECLARATIVE_RUNTIME = `(function(){
       if (node.label) el.appendChild(document.createTextNode(interpolate(String(node.label), props)));
     } else if (t === "swatch" || t === "color") {
       el = document.createElement("div");
-      var hex = interpolate(String(node.color ?? node.value ?? "#6366f1"), props);
+      var rawHex = interpolate(String(node.color ?? node.value ?? "#6366f1"), props).trim();
+      var safeColorRe = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\\([0-9.,%\\s/+-]+\\)|var\\(--[a-zA-Z0-9_-]+\\)|[a-zA-Z]{3,32})$/;
+      var hex = safeColorRe.test(rawHex) ? rawHex : "#6366f1";
       el.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#d4d4d8;";
       var dot = document.createElement("span");
-      dot.style.cssText = "display:inline-block;width:16px;height:16px;border-radius:4px;border:1px solid rgba(255,255,255,.2);background:" + hex + ";";
+      dot.style.cssText = "display:inline-block;width:16px;height:16px;border-radius:4px;border:1px solid rgba(255,255,255,.2);";
+      dot.style.background = hex;
       el.appendChild(dot);
-      el.appendChild(document.createTextNode(interpolate(String(node.label ?? hex), props)));
+      el.appendChild(document.createTextNode(interpolate(String(node.label ?? rawHex), props)));
     } else if (t === "progress") {
       el = document.createElement("div");
       el.style.cssText = "width:100%;height:6px;border-radius:999px;background:#27272a;overflow:hidden;";
@@ -1144,7 +1328,7 @@ const DECLARATIVE_RUNTIME = `(function(){
       if (t === "row" || t === "hstack") {
         el.style.cssText = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;";
       } else if (t === "grid") {
-        var cols = Number(node.columns) || 2;
+        var cols = Math.max(1, Math.min(12, Math.floor(Number(node.columns) || 2)));
         el.style.cssText = "display:grid;grid-template-columns:repeat(" + cols + ",minmax(0,1fr));gap:8px;";
       } else if (t === "card") {
         el.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:1px solid #27272a;background:#141417;";

@@ -406,6 +406,22 @@ export class Store {
       this.prepare("INSERT INTO restyle_sets VALUES (:workspace,:actor,?,?,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET updated_at=excluded.updated_at, body=excluded.body").run(row.id, row.createdAt, row.updatedAt, row.body);
     });
   }
+  updateRestyleSet(
+    id: string,
+    fn: (body: string) => { updatedAt: string; body: string },
+  ): string | null {
+    return this.transaction(() => {
+      const row = this.prepare(
+        "SELECT body FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?",
+      ).get(id);
+      if (!row) return null;
+      const next = fn(String(row.body));
+      this.prepare(
+        "UPDATE restyle_sets SET updated_at=?, body=? WHERE workspace_id=:workspace AND user_id=:actor AND id=?",
+      ).run(next.updatedAt, next.body, id);
+      return next.body;
+    });
+  }
   deleteRestyleSet(id: string): boolean {
     return Number(this.prepare("DELETE FROM restyle_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id).changes) > 0;
   }

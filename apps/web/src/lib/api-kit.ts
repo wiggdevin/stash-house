@@ -1,5 +1,26 @@
-import { BoardToolError, MakeStore, getStore, isStoreAccessError, storeAccessMessage, type Store } from "@stash/data";
-import { MakeIdSchema, MakeOutputSchema, MakeSchema, mediaUrl, type Make, type StoreScope } from "@stash/schema";
+import {
+  BoardToolError,
+  MakeStore,
+  getIdentityStore,
+  getStore,
+  isStoreAccessError,
+  requireCanvasPhase,
+  storeAccessMessage,
+  type Store,
+} from "@stash/data";
+import {
+  CANVAS_ID_PATTERN,
+  COMPONENT_CODE_MAX,
+  COMPONENT_CSS_MAX,
+  ComponentRuntimeSchema,
+  GEN_PROMPT_MAX,
+  MakeIdSchema,
+  MakeOutputSchema,
+  MakeSchema,
+  mediaUrl,
+  type Make,
+  type StoreScope,
+} from "@stash/schema";
 import { z } from "zod";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
 import { agentRunOf, AgentHttpError } from "@/agent-server/errors";
@@ -78,6 +99,58 @@ export function assertGoogleRun(req: Request, expected?: LiveRun): void {
   if (!live || (expected && live !== expected)) throw new RequestScopeError(403);
 }
 
+export function boardToolErrorResponse(e: unknown): Response | null {
+  if (!(e instanceof BoardToolError)) return null;
+  const msg = readAuthConfig().mode === "google" && e.status === 404 ? "not found" : e.message;
+  return Response.json({ error: msg }, { status: e.status });
+}
+
+export function genPromptParseError(issues: z.ZodIssue[]): Response {
+  return issues.some((i) => i.path[0] === "prompt" && i.code === "too_big")
+    ? Response.json(
+      { error: `Prompt must be at most ${GEN_PROMPT_MAX.toLocaleString("en-US")} characters.`, detail: issues },
+      { status: 400 },
+    )
+    : badInput(issues);
+}
+
+export const COMPONENT_BODY_FIELDS = {
+  propsSchema: z.record(z.string(), z.unknown()).optional(),
+  defaultProps: z.record(z.string(), z.unknown()).optional(),
+  sourceItemId: z.string().min(1).max(200).nullable().optional(),
+  interactionModel: z.record(z.string(), z.unknown()).nullable().optional(),
+  css: z.string().max(COMPONENT_CSS_MAX).optional(),
+} as const;
+export const COMPONENT_CODE_SCHEMA = z.string().min(1).max(COMPONENT_CODE_MAX);
+export const COMPONENT_RUNTIME_SCHEMA = ComponentRuntimeSchema;
+
+export function normalizeColorsParam(raw: Record<string, string>): Response | null {
+  if (raw.colors === undefined) return null;
+  raw.colors = raw.colors.replace(/(^|,)#/g, "$1");
+  return /^[a-f0-9]{6}(,[a-f0-9]{6}){0,4}$/i.test(raw.colors)
+    ? null
+    : badInput("colors must be 1 to 5 comma-separated six-digit hex values, e.g. F76B15");
+}
+
+export async function parseCanvasNodeParams(
+  ctx: { params: Promise<{ canvasId: string; nodeId: string }> },
+): Promise<{ canvasId: string; nodeId: string } | Response> {
+  const p = await ctx.params;
+  const canvasId = safeDecode(p.canvasId), nodeId = safeDecode(p.nodeId);
+  if (!isCanvasId(canvasId) || nodeId.length < 1 || nodeId.length > 100) return notFound("unknown frame");
+  return { canvasId, nodeId };
+}
+
+export async function canvasScopeOrNotFound(
+  req: Request,
+  ctx: { params: Promise<{ canvasId: string }> },
+): Promise<{ id: string; store: Store } | Response> {
+  requireCanvasPhase(getIdentityStore());
+  const id = safeDecode((await ctx.params).canvasId);
+  if (!CANVAS_ID_PATTERN.test(id)) return notFound("unknown canvas");
+  return { id, store: storeOf(req) };
+}
+
 export const boardToolRoute = <S extends z.ZodTypeAny>(
   path: string,
   schema: S,
@@ -86,7 +159,8 @@ export const boardToolRoute = <S extends z.ZodTypeAny>(
   const id = safeDecode((await ctx.params).id), preview = new URL(req.url).searchParams.get("preview") === "1";
   try { return run(storeOf(req), id, data, preview); }
   catch (e) {
-    if (e instanceof BoardToolError) return Response.json({ error: readAuthConfig().mode === "google" && e.status === 404 ? "not found" : e.message }, { status: e.status });
+    const res = boardToolErrorResponse(e);
+    if (res) return res;
     throw e;
   }
 });

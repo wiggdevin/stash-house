@@ -6,34 +6,12 @@ import {
   type NodeRemovalInverse,
 } from "../src/index.ts";
 import { arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
+import { A, json, nodesOf, own, refusedWithoutWrites as refuse, reload, S, updates, width } from "./removal-helpers.ts";
 
 // Review of 3fd5b15 (independent Astra on the Studio), findings 1 and 2 at the document level. Finding 2's repair on
 // the sync server and finding 3 are covered in apps/sync (merge-refit and stale-removal-nested).
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const json = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const width = (d: Y.Doc, id: string) => secs(d).get(id)?.get("width");
-
-/** Preview and restore both refuse with these conflicts, and neither writes to the document. */
-function refusedWithoutWrites(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
-  const before = nodesOf(doc), sv = Y.encodeStateVector(doc), n = updates(doc);
-  const preview = previewRestoreRemovedNodes(doc, inv), res = restoreRemovedNodes(doc, inv, S);
-  expect([preview.status, res.status]).toEqual(["refused", "refused"]);
-  expect(codes(preview as never)).toEqual([...want].sort());
-  expect(codes(res as never)).toEqual([...want].sort());
-  expect(n()).toBe(0);
-  expect(nodesOf(doc)).toBe(before);
-  expect(Y.encodeStateVector(doc)).toEqual(sv);
-  return res;
-}
+const refusedWithoutWrites = (doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) => refuse(doc, inv, want, { checkSv: true });
 
 describe("finding 1: a replay after the restored node was removed again", () => {
   it("records the Yjs id of each removed node, and refuses a record without it", () => {

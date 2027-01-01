@@ -9,7 +9,10 @@ import {
   EXACT_REMOVALS, EXACT_RESTORES, ExactBase, exactBaseMessage, exactWriteProblem, RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON,
   type SyncServerHandle,
 } from "../src/server";
-import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
+import {
+  art, cloneDoc as clone, clockOf, createHarness, holds, liveDoc, pause, planWrite as plan,
+  readStoredDoc, settled, setDefaultOrigins, sv, until, width,
+} from "./harness";
 
 // Review of a082946. An exact writer's base is now the snapshot of the canvas it wrote on (its state vector and its
 // deletions), and the server checks each exact write against it in updates and in sync step 2 alike, without relying on
@@ -27,32 +30,11 @@ afterEach(h.cleanup);
 const U = "local-user" as const, A = "agent:remover" as const, R = "server" as const;
 const REMOVALS = "?stash_exact=removals", RESTORES = "?stash_exact=restores";
 const own = { ownerAutonomy: true } as const;
-const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc;
-const sv = (d: Y.Doc) => Y.encodeStateVector(d);
-const clone = (d: Y.Doc) => { const c = createCanvasDoc(); Y.applyUpdate(c, Y.encodeStateAsUpdate(d)); return c; };
-const art = (d: Y.Doc, id: string) => (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
-const width = (d: Y.Doc, id: string) => (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.get("width");
-const clockOf = (d: Y.Doc, client: number) => Y.decodeStateVector(sv(d)).get(client) ?? 0;
-function holds(doc: Y.Doc, of: Y.Doc): boolean {
-  const have = Y.decodeStateVector(sv(doc));
-  for (const [c, clock] of Y.decodeStateVector(sv(of))) if ((have.get(c) ?? 0) < clock) return false;
-  return true;
-}
 async function restart(s: SyncServerHandle, dbPath: string, canvasId: string, providers: HocuspocusProvider[]) {
   for (const p of providers) p.destroy();
   await s.stop();
   const again = await h.start({ dbPath });
   return { again, fresh: await h.synced(again.port, canvasId) };
-}
-/** A write planned on a copy of `canvas` (by `clientID`): the snapshot it was made on, the update, and the copy with it applied. */
-function plan(canvas: Y.Doc, write: (d: Y.Doc) => void, clientID?: number) {
-  const copy = createCanvasDoc();
-  if (clientID !== undefined) copy.clientID = clientID;
-  Y.applyUpdate(copy, Y.encodeStateAsUpdate(canvas));
-  const base = Y.snapshot(copy), out: Uint8Array[] = [];
-  copy.on("update", (u: Uint8Array) => out.push(u));
-  write(copy);
-  return { base, update: Y.mergeUpdates(out), planned: copy };
 }
 type Plan = ReturnType<typeof plan>;
 const restorePlan = (canvas: Y.Doc, inv: NodeRemovalInverse) => plan(canvas, (d) => expect(restoreRemovedNodes(d, inv, R).status).toBe("restored"));

@@ -6,7 +6,10 @@ import {
 } from "@stash/doc";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { exactBaseMessage, STALE_REMOVAL_REASON, type SyncServerHandle } from "../src/server";
-import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until } from "./harness";
+import {
+  art, box, cloneDoc as clone, createHarness, holds, liveDoc,
+  pause, readStoredDoc, sec, settled, setDefaultOrigins, sv, until,
+} from "./harness";
 
 // Review of a1ec84c (findings 1, 2 and 5): an exact removal depends on more than the nodes it deletes and the values it
 // writes. A text layer's frame (its lock), a group's other members, layers and parts (the box and the record of each
@@ -20,18 +23,6 @@ const h = createHarness();
 afterEach(h.cleanup);
 const U = "local-user" as const, A = "agent:remover" as const, EXACT = "?stash_exact=removals";
 const own = { ownerAutonomy: true } as const;
-const liveDoc = (s: SyncServerHandle, name: string) => s.hocuspocus.documents.get(name) as unknown as Y.Doc;
-const sv = (d: Y.Doc) => Y.encodeStateVector(d);
-const clone = (d: Y.Doc) => { const c = createCanvasDoc(); Y.applyUpdate(c, Y.encodeStateAsUpdate(d)); return c; };
-const art = (d: Y.Doc, id: string) => (d.getMap("artboards").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
-const sec = (d: Y.Doc, id: string) => (d.getMap("sections").get(id) as Y.Map<unknown> | undefined)?.toJSON() as Record<string, unknown> | undefined;
-const box = (d: Y.Doc, id: string) => { const g = sec(d, id); return g ? { left: g.left, top: g.top, width: g.width, height: g.height } : null; };
-/** `doc` holds every change `of` holds. */
-function holds(doc: Y.Doc, of: Y.Doc): boolean {
-  const have = Y.decodeStateVector(sv(doc));
-  for (const [c, clock] of Y.decodeStateVector(sv(of))) if ((have.get(c) ?? 0) < clock) return false;
-  return true;
-}
 /** Incoming messages wait until the returned release is called, as if the network held them. */
 function holdIncoming(provider: HocuspocusProvider): () => void {
   const held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);

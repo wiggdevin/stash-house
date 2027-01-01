@@ -6,29 +6,13 @@ import {
   setLocked, type NodeRemovalInverse,
 } from "../src/index.ts";
 import { art, arts, secs, U, valid } from "./helpers.ts";
+import {
+  A, box, canon, codes, json as stored, nodesOf, own,
+  refusedWithoutWrites as refusedBoth, reload, S, updates,
+} from "./removal-helpers.ts";
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const stored = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { status: string; conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const box = (d: Y.Doc, id: string) => { const s = secs(d).get(id)!.toJSON(); return { left: s.left, top: s.top, width: s.width, height: s.height }; };
 const media = { root: "store" as const, path: "u/a.png" };
 const image = (itemId: string) => ({ itemId, itemKind: "image" as const, cache: { title: itemId, cover: null, width: 300, height: 300 } });
-
-/** Both paths refuse with these codes, and neither writes. */
-function refusedBoth(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
-  const was = nodesOf(doc), n = updates(doc);
-  expect(codes(previewRestoreRemovedNodes(doc, inv) as never)).toEqual([...want].sort());
-  expect(codes(restoreRemovedNodes(doc, inv, S) as never)).toEqual([...want].sort());
-  expect(n()).toBe(0);
-  expect(nodesOf(doc)).toBe(was);
-}
 
 describe("re-review: a node that kept its map but shows another item is a different node", () => {
   it("refuses a group member replaced in place by another 300x300 image, after a reload, on preview and restore", () => {

@@ -12,6 +12,18 @@ export interface AgentMcpConfig {
 
 const LOOPBACK_URL = /^(https?|wss?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+(\/.*)?$/;
 
+export function readRunCredentialFile(file: string, errorMessage: string): string {
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.mode % 512 !== 0o600 || stat.uid !== process.getuid?.()) throw Error();
+    const credential = readFileSync(file, "utf8");
+    if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) throw Error();
+    return credential;
+  } catch {
+    throw new Error(errorMessage);
+  }
+}
+
 export function readConfig(settings: Record<string, string | undefined> = process.env): AgentMcpConfig {
   const need = (k: string) => { const v = settings[k]; if (!v) throw new Error(`stash-mcp: ${k} is not set`); return v; };
   const num = (k: string, d: number) => { const n = Number(settings[k] ?? d); return Number.isInteger(n) && n >= 0 ? n : d; };
@@ -22,15 +34,10 @@ export function readConfig(settings: Record<string, string | undefined> = proces
   const mode = settings.STASH_AGENT_AUTH_MODE ?? "open";
   let credential: string | undefined;
   if (mode === "google") {
-    if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api$/.test(api) || !/^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(sync) || Number(new URL(api).port) > 65535 || Number(new URL(sync).port) > 65535)
-      throw new Error("invalid private MCP address");
-    const file = need("STASH_AGENT_CREDENTIAL_FILE");
-    try {
-      const stat = lstatSync(file);
-      if (!stat.isFile() || stat.mode % 512 !== 0o600 || stat.uid !== process.getuid?.()) throw Error();
-      credential = readFileSync(file, "utf8");
-      if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) throw Error();
-    } catch { throw new Error("private run credential unavailable"); }
+    const badApi = !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api$/.test(api) || Number(new URL(api).port) > 65535;
+    const badSync = !/^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(sync) || Number(new URL(sync).port) > 65535;
+    if (badApi || badSync) throw new Error("invalid private MCP address");
+    credential = readRunCredentialFile(need("STASH_AGENT_CREDENTIAL_FILE"), "private run credential unavailable");
   } else if (mode !== "open" || settings.STASH_AGENT_CREDENTIAL_FILE) throw new Error("invalid MCP authority");
   let seat: LoopSeatSetting | undefined;
   if (settings.STASH_AGENT_SEAT !== undefined) {

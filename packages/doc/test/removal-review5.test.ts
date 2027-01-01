@@ -6,32 +6,12 @@ import {
   type NodeRemovalInverse,
 } from "../src/index.ts";
 import { art, arts, cloneDoc, secs, U, valid } from "./helpers.ts";
+import { A, ALREADY, json, nodesOf, own, refusedWithoutWrites as refuse, reload, S, updates, width } from "./removal-helpers.ts";
 
 // Regressions for the independent review of a1ec84c: a replay after a restore that put back a surviving member's own
 // layer or part (#3), and a replay after a group was made at the restored item's id (#5).
 
-const A = "agent:owner" as const;
-const S = "server" as const;
-const own = { ownerAutonomy: true } as const;
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
-const nodesOf = (d: Y.Doc) => canon({ artboards: arts(d).toJSON(), sections: secs(d).toJSON() });
-const reload = (d: Y.Doc) => { const r = createCanvasDoc(); Y.applyUpdate(r, Y.encodeStateAsUpdate(d)); return r; };
-const json = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSON.stringify(inv)));
-const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
-const codes = (r: { conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
-const ALREADY = { status: "already-restored", restored: [], reparented: [] };
-const width = (d: Y.Doc, id: string) => secs(d).get(id)!.get("width") as number;
-
-/** Preview and restore both refuse, with these conflicts among theirs, and neither writes to the document. */
-function refusedWithoutWrites(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
-  const before = nodesOf(doc), n = updates(doc);
-  const preview = previewRestoreRemovedNodes(doc, inv), res = restoreRemovedNodes(doc, inv, S);
-  expect([preview.status, res.status]).toEqual(["refused", "refused"]);
-  for (const r of [preview, res]) expect(codes(r as never)).toEqual(expect.arrayContaining(want));
-  expect(n()).toBe(0);
-  expect(nodesOf(doc)).toBe(before);
-}
+const refusedWithoutWrites = (doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) => refuse(doc, inv, want, { contains: true });
 
 describe("a1ec84c #3: a replay after the restore put back a surviving member's own layer or part", () => {
   type Kind = "frame layer at 5000" | "palette part at 1900";

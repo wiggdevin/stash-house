@@ -1,7 +1,9 @@
 import { ComponentStore } from "@stash/data";
-import { COMPONENT_CODE_MAX, COMPONENT_CSS_MAX, ComponentRuntimeSchema } from "@stash/schema";
 import { z } from "zod";
-import { apiRoute, jsonRoute, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import {
+  apiRoute, COMPONENT_BODY_FIELDS, COMPONENT_CODE_SCHEMA, COMPONENT_RUNTIME_SCHEMA,
+  jsonRoute, parseQuery, scopedOptions, storeOf,
+} from "@/lib/api-kit";
 import { agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/components";
@@ -12,13 +14,9 @@ const ListQuerySchema = z.object({
 
 const CreateComponentBodySchema = z.strictObject({
   title: z.string().trim().min(1).max(200),
-  runtime: ComponentRuntimeSchema.default("html"),
-  code: z.string().min(1).max(COMPONENT_CODE_MAX),
-  css: z.string().max(COMPONENT_CSS_MAX).optional(),
-  propsSchema: z.record(z.string(), z.unknown()).optional(),
-  defaultProps: z.record(z.string(), z.unknown()).optional(),
-  sourceItemId: z.string().min(1).max(200).nullable().optional(),
-  interactionModel: z.record(z.string(), z.unknown()).nullable().optional(),
+  runtime: COMPONENT_RUNTIME_SCHEMA.default("html"),
+  code: COMPONENT_CODE_SCHEMA,
+  ...COMPONENT_BODY_FIELDS,
 });
 
 export const GET = apiRoute(path, "GET", (req) => {
