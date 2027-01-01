@@ -1,8 +1,11 @@
 import { addLayer, createCanvasDoc, createFrame, listItemNodes, ops, root, setLocked } from "@stash/doc";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import { ToolError } from "../src/errors";
+import { buildServer } from "../src/mcp-main";
 import { mediaOut, TOOL_HANDLERS as H, UNTRUSTED_PREFIX } from "../src/tools";
 import { makeTestCtx, parseUntrusted as parse, UNDO_RECORD_ROUTES, withMcpClient, type RouteFn } from "./helpers";
 
@@ -145,14 +148,16 @@ describe("canvas tools", () => {
     const { nodeId } = (await H.place_item(ctx, { itemId: "lib-1", x: 100, y: 100 })) as { nodeId: string };
     expect(listItemNodes(ctx.canvas!).find((x) => x.id === nodeId)).toMatchObject({ createdBy: ME, left: 100, cache: { cover: "/media/library/media/a.jpg" } });
     await H.move_nodes(ctx, { nodeIds: [nodeId], dx: 10, dy: 0 });
-    await H.resize_node(ctx, { nodeId, width: 200, height: 150 });
+    // the answer is the size it has now, also when a limit changed what was asked
+    expect(await H.resize_node(ctx, { nodeId, width: 300, height: 2 })).toMatchObject({ resized: nodeId, width: 300, height: 16 });
+    expect(await H.resize_node(ctx, { nodeId, width: 200, height: 150 })).toMatchObject({ resized: nodeId, width: 200, height: 150 });
     const { sectionId } = (await H.create_section(ctx, { name: "Moodboard", nodeIds: [nodeId] })) as { sectionId: string };
     expect(root(ctx.canvas!, "sections").has(sectionId)).toBe(true);
     await expect(H.move_nodes(ctx, { nodeIds: ["nope"], dx: 1, dy: 1 })).rejects.toThrow(/not found/);
     const canvas = parse(await H.get_canvas(ctx, {}));
     expect(canvas.nodes[0]).toMatchObject({ id: nodeId, mine: true, x: 110, width: 200 });
     expect(canvas.sections[0]).toMatchObject({ id: sectionId, mine: true });
-    expect(flushes).toBe(4);
+    expect(flushes).toBe(5);
 
     const remote = { ...libItem, id: "remote-1", cover: { media: { root: "remote", url: "https://cdn.example.com/c.jpg" }, width: 10, height: 20 } };
     const rCtx = ctxFor({ routes: { "GET /items/remote-1": () => [200, { item: remote }] } }).ctx;
@@ -341,6 +346,52 @@ describe("MCP server", () => {
       expect(third.isError).toBe(true);
       expect(third.content[0].text).toMatch(/at most 2 tool calls/);
     });
+
+    // the call after the last ends a chat run without a reply, so its last results say how many were sent
+    const lines: string[] = [];
+    await withMcpClient(ctxFor({ ...LIB, maxCalls: 12 }).ctx, async (client) => {
+      for (let i = 0; i < 12; i++) {
+        const [result, ...rest] = ((await client.callTool({ name: "list_boards", arguments: {} })) as any).content;
+        expect(parse(result.text)).toHaveProperty("boards");
+        lines.push(rest.map((c: any) => c.text).join("").trim());
+      }
+    });
+    const near = (sent: number) => `Tool calls sent in this run: ${sent}, and the limit is 12. Finish what matters most, then reply.`;
+    expect(lines).toEqual(["", ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(near), "Tool calls sent in this run: 12, and the limit is 12. Write your reply now: another call may be refused, or end the run without your reply."]);
+    // refused arguments and friction reports are calls too
+    await withMcpClient(ctxFor({ ...LIB, maxCalls: 11 }).ctx, async (client) => {
+      expect(((await client.callTool({ name: "search_library", arguments: { limit: "many" } })) as any).content[0].text).toMatch(/Input validation error/);
+      const report = { kind: "bug", feature: "search", what: "it refused a word as a limit", idea: "say a number is needed" };
+      expect(((await client.callTool({ name: "report_friction", arguments: report })) as any).isError).toBeFalsy();
+      const both = await Promise.all([1, 2].map(() => client.callTool({ name: "list_boards", arguments: {} })));
+      expect(Math.max(...both.map((r: any) => Number(/sent in this run: (\d+), and the limit is 11\./.exec(r.content[1].text)![1])))).toBe(4);
+    });
+    // a handler that weighs a retry sees the same count
+    const spent = ctxFor({ ...LIB, maxCalls: 3 }).ctx;
+    await withMcpClient(spent, async (client) => {
+      await client.callTool({ name: "search_library", arguments: { limit: "many" } });
+      await client.callTool({ name: "list_boards", arguments: {} });
+    });
+    expect(spent.budget.callsLeft).toBe(1);
+    // and still does when a call beside it is refused while it works
+    const busy = ctxFor({ ...LIB, maxCalls: 5 }).ctx;
+    let entered!: () => void, finish!: () => void;
+    const started = new Promise<void>((r) => { entered = r; }), gate = new Promise<void>((r) => { finish = r; });
+    const slow = buildServer(busy, { ...H, list_boards: async () => { entered(); await gate; return `left ${busy.budget.callsLeft}`; } } as never);
+    const caller = new Client({ name: "test", version: "0" }), [c, d] = InMemoryTransport.createLinkedPair();
+    await Promise.all([slow.connect(c), caller.connect(d)]);
+    const working = caller.callTool({ name: "list_boards", arguments: {} });
+    await started;
+    await caller.callTool({ name: "search_library", arguments: { limit: "many" } });
+    finish();
+    expect(((await working) as any).content[0].text).toBe("left 3");
+    await Promise.all([caller.close(), slow.close()]);
+    // a pairing allows one call per request, so it is never told to stop
+    const paired = ctxFor({ ...LIB, maxCalls: 1 }).ctx, server = buildServer(paired, undefined, { authorize() {}, limitError: () => null, warnings: () => [] } as never);
+    const outside = new Client({ name: "test", version: "0" }), [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), outside.connect(b)]);
+    expect(JSON.stringify(await outside.callTool({ name: "list_boards", arguments: {} }))).not.toMatch(/calls sent in this run/);
+    await Promise.all([outside.close(), server.close()]);
 
     let waits = 0, lost = false;
     await withMcpClient(ctxFor({ ...LIB, ready: async () => { waits++; if (lost) throw new ToolError("lost the sync connection and it did not come back"); } }).ctx, async (client) => {

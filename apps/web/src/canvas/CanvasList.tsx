@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import { useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { PreviewImg } from "@/lib/preview-img";
 import { ConfirmDialog } from "@/library/boards/ConfirmDialog";
+import { Collage } from "@/library/Collage";
 import { hasOpenTrap } from "@/library/focus-trap";
 import { useHotkey } from "@/library/hotkeys";
 import { showToast } from "@/library/Toast";
@@ -15,6 +17,19 @@ import { dropRestored, isRefused, RecentlyDeleted, restoreCanvas, restoreProblem
 import { canvasApiPath, type CanvasAuthority } from "./sync-grant";
 
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+
+// Lazy images use their measured width. The fallback follows the page gutters,
+// the 16px column gaps and the 72rem maximum width of the list.
+function pictureSizes(share: number) {
+  return [
+    "auto",
+    `(min-width: 1220px) ${Math.ceil(1120 / 3 * share)}px`,
+    `(min-width: 1024px) calc((100vw - 100px) / 3 * ${share})`,
+    `(min-width: 640px) calc((100vw - 60px) / 2 * ${share})`,
+    `(min-width: 600px) calc((100vw - 44px) * ${share})`,
+    `calc((100vw - 32px) * ${share})`,
+  ].join(", ");
+}
 
 export function CanvasList({ initial, authority, canRestore }: { initial: CanvasSummary[]; authority: CanvasAuthority; canRestore?: boolean }) {
   const router = useRouter(), client = useContext(QueryClientContext), input = useRef<HTMLInputElement>(null), returnFocus = useRef<HTMLElement | null>(null);
@@ -81,7 +96,7 @@ export function CanvasList({ initial, authority, canRestore }: { initial: Canvas
     try {
       const back = await restoreCanvas(authority, canvas.id), now = document.activeElement;
       if (!hasOpenTrap() && (now === from || now === document.body)) showBack.current = back.id;
-      putBack(back);
+      putBack({ ...back, covers: canvas.covers });
       showToast({ message: `Restored ${back.title}` });
     } catch (e) {
       const again = isRefused(e) ? null : canvas;
@@ -106,19 +121,24 @@ export function CanvasList({ initial, authority, canRestore }: { initial: Canvas
         </div>
       </header>
       {canvases.length ? (
-        <ul aria-label="Canvases" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <ul aria-label="Canvases" className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
           {canvases.map((c) => (
-            <li key={c.id} className="relative rounded-card bg-surface inner-rim transition-colors duration-over focus-within:bg-raised hover:bg-raised">
-              <Link id={`canvas-${c.id}`} href={`/canvas/${encodeURIComponent(c.id)}`} aria-label={c.title} aria-describedby={`meta-${c.id}`} className={cn("flex h-full min-h-28 flex-col justify-between gap-5 rounded-card p-panel sm:min-h-36", focusRing)}>
-                <span className="line-clamp-2 text-xl font-medium [overflow-wrap:anywhere]" title={c.title}>{c.title}</span>
-                <span id={`meta-${c.id}`} className="flex flex-wrap gap-x-1 pr-10 text-xs text-muted-foreground">
+            <li key={c.id} className="relative min-w-0">
+              <Link id={`canvas-${c.id}`} href={`/canvas/${encodeURIComponent(c.id)}`} aria-label={c.title} aria-describedby={`meta-${c.id}`} className={cn("group block rounded-grid", focusRing)}>
+                <Collage key={JSON.stringify(c.covers)} pictures={c.covers ?? []} max={6}
+                  renderPicture={(url, onFail, share) => (
+                    <PreviewImg src={url} still sizes={pictureSizes(share)} fallbackWidth={share > 0.5 ? 640 : 320}
+                      alt="" loading="lazy" decoding="async" onFail={onFail} className="size-full object-cover" />
+                  )} />
+                <span className="mt-2 mr-12 block h-lh truncate text-sm2 text-white" title={c.title}>{c.title}</span>
+                <span id={`meta-${c.id}`} className="mt-1 mr-12 block truncate text-xs text-muted-foreground">
                   <time dateTime={c.createdAt}><span className="sr-only">Created </span>{date.format(new Date(c.createdAt))}</time>
-                  {c.makes > 0 && <span><span aria-hidden>· </span>{c.makes} {c.makes === 1 ? "make" : "makes"}</span>}
+                  {c.makes > 0 && <span><span aria-hidden> · </span>{c.makes} {c.makes === 1 ? "make" : "makes"}</span>}
                 </span>
               </Link>
               {/* The name can hold a 200 character title, too long for the hint of an IconButton. */}
               <Tooltip label="Delete">
-                <Button variant="quiet" size="lg" icon={Trash2} aria-label={`Delete ${c.title}`} aria-haspopup="dialog" disabled={creating} className="absolute right-2 bottom-2 w-11 p-0 text-muted-foreground"
+                <Button variant="quiet" size="lg" icon={Trash2} aria-label={`Delete ${c.title}`} aria-haspopup="dialog" disabled={creating} className="absolute right-0 bottom-0 w-11 p-0 text-muted-foreground"
                   onClick={(e) => { returnFocus.current = e.currentTarget; setDeleteError(""); setTarget(c); }} />
               </Tooltip>
             </li>

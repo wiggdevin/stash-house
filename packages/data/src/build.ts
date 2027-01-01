@@ -1,6 +1,6 @@
 import {
-  HexSchema, canvasRepresentation, joinLibraryPath, kindForLibraryRow,
-  type Asset, type AssetKind, type Chapter, type ItemKind, type ItemSummary, type MediaRef,
+  FontWeightSchema, HexSchema, canvasRepresentation, joinLibraryPath, kindForLibraryRow,
+  type Asset, type AssetKind, type Chapter, type FontPick, type ItemKind, type ItemSummary, type MediaRef,
   type PacketType, type Provenance, type SizedMedia, type StashItem, type Swatch, type Typeface,
 } from "@stash/schema";
 import type { RawLibraryItem, RawPacket } from "./raw";
@@ -26,15 +26,28 @@ export function isPlaceholderPrompt(text: string | null | undefined): boolean {
   return !t || t === "1" || /^Get the style with UUID\b/.test(t);
 }
 
+const strs = (v: unknown): string[] => arr(v).map(str).filter((s): s is string => s !== null);
+/** A font's own pick notes. Unreadable ones are left out: the font itself still works. */
+function fontPick(v: unknown): FontPick | null {
+  const score = isObj(v) ? num(v.score) : null;
+  if (!isObj(v) || score === null || score < 0 || score > 10) return null;
+  return {
+    score, voice: strs(v.voice), roles: strs(v.roles), bestFor: strs(v.bestFor), avoid: strs(v.avoid), alternativeTo: strs(v.alternativeTo),
+    pairsWith: arr(v.pairsWith).flatMap((p) => (isObj(p) && str(p.family) && str(p.slug) ? [{ itemId: `fonts-${str(p.slug)!}`, family: str(p.family)!, role: str(p.role) }] : [])),
+  };
+}
+const fontWeight = (v: unknown): string | null => { const s = typeof v === "number" ? String(v) : str(v); return s && FontWeightSchema.safeParse(s).success ? s : null; };
+
 export function buildSummary(row: RawLibraryItem): ItemSummary {
   const isVideo = row.kind === "video", own = mediaFor(row.file, row.remote);
+  const pick = row.packetType === "font-family" ? fontPick(row.font) : null;
   const coverRef: MediaRef | null = isVideo ? (row.poster ? { root: "library", path: row.poster } : null) : own;
   return {
     id: row.id, kind: rowKind(row), title: row.title, summary: row.note ?? null, tags: row.tags, colors: validHexes(row.colors), boards: row.boards,
     cover: coverRef ? sized(coverRef, row.width, row.height) : null, playable: isVideo || row.kind === "gif" ? own : null,
     source: SOURCE_ALIASES[row.source] ?? row.source, sourceUrl: row.sourceUrl || null, packetType: row.packetType ?? null,
     assetCount: row.assetCount ?? 0, typefaces: row.typefaces ?? [], hasPrompt: row.packetType === "style" ? false : (row.hasPrompt ?? false),
-    commercialUse: row.rights.commercialUse, origin: "library",
+    commercialUse: row.rights.commercialUse, origin: "library", ...(pick && { font: pick }),
   };
 }
 function derivePoster(libPath: string, exists: Exists): MediaRef | null {
@@ -99,10 +112,14 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
     case "video": return { ...envelope, kind, payload: { media: own, poster, width, height, durationS: mainAsset?.durationS ?? null, chapters: [] } };
     case "gif": return { ...envelope, kind, payload: { media: own, poster, width, height } };
     case "font-family": {
+      const recorded = new Map((packet?.assets ?? []).map((a) => [joinLibraryPath(packetPath ?? "", a.file), a]));
       const files = assets.filter((a) => a.kind === "font").flatMap((a): FontFile[] => {
         const path = a.media.root === "library" ? a.media.path : "", ext = path.split(".").pop()?.toLowerCase();
         const fmt = ext === "ttf" || ext === "otf" || ext === "woff" || ext === "woff2" ? ext : null;
-        return fmt ? [{ label: a.label, media: a.media, style: /italic/i.test(path) || /italic/i.test(a.label) ? "italic" : "normal", format: fmt, variable: /\[[^\]]+\]/.test(path) }] : [];
+        if (!fmt) return [];
+        const own = recorded.get(path), weight = fontWeight(own?.weight);
+        const italic = own?.style ? /italic|oblique/i.test(own.style) : /italic/i.test(`${path} ${a.label}`);
+        return [{ label: a.label, media: a.media, style: italic ? "italic" : "normal", format: fmt, variable: own?.variable ?? /\[[^\]]+\]/.test(path), ...(weight && { weight }) }];
       });
       const css = isObj(meta.css) ? meta.css : {};
       return {
@@ -117,7 +134,7 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
           }),
           files, specimens: assets.filter((a) => a.kind === "image").map(assetMedia),
           pairsWith: arr(meta.pairsWith).flatMap((p) => (isObj(p) && str(p.family) ? [{ family: str(p.family)!, role: str(p.role) }] : [])),
-          cssFamily: str(css.fontFamily)?.split(",")[0]?.replace(/["']/g, "").trim() ?? null, sampleText: null,
+          cssFamily: str(css.fontFamily)?.split(",")[0]?.replace(/["']/g, "").trim() ?? null, sampleText: null, ...(summary.font && { pick: summary.font }),
         },
       };
     }

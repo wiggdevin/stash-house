@@ -1,6 +1,6 @@
 import { dataHome, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath, type Store } from "@stash/data";
 import type { MediaRef as SiteMediaRef, MediaSlot, ResolvedMedia, SiteFontSource } from "@stash/maker/site";
-import { FontFamilyPayloadSchema, type MediaRef, type StashItem } from "@stash/schema";
+import { FontFamilyPayloadSchema, fontFileWeight, type MediaRef, type StashItem } from "@stash/schema";
 
 const SITE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm", "video/quicktime"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
@@ -48,7 +48,7 @@ export function resolveSiteFonts(ids: readonly string[], find: (id: string) => S
     const files: SiteFontSource["files"] = [];
     for (const f of payload.data.files) {
       const found = localFile(f.media, store);
-      if (found?.mime.startsWith("font/")) files.push({ file: found.path, format: f.format, style: f.style, variable: f.variable });
+      if (found?.mime.startsWith("font/")) files.push({ file: found.path, format: f.format, style: f.style, variable: f.variable, weight: fontFileWeight(f, payload.data.axes) });
     }
     fonts.push({ itemId: item.id, family: payload.data.cssFamily ?? payload.data.family, files });
   }

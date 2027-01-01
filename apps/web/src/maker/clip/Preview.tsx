@@ -27,7 +27,7 @@ function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSe
 
 function Caption({ overlay, timeline }: { overlay: ClipOverlay; timeline: ClipTimeline }) {
   const id = overlay.fontItemId, font = useQuery({ queryKey: keys.item(id ?? ""), queryFn: ({ signal }) => api.item(id!, signal), enabled: !!id });
-  const file = font.data?.kind === "font-family" ? captionFontFile(font.data.payload.files) : undefined;
+  const file = font.data?.kind === "font-family" ? captionFontFile(font.data.payload) : undefined;
   const family = file && id ? fontFamilyFor(`clip-caption-${id}`) : null;
   const css = family && file && id ? fontFaceRules([{ itemId: id, family, url: mediaUrl(file.media), weight: String(CAPTION_WEIGHT), style: "normal" }]) : null;
   const px = (value: number) => `${(value / timeline.width) * 100}cqw`;

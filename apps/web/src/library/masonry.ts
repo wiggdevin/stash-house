@@ -2,6 +2,7 @@ import type { TileSize } from "@/contracts";
 
 export interface MasonryTile { id: string; aspect: number; }
 export interface MasonrySettings { columnsRatio: number; spacingRatio: number; }
+type GridSettings = MasonrySettings | { columns: number; gapPx: number };
 export const DEFAULT_MASONRY: MasonrySettings = { columnsRatio: 0.5, spacingRatio: 0.75 };
 export const DEFAULT_ASPECT = 4 / 5;
 export const GRID_GUTTER = "px-4 min-[600px]:px-page min-[1025px]:px-[34px] min-[1600px]:px-page";
@@ -33,9 +34,14 @@ export function columnsFor(viewport: { width: number; height: number }, columnsR
   return Math.round(r <= 0.5 ? b.min + (b.columns - b.min) * (r / 0.5) : b.columns + (b.max - b.columns) * ((r - 0.5) / 0.5));
 }
 
-export function gridMetrics(viewport: { width: number; height: number }, settings: MasonrySettings = DEFAULT_MASONRY, containerWidth?: number) {
-  const columns = columnsFor(viewport, settings.columnsRatio);
+export function gridMetrics(viewport: { width: number; height: number }, settings: GridSettings = DEFAULT_MASONRY, containerWidth?: number) {
   const width = Math.max(0, containerWidth ?? viewport.width - 2 * pageMargin(viewport.width));
+  if ("columns" in settings) {
+    const { columns, gapPx } = settings;
+    const columnWidth = Math.max(0, width - gapPx * (columns - 1)) / columns;
+    return { columns, spacingFraction: width ? gapPx * columns / width : 0, gapPx, columnWidth, width };
+  }
+  const columns = columnsFor(viewport, settings.columnsRatio);
   const colSpacing = columns >= 7 ? 1 : (COL_SPACING[Math.max(1, columns) - 1] ?? 1);
   const spacingFraction = (colSpacing * spacingScale(settings.spacingRatio) * columns) / 100;
   const gapPx = (width * spacingFraction) / columns;
@@ -43,7 +49,7 @@ export function gridMetrics(viewport: { width: number; height: number }, setting
   return { columns, spacingFraction, gapPx, columnWidth, width };
 }
 
-export function layoutMasonry(tiles: MasonryTile[], viewport: { width: number; height: number }, settings: MasonrySettings = DEFAULT_MASONRY, containerWidth?: number): MasonryLayout {
+export function layoutMasonry(tiles: MasonryTile[], viewport: { width: number; height: number }, settings: GridSettings = DEFAULT_MASONRY, containerWidth?: number): MasonryLayout {
   const m = gridMetrics(viewport, settings, containerWidth);
   const cols = Math.max(1, m.columns);
   const slots: string[][] = Array.from({ length: cols }, () => []);

@@ -4,7 +4,8 @@ export interface Box { x: number; y: number; w: number; h: number }
 export const MIN_EDGE = 16;
 
 export function resizeBox(b: Box, handle: Handle, dx: number, dy: number, opts: { lock?: boolean; min?: number; minW?: number; minH?: number } = {}): Box {
-  const minW = opts.minW ?? opts.min ?? MIN_EDGE, minH = opts.minH ?? opts.min ?? MIN_EDGE;
+  // what is already smaller than the minimum stays its size: pulling a thin line wider must not thicken it
+  const minW = opts.minW ?? Math.min(opts.min ?? MIN_EDGE, b.w), minH = opts.minH ?? Math.min(opts.min ?? MIN_EDGE, b.h);
   const east = handle.includes("e"), west = handle.includes("w"), north = handle.includes("n"), south = handle.includes("s");
   let w = Math.max(minW, b.w + (east ? dx : west ? -dx : 0));
   let h = Math.max(minH, b.h + (south ? dy : north ? -dy : 0));
@@ -36,7 +37,7 @@ export function resizeGroup(boxes: readonly Box[], handle: Handle, dx: number, d
     if (b.w > 0) fx = Math.max(fx, Math.min(1, min / b.w));
     if (b.h > 0) fy = Math.max(fy, Math.min(1, min / b.h));
   }
-  const to = resizeBox(from, handle, dx, dy, { lock: opts.lock, minW: Math.max(min, from.w * fx), minH: Math.max(min, from.h * fy) });
+  const to = resizeBox(from, handle, dx, dy, { lock: opts.lock, minW: Math.min(from.w, Math.max(min, from.w * fx)), minH: Math.min(from.h, Math.max(min, from.h * fy)) });
   return boxes.map((b) => scaleInto(from, to, b));
 }
 

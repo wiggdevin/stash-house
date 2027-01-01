@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SiteSpecSchema, type SiteSpec, type SiteWriteOp } from "@stash/schema";
 import { testChromium } from "./render-tools";
 import { buildSite, writeSiteChange, type SiteFontSource, type SiteWriteInput } from "../src/site";
-import { SCENE_START_CSS } from "../src/site/scroll";
+import { SCENE_START_CSS, SCROLL_FONT_CSS } from "../src/site/scroll";
 import { elementRecords } from "../src/site/write";
 import { buildRev, launchSiteBrowser, tmpDir } from "./site-browser";
 
@@ -48,9 +48,18 @@ async function withFixture<T>(
 }
 
 describe("targeted style writes", () => {
+  it("edits a scroll site built before its text took the site's own fonts, and gives it them", async () => {
+    await withFixture(`<section><h2 class="text-p1">First</h2></section>`, async (f) => {
+      const now = readFileSync(join(f.root, "r1", "styles.css"), "utf8");
+      expect(now.split(SCROLL_FONT_CSS).length).toBe(2);
+      f.input.currentCss = now.replace(SCROLL_FONT_CSS, "");
+      expect((await f.change([{ op: "class", page: "index", stashId: f.id("h2"), add: ["text-p2"], remove: ["text-p1"] }])).css).toContain(SCROLL_FONT_CSS);
+    }, undefined, [], [], { mode: "scroll" });
+  });
+
   it("edits a scroll site built before scenes had a starting value, and gives it one; any other difference still asks for a rebuild", async () => {
     await withFixture(`<section data-sc-act="pin" data-sc-span="2"><div data-sc-stage class="sc-stage"><h2 class="text-p1 opacity-[calc(1_-_var(--sc-p))]">First</h2></div></section>`, async (f) => {
-      const now = readFileSync(join(f.root, "r1", "styles.css"), "utf8"), before = now.replace(SCENE_START_CSS, "");
+      const now = readFileSync(join(f.root, "r1", "styles.css"), "utf8"), before = now.replace(SCROLL_FONT_CSS, "").replace(SCENE_START_CSS, "");
       expect([now.split(SCENE_START_CSS).length, before.includes("--sc-p: 0")]).toEqual([2, false]);
       const ops: SiteWriteOp[] = [{ op: "class", page: "index", stashId: f.id("h2"), add: ["text-p2"], remove: ["text-p1"] }];
       f.input.currentCss = before + "/* by hand */";
@@ -80,6 +89,13 @@ describe("targeted style writes", () => {
       expect(await writeSiteChange({ ...at, encodePlay: async () => play })).toMatchObject({ unchanged: false });
     }, undefined, ["film"], [], { mode: "scroll" });
   });
+  it("swaps one list of classes for another that shares some, and counts a repeated name once", async () => {
+    await withFixture('<section><h1 class="absolute left-0 p-4">Hello</h1></section>', async (f) => {
+      const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["left-0", "p-6", "p-6"], remove: ["left-0", "p-4", "p-4"] }]);
+      expect(r.html).toContain('class="absolute left-0 p-6">Hello');
+      expect([r.css.includes(".left-0"), r.css.includes(".p-6"), r.css.includes(".p-4")]).toEqual([true, true, false]);
+    });
+  });
   it("replaces decoded classes, refuses ineffective/conflicting/bad/no-op/cap/duplicate ops, allows distinct variants", async () => {
     await withFixture('<section><h1 class="text-5xl &#108;eading-[1.05] url(bad)">Hello</h1><p class="text-5xl">Other</p></section>', async (f) => {
       const r = await f.change([{ op: "class", page: "index", stashId: f.id("h1"), add: ["text-6xl"], remove: ["text-5xl"] }]);
@@ -95,9 +111,10 @@ describe("targeted style writes", () => {
       const op = (add: string[] = [], remove: string[] = []): SiteWriteOp => ({ op: "class", page: "index", stashId: f.id("h1"), add, remove });
       for (const [add, remove] of [[["text-5xl"], []], [[], ["text-6xl"]], [[], ["text-bogus"]]]) await f.refuse([op(add, remove)], "no_effect");
       for (const t of ["url(bad)", 'bad"', "bad//x", "bad\\x", "x".repeat(161), "sc-new"]) await f.refuse([op([t])], "bad_value");
-      for (const ops of [[op([], ["sc-stage"])], [op(["p-4", "p-4"])], [op(["text-5xl"], ["text-5xl"])]]) await f.refuse(ops, "bad_value");
+      for (const ops of [[op([], ["sc-stage"])], [op(["sc-stage"], ["sc-stage"])]]) await f.refuse(ops, "bad_value");
+      await f.refuse([op(["text-5xl"], ["text-5xl"])], "no_effect");
+      await f.refuse([op(["p-4"], ["p-4"])], "no_effect");
       await expect(f.change([op(["x".repeat(161)])])).rejects.toThrow(/161 characters, over the limit of 160/);
-      await expect(f.change([op(["p-4", "p-4"])])).rejects.toThrow(/"p-4" is listed twice/);
       await f.refuse([op(["p-4"]), op(["p-6"])], "collision", 1);
       expect((await f.change([{ op: "class", page: "index", stashId: f.id("p"), add: ["group", "group/name", "peer/name"] }])).html).toContain('class="group group/name peer/name"');
     });
@@ -237,7 +254,7 @@ describe("targeted style writes", () => {
     }, undefined, [], ["font_a", "font_b"]);
     await withFixture("<section><h1>Heading</h1></section>", async (f) => {
       const ids = ["font_1", "font_2", "font_3"];
-      const sources: SiteFontSource[] = ids.map((id) => ({ itemId: id, family: id, files: Array.from({ length: 4 }, (_, i) => { const file = join(f.root, `${id}-${i}.woff2`); writeFileSync(file, id + i); return { file, format: "woff2" as const, style: "normal" as const, variable: false, weight: 100 + i * 100 }; }) }));
+      const sources: SiteFontSource[] = ids.map((id) => ({ itemId: id, family: id, files: Array.from({ length: 4 }, (_, i) => { const file = join(f.root, `${id}-${i}.woff2`); writeFileSync(file, id + i); return { file, format: "woff2" as const, style: "normal" as const, variable: false, weight: String(100 + i * 100) }; }) }));
       const def = join(f.root, "default.woff2"); writeFileSync(def, "default");
       f.input.defaultFont = { file: def, family: "Default" }; f.input.fonts = sources;
       await expect(writeSiteChange({ ...f.input, ops: [{ op: "fonts", itemIds: ids }] })).rejects.toThrow(/more than 12 font files/);

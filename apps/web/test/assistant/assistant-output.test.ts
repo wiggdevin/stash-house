@@ -13,6 +13,14 @@ const [search, items, boards, saves] = await Promise.all([
 const base = "http://127.0.0.1:5590";
 const LIST_KEYS = ["id", "title", "kind", "source", "sourceUrl", "tags", "boards", "colors", "typefaces", "width", "height", "rightsBasis", "href"].sort();
 const DETAIL_KEYS = [...LIST_KEYS, "summary", "note", "prompt", "palette"].sort();
+/** A font with notes also says what it is for. */
+const FONT_KEYS = ["avoid", "bestFor", "pairsWith", "roles", "score", "voice"], PAIR_KEYS = ["family", "id", "role"];
+const keysFor = (keys: readonly string[], row: { kind: string; font?: { pairsWith: object[] } }) => {
+  if (!row.font) return keys;
+  expect([row.kind, Object.keys(row.font).sort()]).toEqual(["font-family", FONT_KEYS]);
+  for (const p of row.font.pairsWith) expect(Object.keys(p).sort()).toEqual(PAIR_KEYS);
+  return [...keys, "font"].sort();
+};
 const FORBIDDEN_KEYS = ["media", "poster", "remote", "file", "path", "packetPath", "assets", "cover", "url"];
 const get = (path: string, token: string) => new Request(base + path, { headers: { authorization: `Bearer ${token}` } });
 
@@ -47,12 +55,12 @@ describe("output allowlist over the library", () => {
     for (const kind of ITEM_KINDS) {
       const body = await (await search.GET(get(`/api/assistant/search?kind=${kind}&limit=50`, token))).json();
       clean(body, `search ${kind}`);
-      for (const row of body.items) expect(Object.keys(row).sort(), kind).toEqual(LIST_KEYS);
+      for (const row of body.items) expect(Object.keys(row).sort(), kind).toEqual(keysFor(LIST_KEYS, row));
       for (const row of body.items.slice(0, 5)) {
         guard.resetAssistantRateForTests();
         const detail = await (await items.GET(get(`/api/assistant/items/${encodeURIComponent(row.id)}`, token), { params: Promise.resolve({ id: row.id }) })).json();
         clean(detail, `item ${row.id}`);
-        expect(Object.keys(detail).sort(), row.id).toEqual(DETAIL_KEYS);
+        expect(Object.keys(detail).sort(), row.id).toEqual(keysFor(DETAIL_KEYS, detail));
         expect(detail.href).toBe(`/i/${encodeURIComponent(row.id)}`);
         details++;
       }

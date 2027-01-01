@@ -262,5 +262,33 @@ function check(spec: MotionStudioSpec, markup: MotionMarkup): { errors: MotionIs
     const scene = sceneOf.get(Object.hasOwn(splits, land.group) ? land.group : (groups[land.group]?.[0] ?? "")), end = scene?.endMs ?? spec.durationMs;
     if (land.lastMs > end + 0.5) warn(`tracks.${land.track}`, land.group, `the last of its ${land.members} members finishes at ${Math.round(land.lastMs)} ms, after ${scene ? `scene "${scene.name}"` : "the piece"} ends at ${end} ms; shorten the copy or the stagger`);
   }
+  // 2.5D depth props render flat unless the part has transformPerspective or an ancestor has perspective.
+  const depthProps = ["rotateX", "rotateY", "z"] as const, usesDepth = new Map<string, Set<string>>();
+  const markDepth = (part: string, prop: string) => { let set = usesDepth.get(part); if (!set) usesDepth.set(part, (set = new Set())); set.add(prop); };
+  const hasSelfPerspective = new Set<string>(), hasChildPerspective = new Set<string>();
+  for (const [part, style] of Object.entries(spec.styles)) {
+    if ((style.transformPerspective ?? 0) > 0) hasSelfPerspective.add(part);
+    if ((style.perspective ?? 0) > 0) hasChildPerspective.add(part);
+    for (const prop of depthProps) if (style[prop]) markDepth(part, prop);
+  }
+  for (const k of spec.tracks) {
+    if (k.prop === "transformPerspective" && k.keys.some((key) => Number(key.v) > 0)) for (const m of moversOf(k, members)) hasSelfPerspective.add(m.part);
+    if (k.prop === "perspective" && k.keys.some((key) => Number(key.v) > 0)) for (const m of moversOf(k, members)) hasChildPerspective.add(m.part);
+    if ((depthProps as readonly string[]).includes(k.prop) && k.keys.some((key) => Number(key.v) !== 0)) for (const m of moversOf(k, members)) markDepth(m.part, k.prop);
+  }
+  const hasDepthContext = (part: string): boolean => {
+    if (hasSelfPerspective.has(part)) return true;
+    const base = part.replace(/\.\d+$/, "");
+    // Split members sit inside anonymous .sm-word wrappers without preserve-3d, so ancestor perspective flattens before reaching them.
+    if (part !== base) return false;
+    let up = parts.get(base)?.parent ?? null;
+    while (up !== null) {
+      if (hasChildPerspective.has(up)) return true;
+      if (!spec.styles[up]?.preserve3d) break;
+      up = parts.get(up)?.parent ?? null;
+    }
+    return false;
+  };
+  for (const [part, props] of usesDepth) if (!hasDepthContext(part)) warn(`styles.${part}`, part, `uses ${[...props].join(", ")} without perspective; add transformPerspective on "${part}" or perspective on an ancestor so 2.5D depth renders`);
   return { errors, warnings };
 }

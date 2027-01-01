@@ -11,7 +11,9 @@ export const UPLOAD_IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "avif"] a
 export const UPLOAD_VIDEO_EXTS = ["mp4", "webm", "mov"] as const;
 export const UPLOAD_MAX_BYTES = 200 * 1024 * 1024;
 export const UPLOAD_PATH_PATTERN = /^uploads\/u_[0-9a-f]{32}\.(jpg|jpeg|png|webp|gif|avif|mp4|webm|mov)$/;
-export const HttpUrlSchema = z.url({ protocol: /^https?$/ }).max(2048);
+/** A link to a file on somebody's own computer is told apart from a mistyped one: nothing here can open it, but the file itself can be added. */
+const LOCAL_FILE_LINK = "this link points to a file on the person's own computer, which cannot be opened from here. Ask them to drop its pictures or videos, or a screenshot of it, onto the canvas";
+export const HttpUrlSchema = z.url({ protocol: /^https?$/, error: (issue) => (typeof issue.input === "string" && /^\s*file:/i.test(issue.input) ? LOCAL_FILE_LINK : undefined) }).max(2048);
 
 const InputMediaRefSchema = z.discriminatedUnion("root", [
   z.strictObject({ root: z.literal("store"), path: z.string().regex(UPLOAD_PATH_PATTERN, "expected an uploads/ path from POST /api/uploads") }),

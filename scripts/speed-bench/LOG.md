@@ -62,3 +62,28 @@ same-build A/A runs moved such routes by up to 1.4 ms (35%).
 
 The four runs of the original code (`base-a` to `base-d`) put `/agent-log` at 26.78–29.66 p50 and
 `/api/facets?q=…` at 18.92–19.42.
+
+## Page-load loop (browser LCP)
+
+Loop Library #003, "sub-50 ms page-load". Finish line: every page's LCP p50 under 50 ms. Method:
+`bench.mjs run --vitals`, five fresh headless Chromium loads per page, production build on localhost,
+1440×900. The machine is shared, so load differed between runs; compare with care.
+
+| Page (LCP ms) | base | c1 | c2 | c4 |
+|---|---|---|---|---|
+| `/inbox` | 484 | 252 | 136 | 200 |
+| `/inspiration` | 288 | 172 | 60 | 84 |
+| `/boards` | 80 | 112 | 136 | 68 |
+| `/agent-log` | 176 | 156 | 156 | 180 |
+| `/` | 112 | 112 | 108 | 248 (reverted) |
+| `/b/[library board]` | 92 | 100 | 108 | 224 (reverted) |
+
+- `c1`, kept: `(workspace_id, item_id)` indexes on `saves` and `makes`. `/api/inbox` p50 111 → 32 ms (count)
+  and 157 → 73 ms (list).
+- `c2`, kept: `/api/inbox?count=1` for the nav (31 → 3 ms), and `/inbox` and `/inspiration` rendered with their data.
+- `c4`, partly kept: eager board covers kept; eager card posters made the grid pages paint later and were reverted.
+
+**Stopped short of the finish line.** Pages already under 50 ms: the three `connect-*`, `/i/[library item]`,
+`/motion` and `/new`. The others wait on images, on data the browser fetches after about 750 KB of script, or
+on server work (`/inbox` ranks suggestions for 100 entries). `/canvas/[canvasId]` loads about 3 MB of
+script and a sync session. Reaching 50 ms needs smaller shared script and server-rendered data per page.

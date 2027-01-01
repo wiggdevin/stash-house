@@ -118,7 +118,7 @@ describe("MadeFromSections & MoreLikeThis", () => {
     expect(within(section).getByRole("heading", { name: "More like this" })).toBeTruthy();
     await waitFor(() => expect(within(section).getAllByTestId("grid-tile").map((t) => t.dataset.itemId)).toEqual(["a", "b"]));
     expect(within(section).queryByTestId("grid-count")).toBeNull();
-    expect(requests.filter((r) => r.startsWith("/api/items"))).toEqual(["/api/items?similarTo=seed&limit=30"]);
+    expect(requests.filter((r) => r.startsWith("/api/items"))).toEqual(["/api/items?similarTo=seed&limit=30&work=hide"]);
 
     cleanup(); answer = [];
     const client = qc(60_000);

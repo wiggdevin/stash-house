@@ -26,7 +26,7 @@ describe("stash MCP scaffold & google mode", () => {
     expect(AGENT_TOOLS_PENDING).not.toContain("search_web_references");
     expect(lib).toContain("search_web_references");
 
-    const ctx = { budget: { generations: 0, removals: 0 } } as unknown as ToolContext;
+    const ctx = { config: {}, budget: { generations: 0, removals: 0 } } as unknown as ToolContext;
     for (let i = 0; i < 2; i++) takeMakerBudget(ctx, "renders");
     expect(() => takeMakerBudget(ctx, "renders")).toThrow(/renders limit/);
     expect(buildServer(makeTestCtx({ canvas: null }).ctx)).toBeTruthy();

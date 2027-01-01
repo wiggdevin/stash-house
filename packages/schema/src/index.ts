@@ -1,5 +1,6 @@
 export * from "./primitives";
 export * from "./mapping";
+export * from "./fonts";
 export * from "./kinds";
 export * from "./library";
 export * from "./reference";

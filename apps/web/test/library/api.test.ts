@@ -19,7 +19,7 @@ const newBoard = async (title: string, parentId?: string): Promise<Board> => { c
 describe("items API", () => {
   it("lists with cursor paging, board/search/kind filters, single-item fetch, agent ?use=make guard, and 400s", async () => {
     const first = await listPage("?limit=20");
-    expect([first.items.length, first.pageInfo.total, first.pageInfo.nextCursor]).toEqual([20, 2640, "20"]);
+    expect([first.items.length, first.pageInfo.total, first.pageInfo.nextCursor]).toEqual([20, 2686, "20"]);
     expect((await listPage("?limit=20&cursor=20")).items[0]!.id).not.toBe(first.items[0]!.id);
 
     const motion = await listPage("?board=motion&limit=200");
@@ -28,7 +28,7 @@ describe("items API", () => {
 
     const searched = await listPage("?q=font&limit=50");
     expect(searched.pageInfo.total).toBeGreaterThan(0);
-    expect(searched.pageInfo.total).toBeLessThan(2640);
+    expect(searched.pageInfo.total).toBeLessThan(2686);
     expect((await listPage("?kind=font-family&limit=5")).items.every((s) => s.kind === "font-family")).toBe(true);
 
     const id = first.items[0]!.id;

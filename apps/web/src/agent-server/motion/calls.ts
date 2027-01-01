@@ -4,7 +4,7 @@ import { compileMotion, memberCounts, motionAt, planMotion, readMotionMarkup, sc
 import { deleteUploads, getStore, MotionRunError, workspaceMediaPath, type MotionProject, type MotionRun, type MotionStore, type MotionVersion } from "@stash/data";
 import { MOTION_TOOL_INPUTS, MotionStudioScopedPatchSchema, type MotionAudit, type MotionCallResponse, type MotionStudioSpec, type MotionToolName, type StoreScope } from "@stash/schema";
 import { AgentHttpError } from "../errors";
-import { BRIEF_PAGE_BYTES, briefPages, isFixRound, WISH } from "./brief";
+import { BRIEF_PAGE_BYTES, briefPageBytes, briefPages, isFixRound, runnerOf, WISH } from "./brief";
 import { footageNotes } from "./footage";
 import { contactSheet, cropSheet } from "./frames";
 import { pairSheets, PAIRS_ON_A_SHEET, pieceSheets } from "./pairs";
@@ -44,12 +44,12 @@ async function answer(scope: StoreScope, store: MotionStore, run: MotionRun, tok
   };
   const until = Date.now() + scoreWait.ms, stored = () => (run.baseRevision > 0 ? store.version(run.projectId, run.baseRevision) : null);
 
-  const original = project.mode === "original";
+  const original = project.mode === "original", pageBytes = briefPageBytes(runnerOf(run.model));
   if (tool === "motion_get_brief") {
     const { page } = args(tool), pages = briefPages(project, run, () => store.base(run.projectId, run.baseRevision));
     if (page > pages.length) throw new AgentHttpError(400, `the brief has ${pages.length} pages`);
     const looks = page === 1 ? await (motionGlobals().runs.get(runId)?.looks ?? looksNow(scope, store, run.projectId)) : [];
-    const said = looks.length ? `\n\n${run.role === "auditor" ? (original ? ORIGINAL_LOOKS_GIVEN : LOOKS_GIVEN) : original ? ORIGINAL_LOOKS : LOOKS}` : await lateScore(run, stored, 0, signal, BRIEF_PAGE_BYTES - Buffer.byteLength(pages[page - 1]!));
+    const said = looks.length ? `\n\n${run.role === "auditor" ? (original ? ORIGINAL_LOOKS_GIVEN : LOOKS_GIVEN) : original ? ORIGINAL_LOOKS : LOOKS}` : await lateScore(run, stored, 0, signal, pageBytes - Buffer.byteLength(pages[page - 1]!));
     signal.throwIfAborted(); store.gavePage(runId, page);
     return { text: `${pages[page - 1]!}${said}`, images: run.role === "auditor" && !original ? [] : looks.map((j) => ({ data: j.toString("base64"), mimeType: "image/jpeg" as const })) };
   }
@@ -210,11 +210,12 @@ async function commit(h: Handing, sent: Checked, base: MotionStudioSpec | null, 
     const measured = store.measurement(project.id), wished = interactionWarnings([project.request, ...store.instructions(project.id)], checked.spec), remarks = [...wished.notes, ...kept.notes, ...(original ? [] : footageNotes(checked.spec, measured ? (JSON.parse(measured) as Measurement) : null)), ...filled.notes], v = store.commitVersion(run.id, h.token, h.tool, h.baseRevision, { ...checked.draft, warnings: [...new Set([...remarks, ...(only ? sent.draft : checked.draft).warnings ?? []])] });
     // From here on the version is stored. Its score is told when it is there, and nothing goes wrong without it.
     const live = motionGlobals().runs.get(run.id), scoring = live?.stored(v) ?? null, images = sheets(filled.cuts, h.signal).catch(() => []);
+    const pageBytes = briefPageBytes(runnerOf(run.model));
     const done = `Stored as revision ${v.revision} (${v.bytes} bytes). A further change must send baseRevision ${v.revision}.${pictures(filled.cuts)}`;
-    const said = `${done}${scoring ? await scoreNote(run, v, scoring, h.until, h.signal, BRIEF_PAGE_BYTES - Buffer.byteLength(done)) : ""}`;
+    const said = `${done}${scoring ? await scoreNote(run, v, scoring, h.until, h.signal, pageBytes - Buffer.byteLength(done)) : ""}`;
     // How to add what is missing is for the model only; the stored warning is read by the person.
     const fix = !wished.missing ? [] : [run.selection ? "A run on selected parts cannot add or change interactions. Run again with no parts selected." : "To add a missing interaction, send the whole spec; a patch cannot."], remarked = [...fix, ...v.warnings];
-    return { text: remarked.length ? listProblems(`${said}\n\nThe check has these remarks. They do not stop anything; look at them if you have time:`, remarked, BRIEF_PAGE_BYTES) : said, images: await images };
+    return { text: remarked.length ? listProblems(`${said}\n\nThe check has these remarks. They do not stop anything; look at them if you have time:`, remarked, pageBytes) : said, images: await images };
   } catch (e) { if (uploads.length) deleteUploads(uploads, getStore(scope)); throw e; }
 }
 const LATER = Symbol("not measured yet");

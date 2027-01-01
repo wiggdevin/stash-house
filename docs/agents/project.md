@@ -16,4 +16,4 @@ Agents read this to know which rules apply. Update it when a trait changes.
   - `unproven`: no
   - `multi-session`: yes (parallel cloud threads, one pull request each)
 - **Work items:** specs arrive in the thread brief. There is no tracker in the repo.
-- **Merging:** threads open ready pull requests and never merge. The landing coordinator merges.
+- **Merging:** during a cloud run the landing coordinator merges reviewed PRs; outside a cloud run, whoever sees a reviewed PR that is ready and green merges it. Draft PRs stay unmerged.

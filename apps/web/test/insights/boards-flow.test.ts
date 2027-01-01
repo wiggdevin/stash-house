@@ -6,6 +6,9 @@ import { fixtureScope } from "../fixture-store";
 import { fakeOllama, syntheticImage } from "./fake-ollama";
 import { saver, URL_BASE, useInsightHome } from "./flow-kit";
 
+// The first test analyses seventeen pictures: about four seconds beside the other files. Past the default five it would be
+// cut off with its work still running, and that work then changes the counts in the tests after it.
+vi.setConfig({ testTimeout: 60_000 });
 useInsightHome("boards");
 const data = await import("@stash/data");
 const { runInsightsPass } = await import("@/insights-server/worker");
@@ -90,6 +93,11 @@ describe("F7: inbox suggestions", () => {
     expect([one.entries.length, one.pageInfo.total, typeof one.pageInfo.nextCursor]).toEqual([1, before.pageInfo.total, "string"]);
     const two = await inboxPage(`limit=1&cursor=${one.pageInfo.nextCursor}`);
     expect(two.entries[0]!.item.id).toBe(before.entries[1]!.item.id);
+  });
+
+  it("count=1 gives the nav the same totals as the list, with no entries to suggest for", async () => {
+    const full = await inboxPage(), count = await inboxPage("count=1");
+    expect(count).toEqual({ entries: [], pageInfo: { nextCursor: null, total: full.pageInfo.total }, dismissed: full.dismissed });
   });
 });
 

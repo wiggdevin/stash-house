@@ -1,4 +1,5 @@
 import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { SITE_CLASS_TOKEN_MAX } from "@stash/schema";
 import { attrVal, elementsInOrder, escAttr, escText, isEl, kids, type HtmlElement, type HtmlNode } from "./nodes";
 import { SCROLL_BODY_TAGS, SCROLL_HEAD_TAGS } from "./scroll";
 export { safeSiteHref as safeHref } from "@stash/schema";
@@ -23,11 +24,11 @@ export const findByStashId = (source: string, stashId: string): HtmlElement | nu
 export const ownRuns = (el: HtmlElement) => el.childNodes.filter((c): c is DefaultTreeAdapterMap["textNode"] => c.nodeName === "#text" && "value" in c && !!c.value.trim());
 export const elementText = (el: HtmlElement): string | null => el.childNodes.some(isEl) ? null : el.childNodes.map((c) => (c.nodeName === "#text" ? (c as DefaultTreeAdapterMap["textNode"]).value : "")).join("");
 
-const CLASS_TOKEN_MAX = 160, CLASS_CHARS = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']+$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
+const CLASS_CHARS = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']+$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
 const classSafe = (token: string) => CLASS_CHARS.test(token) && !CLASS_FORBIDDEN.test(token);
-export const safeClassToken = (token: string): boolean => token.length <= CLASS_TOKEN_MAX && classSafe(token);
+export const safeClassToken = (token: string): boolean => token.length <= SITE_CLASS_TOKEN_MAX && classSafe(token);
 const shown = (token: string) => token.replace(/[^\w\-:[\]().,%#/]/g, "").slice(0, 60);
-const tooLong = (token: string) => `a class name of ${token.length} characters, over the limit of ${CLASS_TOKEN_MAX}: ${shown(token)}… Give parts of its value their own names on the same element, such as [--part:…], and use var(--part)`;
+const tooLong = (token: string) => `a class name of ${token.length} characters, over the limit of ${SITE_CLASS_TOKEN_MAX}: ${shown(token)}… Give parts of its value their own names on the same element, such as [--part:…], and use var(--part)`;
 const unsafe = (example: string) => `unsafe class names${example && `, such as ${example}`}`;
 /** Why a class is refused, in words its writer can act on; null for one that may stay. */
 export const classRefusal = (token: string): string | null => safeClassToken(token) ? null : classSafe(token) ? tooLong(token) : unsafe(shown(token));

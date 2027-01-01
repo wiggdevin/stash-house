@@ -13,7 +13,7 @@ import * as pills from "@/app/api/pills/route";
 import { fixtureScope } from "../fixture-store";
 import { BASE, ctx, MP4_MIN, PNG_1X1, send } from "./_helpers";
 
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 const lib = join(dirname(process.env.STASH_DB!), "library"), store = () => getStore(fixtureScope());
 const scopes = ["boards:read", "boards:create", "saves:create", "saves:read-own"];
 let token = "";
@@ -100,10 +100,10 @@ describe("reference filing through Saver & library routes", () => {
 
     const { default: HomePage } = await import("@/app/(library)/(browse)/page");
     await stash(meta({ kind: "image", referenceType: "logo", pageTitle: "Home fixture" }), PNG_1X1);
-    const expected = await list("type=logo&tab=image");
+    const expected = await list("type=logo&tab=image&work=hide");
     const page = await HomePage({ searchParams: Promise.resolve({ tab: "image", type: "logo", q: "does not exist", kind: "video", kinds: "video", sources: "x", colors: "ff0000", board: "made", favorite: "1", sort: "oldest", cursor: "99" }) });
     const grid = page.props.children.at(-1).props;
-    expect([grid.query, grid.initial.pageInfo.total]).toEqual([{ tab: "image", type: "logo", limit: 60 }, expected.pageInfo.total]);
+    expect([grid.query, grid.initial.pageInfo.total]).toEqual([{ tab: "image", type: "logo", work: "hide", limit: 60 }, expected.pageInfo.total]);
 
     const { types: _t, ...legacy } = await facets();
     expect(FacetsResponseSchema.parse(legacy)).toEqual({ ...legacy, types: [] });

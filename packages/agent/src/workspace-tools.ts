@@ -4,10 +4,10 @@ import {
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, RESTORE_REFUSED_REASON, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
   sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, STALE_REMOVAL_REASON,
-  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin,
+  UPDATE_REFUSED_REASON, updateLivePanel, type OpOrigin, type SkippedCopy,
 } from "@stash/doc";
 import {
-  resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
+  FRAME_CHILDREN_MAX, resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
   type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type PlaceAssetsResult, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { AbstractType, Doc } from "yjs";
@@ -19,7 +19,7 @@ import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
 import {
-  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
+  clipError, failure, fetchPlaceableItem, framesTakeLayers, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
   type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
@@ -39,6 +39,11 @@ type WriteId = { client: number; clock: number };
 const entryWrite = (doc: Doc, id: string): WriteId | undefined =>
   (doc.getMap<unknown>("artboards") as unknown as { _map: Map<string, { id: WriteId }> })._map.get(id)?.id;
 
+const COPY_SKIPPED: Record<SkippedCopy["why"], string> = {
+  unfinished: "it is a placeholder: its generated picture is not on the canvas yet; duplicate it once the picture is there",
+  generation_failed: "its picture could not be generated, so there is nothing to copy",
+  frame_full: `its frame already holds ${FRAME_CHILDREN_MAX} layers, the most a frame can hold`,
+};
 const safeDocOp = <T>(fn: () => T, fallback: string): T => {
   try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
 };
@@ -865,11 +870,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
     assertEditableIds(ctx, doc, input.nodeIds, "Duplicate only nodes you placed or the user selected.");
     const dx = input.dx ?? 40, dy = input.dy ?? 40;
+    let left: SkippedCopy[] = [];
     const createdIds = safeDocOp(
-      () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy)),
+      () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy, (left = []))),
       "could not duplicate nodes",
     );
-    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds }, doc);
+    const skipped = left.map(({ id, why }) => ({ nodeId: id, reason: COPY_SKIPPED[why] }));
+    if (!createdIds.length && skipped.length) throw new ToolError(`${[...new Set(skipped.map((s) => s.reason))].map((r) => `${skipped.filter((s) => s.reason === r).map((s) => s.nodeId).join(", ")}: ${r}`).join("; ")}. Nothing was duplicated.`, { failure: { code: "structure" } });
+    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds, ...(skipped.length ? { skipped } : {}) }, doc);
   },
 
   async set_node_lock(ctx, input) {
@@ -895,6 +903,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.parentId !== undefined && input.parentId !== null) {
       if (!hasNode(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
       assertEditableIds(ctx, doc, [input.parentId], "Move only into parents you placed or the user selected.", grants);
+      const card = doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown } | undefined;
+      if (card?.get("type") === "item" && getFrame(doc, input.parentId))
+        throw new ToolError(`node ${input.nodeId} is a card on the canvas; a card cannot go inside a frame. Nothing was changed. ${framesTakeLayers(ctx)}`, { failure: { code: "structure" } });
     }
     const o = origin(ctx);
     safeDocOp(
@@ -1384,7 +1395,16 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   set_board_prefs: "Set a board's sort order (custom, newest, oldest, random) and optional shuffle seed.",
   reorder_boards: "Persist a custom display order for boards (optionally within a parentId).",
   manage_saves: "Add, remove, move, copy or reorder saved items on user boards.",
-  create_item: "Create a new user library item (image, video, link, palette, note, etc.) and optionally save it to a board.",
+  create_item: `Create a new user library item and optionally save it to a board. sourceUrl is for an image only. payload depends on kind; one accepted example of each:
+link {"url":"https://example.com"}
+prompt {"text":"the prompt"}
+palette {"swatches":[{"name":"Ink","hex":"#101014"}]}
+image {"media":{"root":"remote","url":"https://example.com/a.jpg"},"width":1600,"height":900}
+video {"media":{"root":"remote","url":"https://example.com/a.mp4"}}
+recipe {"domain":"photo","goal":"what it makes","steps":[{"title":"first step"}]}
+editing-tactic {"domain":"video","when":"when to use it","how":["what to do"]}
+site-template {"demoUrl":"https://example.com","pages":[{"name":"Home","media":{"media":{"root":"remote","url":"https://example.com/home.jpg"}}}]}
+For a file already uploaded here, media is {"root":"store","path":...} with the exact uploads/ path the upload returned.`,
   update_item: "Patch a user item's title, summary, tags, referenceType, colors, owned flag or payload.",
   delete_item: "Delete a user item from the library and remove its board saves.",
   crop_item: "Create a cropped image item from an existing local still image, optionally saving it to a board.",
@@ -1397,7 +1417,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   delete_canvas: "Delete a canvas by canvasId.",
   place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section (one group per operationId and sectionName, so a retry or another peer fills the same group). Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
   rename_node: "Rename a node or section on this canvas.",
-  duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
+  duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset. `skipped` in the result names each node left out and why.",
   set_node_lock: "Lock or unlock one or more canvas nodes.",
   set_node_visibility: "Show or hide one or more canvas nodes.",
   transform_node: "Set exact position, size, scale, angle or parentId on a canvas node in one operation.",
@@ -1408,7 +1428,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   resize_frame_preset: "Resize a frame to a named presetId or explicit width and height.",
   update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
-  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error. To open a built site, navigate to /makes/site/<makeId> (build_site returns it as sitePageHref): a preview file address is not a page. A navigation the server redirects (to sign in, say) fails with reason redirected and the address the page went to. activate_action with actionId \"chat:new\" starts a new chat, in the library or on a canvas: use it when the user asks to clear, reset or restart the chat. It happens after this reply ends, and the old chat stays in Chat history. You cannot delete a chat: the user does that in Chat history.",
+  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error. To open a built site, navigate to /makes/site/<makeId> (build_site returns it as sitePageHref): a preview file address is not a page. focus_nodes takes node, frame and group ids; a group is shown whole and its members are selected. A navigation the server redirects (to sign in, say) fails with reason redirected and the address the page went to. activate_action with actionId \"chat:new\" starts a new chat, in the library or on a canvas: use it when the user asks to clear, reset or restart the chat. It happens after this reply ends, and the old chat stays in Chat history. You cannot delete a chat: the user does that in Chat history.",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
   collect_inspiration: "Fan out across design galleries (brand identity, brand guidelines, websites, landing pages, navigation, footers, calls to action) for a brief, such as 'a wine management app', and gather up to 120 references into a review page. Use this when the person asks to fan out, gather or collect inspiration. Nothing enters the library: the person reviews and saves there. Then give them the href, and what stood out with pageUrl links; sources says what was read, what failed and what needs a real browser.",
   save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and its provenance, whole and unchanged, to keep where it came from. Fields you leave out are filled from research_web's results in this run only when exactly one result fits what you pass; when the same result came back from more than one search, pass the provenance of the one you mean, or the save stays unverified. provenance.verified is true only when the claim matched what research saw (evidence: matched); an error with changed: false saved nothing. A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",

@@ -1,11 +1,13 @@
 export const SIDEBAR_TABS = ["layers", "chats", "assets"] as const;
 export type SidebarTab = (typeof SIDEBAR_TABS)[number];
 export interface SidebarState { open: boolean; tab: SidebarTab; pinned: boolean }
-export type RailPosition = "left" | "bottom" | "collapsed";
+export type RailEdge = "left" | "right" | "top" | "bottom";
+export type RailPosition = RailEdge | "collapsed";
 
 export const SIDEBAR_KEY = "stash.canvas.sidebar";
 export const SIDEBAR_DEFAULT: SidebarState = { open: false, tab: "layers", pinned: false };
 const RAIL_KEY = "stash.canvas.rail";
+const RAIL_OFFSET_KEY = "stash.canvas.rail.offset";
 
 export function readSidebar(): SidebarState {
   try {
@@ -30,7 +32,24 @@ export const isSidebarShortcut = (e: { key: string; code?: string; metaKey: bool
   (e.key === "\\" || e.code === "Backslash") && !e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !typingTarget(e.target);
 
 export function readRailPosition(): RailPosition {
-  try { const pos = localStorage.getItem(RAIL_KEY); return pos === "bottom" || pos === "collapsed" ? pos : "left"; }
-  catch { return "left"; }
+  try {
+    const pos = localStorage.getItem(RAIL_KEY);
+    return pos === "bottom" || pos === "top" || pos === "right" || pos === "collapsed" ? pos : "left";
+  } catch { return "left"; }
 }
 export const writeRailPosition = (position: RailPosition) => { try { localStorage.setItem(RAIL_KEY, position); } catch {} };
+
+export function readRailOffset(): number | null {
+  try {
+    const raw = localStorage.getItem(RAIL_OFFSET_KEY);
+    if (raw === null) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+  } catch { return null; }
+}
+export function writeRailOffset(offset: number | null) {
+  try {
+    if (offset === null) localStorage.removeItem(RAIL_OFFSET_KEY);
+    else localStorage.setItem(RAIL_OFFSET_KEY, String(Math.max(0, Math.min(1, offset))));
+  } catch {}
+}

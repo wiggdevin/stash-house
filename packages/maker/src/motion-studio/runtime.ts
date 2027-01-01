@@ -186,6 +186,7 @@ export const sceneShows = (scene: { startMs: number; endMs: number }, ms: number
 
 const fixed = (n: number): string => String(Math.round(n * 1e4) / 1e4);
 const TRANSFORMS = ["transformPerspective", "x", "y", "z", "rotateX", "rotateY", "rotate", "skewX", "skewY", "scale", "scaleX", "scaleY"];
+const CLIPS = ["clipTop", "clipRight", "clipBottom", "clipLeft"];
 
 export function motionStyle(values: Readonly<Record<string, MotionValue>>): Record<string, string> {
   const css: Record<string, string> = {}, num = (key: string, fallback = 0) => { const v = values[key]; return typeof v === "number" ? v : fallback; };
@@ -200,6 +201,10 @@ export function motionStyle(values: Readonly<Record<string, MotionValue>>): Reco
   if ("opacity" in values) css.opacity = fixed(clamp(num("opacity"), 0, 1));
   if ("blur" in values) css.filter = num("blur") > 0 ? `blur(${fixed(num("blur"))}px)` : "none";
   if ("perspective" in values) css.perspective = num("perspective") > 0 ? `${fixed(num("perspective"))}px` : "none";
+  if (CLIPS.some((p) => p in values)) {
+    const t = clamp(num("clipTop"), 0, 100), r = clamp(num("clipRight"), 0, 100), b = clamp(num("clipBottom"), 0, 100), l = clamp(num("clipLeft"), 0, 100);
+    css["clip-path"] = t || r || b || l ? `inset(${fixed(t)}% ${fixed(r)}% ${fixed(b)}% ${fixed(l)}%)` : "none";
+  }
   if ("width" in values) css.width = `${fixed(Math.max(0, num("width")))}px`;
   if ("height" in values) css.height = `${fixed(Math.max(0, num("height")))}px`;
   if ("radius" in values) css["border-radius"] = `${fixed(Math.max(0, num("radius")))}px`;
@@ -224,17 +229,21 @@ const coveredParts = (doc: Pick<MotionDoc, "covered">): string[] => Object.value
 export function firstFrameCss(doc: MotionDoc, counts: Readonly<Record<string, number>>): string {
   // Twice the class, so that the plain rules of another copy further down the page cannot win.
   const plan = planMotion(doc, counts), scope = doc.scope + doc.scope;
-  const rules = (ms: number) => {
-    const state = motionAt(doc, plan, ms), out: string[] = [];
+  const start = motionAt(doc, plan, startMs(doc)), startMasked = new Set<string>();
+  for (const [part, values] of Object.entries(start)) if (CLIPS.some((c) => clamp(Number(values[c] ?? 0), 0, 100) > 0)) startMasked.add(part);
+  const rules = (ms: number, state: MotionState, forceUnmasked?: ReadonlySet<string>) => {
+    const out: string[] = [];
     for (const [part, values] of Object.entries(state)) {
-      const css = Object.entries(doc.fit[part]?.mode === "stretch" ? {} : motionStyle(values)).map(([k, v]) => `${k}:${v}`).join(";");
+      const style = doc.fit[part]?.mode === "stretch" ? {} : motionStyle(values);
+      if (style["clip-path"] === "none" && !CLIPS.some((c) => Number(doc.rest[part]?.[c] ?? 0) > 0) && !forceUnmasked?.has(part)) delete style["clip-path"];
+      const css = Object.entries(style).map(([k, v]) => `${k}:${v}`).join(";");
       if (css) out.push(`${scope} [data-part="${part}"]{${css}}`);
     }
     for (const scene of doc.scenes) for (const part of scene.parts) out.push(`${scope} [data-part="${part}"]{visibility:${sceneShows(scene, ms, doc.durationMs) ? "inherit" : "hidden"}}`);
     for (const part of [...Object.keys(doc.fit).filter((p) => doc.fit[p]?.mode === "stretch"), ...coveredParts(doc)]) out.push(`${scope} [data-part="${part}"]{visibility:hidden}`);
     return out.join("");
   };
-  return `${rules(startMs(doc))}@media (prefers-reduced-motion:reduce){${rules(doc.stillMs)}}`;
+  return `${rules(startMs(doc), start)}@media (prefers-reduced-motion:reduce){${rules(doc.stillMs, motionAt(doc, plan, doc.stillMs), startMasked)}}`;
 }
 
 /** Text for a box that holds one line. */
@@ -447,14 +456,89 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     return { seconds: Math.min(v.inMs + local, end - 1) / 1000, runs: local < span - 1 };
   };
   const visible = (el: HTMLElement) => getComputedStyle(el).visibility !== "hidden";
+  const clipClosed = (cp: string): boolean => {
+    const m = /^inset\(([^)]+)\)/.exec(cp);
+    if (!m) return false;
+    const rawParts = m[1]!.split(/\s+round\b/i)[0]!.trim().split(/\s+/).filter(Boolean);
+    if (!rawParts.length || rawParts.length > 4) return false;
+    const raw = [rawParts[0]!, rawParts[1] ?? rawParts[0]!, rawParts[2] ?? rawParts[0]!, rawParts[3] ?? rawParts[1] ?? rawParts[0]!];
+    const pct = raw.map((tok) => (tok === "0" ? 0 : tok.endsWith("%") ? parseFloat(tok) : NaN));
+    if (pct.some((n) => !Number.isFinite(n))) return false;
+    const [t, r, b, l] = pct.map((n) => clamp(n, 0, 100)) as [number, number, number, number];
+    return t + b >= 100 || l + r >= 100;
+  };
+  const insetBox = (node: HTMLElement): [number, number, number, number] | null => {
+    const cp = getComputedStyle(node).clipPath, m = cp && cp !== "none" ? /^inset\(([^)]+)\)/.exec(cp) : null;
+    if (!m) return null;
+    const rawParts = m[1]!.split(/\s+round\b/i)[0]!.trim().split(/\s+/).filter(Boolean);
+    if (!rawParts.length || rawParts.length > 4) return null;
+    const raw = [rawParts[0]!, rawParts[1] ?? rawParts[0]!, rawParts[2] ?? rawParts[0]!, rawParts[3] ?? rawParts[1] ?? rawParts[0]!];
+    let anyT = false;
+    for (let p: HTMLElement | null = node; p; p = p.parentElement) {
+      const ps = getComputedStyle(p);
+      if ((ps.transform && ps.transform !== "none") || (ps.translate && ps.translate !== "none") || (ps.rotate && ps.rotate !== "none") || (ps.scale && ps.scale !== "none")) { anyT = true; break; }
+    }
+    if (!anyT) {
+      const ar = node.getBoundingClientRect(), dims = [ar.height, ar.width, ar.height, ar.width], vals: number[] = [];
+      for (let j = 0; j < 4; j++) { const tok = raw[j]!, n = parseFloat(tok); if (!Number.isFinite(n) || !(tok.endsWith("%") || tok === "0" || tok.endsWith("px"))) return null; vals.push(tok.endsWith("%") ? (n / 100) * dims[j]! : n); }
+      return [ar.left + vals[3]!, ar.top + vals[0]!, ar.right - vals[1]!, ar.bottom - vals[2]!];
+    }
+    const lw = node.offsetWidth, lh = node.offsetHeight, dims = [lh, lw, lh, lw], vals: number[] = [];
+    for (let j = 0; j < 4; j++) { const tok = raw[j]!, n = parseFloat(tok); if (!Number.isFinite(n) || !(tok.endsWith("%") || tok === "0" || tok.endsWith("px"))) return null; vals.push(tok.endsWith("%") ? (n / 100) * dims[j]! : n); }
+    const x0 = vals[3]!, y0 = vals[0]!, x1 = lw - vals[1]!, y1 = lh - vals[2]!;
+    if (x1 <= x0 || y1 <= y0) return [0, 0, 0, 0];
+    const angleDeg = (tok: string) => { const n = parseFloat(tok); return tok.endsWith("rad") ? (n * 180) / Math.PI : tok.endsWith("turn") ? n * 360 : tok.endsWith("grad") ? n * 0.9 : n; };
+    const lenPx = (tok: string, size: number) => { const n = parseFloat(tok); return tok.endsWith("%") ? (n / 100) * size : n; };
+    let mat = new view.DOMMatrixReadOnly(), cur: HTMLElement | null = node;
+    while (cur) {
+      const cs = getComputedStyle(cur), op: HTMLElement | null = cur.offsetParent instanceof view.HTMLElement ? cur.offsetParent : null;
+      const [ox = cur.offsetWidth / 2, oy = cur.offsetHeight / 2] = cs.transformOrigin.split(" ").map(parseFloat);
+      let step = new view.DOMMatrixReadOnly();
+      const hasLocal = (cs.translate && cs.translate !== "none") || (cs.rotate && cs.rotate !== "none") || (cs.scale && cs.scale !== "none") || (cs.transform && cs.transform !== "none");
+      if (hasLocal) {
+        step = step.translate(ox, oy);
+        if (cs.translate && cs.translate !== "none") { const t = cs.translate.split(/\s+/); step = step.translate(lenPx(t[0] ?? "0", cur.offsetWidth), lenPx(t[1] ?? "0", cur.offsetHeight), t[2] ? parseFloat(t[2]) : 0); }
+        if (cs.rotate && cs.rotate !== "none") { const t = cs.rotate.split(/\s+/); step = t.length === 4 ? step.rotateAxisAngle(Number(t[0]), Number(t[1]), Number(t[2]), angleDeg(t[3]!)) : step.rotate(angleDeg(t[0]!)); }
+        if (cs.scale && cs.scale !== "none") { const t = cs.scale.split(/\s+/), sx = Number(t[0] ?? 1); step = step.scale(sx, t.length > 1 ? Number(t[1]) : sx, t.length > 2 ? Number(t[2]) : 1); }
+        if (cs.transform && cs.transform !== "none") step = step.multiply(new view.DOMMatrixReadOnly(cs.transform));
+        step = step.translate(-ox, -oy);
+      }
+      let dx = cur.offsetLeft + (op ? op.clientLeft : 0), dy = cur.offsetTop + (op ? op.clientTop : 0);
+      if (!op && cs.position !== "fixed") { dx -= view.scrollX; dy -= view.scrollY; }
+      for (let sp: HTMLElement | null = cur.parentElement; sp && sp !== op && sp !== cur.ownerDocument.documentElement; sp = sp.parentElement) { dx -= sp.scrollLeft; dy -= sp.scrollTop; }
+      mat = new view.DOMMatrixReadOnly().translate(dx, dy).multiply(step).multiply(mat);
+      const pe = cur.parentElement, ps = pe ? getComputedStyle(pe) : null, persp = ps?.perspective && ps.perspective !== "none" ? parseFloat(ps.perspective) : 0;
+      if (pe && persp > 0) {
+        const [pox = pe.offsetWidth / 2, poy = pe.offsetHeight / 2] = ps!.perspectiveOrigin.split(" ").map(parseFloat);
+        const px = (pe === op ? 0 : pe.offsetLeft + (op ? op.clientLeft : 0)) + pox, py = (pe === op ? 0 : pe.offsetTop + (op ? op.clientTop : 0)) + poy;
+        const pm = new view.DOMMatrix(); pm.m34 = -1 / persp;
+        mat = new view.DOMMatrixReadOnly().translate(px, py).multiply(pm).translate(-px, -py).multiply(mat);
+      }
+      cur = op;
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const [lx, ly] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] as const) {
+      const pt = new view.DOMPointReadOnly(lx, ly, 0, 1).matrixTransform(mat);
+      if (pt.w <= 1e-6) return null;
+      const sx = pt.x / pt.w, sy = pt.y / pt.w;
+      minX = Math.min(minX, sx); minY = Math.min(minY, sy); maxX = Math.max(maxX, sx); maxY = Math.max(maxY, sy);
+    }
+    return [minX, minY, maxX, maxY];
+  };
   /** Whether the browser draws any of it: not hidden, not fully see-through, and inside the window, the piece and what cuts it off there. */
   function onShow(el: HTMLElement): boolean {
     if (!visible(el) || el.checkVisibility?.({ opacityProperty: true }) === false) return false;
     let { left, top, right, bottom } = el.getBoundingClientRect(), up: HTMLElement | null = el;
     const within = (l: number, t: number, r: number, b: number) => { left = Math.max(left, l); top = Math.max(top, t); right = Math.min(right, r); bottom = Math.min(bottom, b); };
     within(0, 0, view.innerWidth, view.innerHeight);
+    const selfInset = insetBox(el);
+    if (selfInset) within(selfInset[0], selfInset[1], selfInset[2], selfInset[3]);
     const cuts = (p: HTMLElement) => { const { overflow, display } = getComputedStyle(p); return overflow !== "visible" && display !== "inline" && display !== "contents"; };
-    while (up !== root && (up = up.parentElement)) if (up === root || cuts(up)) { const b = up.getBoundingClientRect(); within(b.left, b.top, b.right, b.bottom); }
+    while (up !== root && (up = up.parentElement)) {
+      if (up === root || cuts(up)) { const b = up.getBoundingClientRect(); within(b.left, b.top, b.right, b.bottom); }
+      const clip = insetBox(up);
+      if (clip) within(clip[0], clip[1], clip[2], clip[3]);
+    }
     return right > left && bottom > top;
   }
 
@@ -628,7 +712,7 @@ export function mountMotion(root: HTMLElement, doc: MotionDoc, options: MotionOp
     }
     // What is closed can be neither reached nor read, unless the click that opens it is inside.
     for (const { el, letters, from } of opened) {
-      const shut = (letters.length ? letters : [el]).every((x) => x.style.opacity === "0") && !from.some((i) => el.contains(partOf(i) ?? null) && (i.from === aim(i) || (i.returns && i.to === aim(i))));
+      const shut = (clipClosed(el.style.clipPath) || (letters.length ? letters : [el]).every((x) => x.style.opacity === "0" || clipClosed(x.style.clipPath))) && !from.some((i) => el.contains(partOf(i) ?? null) && (i.from === aim(i) || (i.returns && i.to === aim(i))));
       attr(el, "inert", shut ? "" : null);
       const focus = (root.getRootNode() as Document).activeElement; if (shut && focus instanceof view.HTMLElement && el.contains(focus)) focus.blur();
     }

@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
+import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, USER_SOURCE, pillBySlug, readSmartBoards, seededShuffle, type Store } from "@stash/data";
 import { ITEM_KINDS, MADE_BOARD_ID, PAGE_SIZE_DEFAULT, REFERENCE_TYPES, mediaUrl, type Board, type FacetsResponse, type ItemSummary, type ListItemsQuery, type MediaRef, type ReferenceType, type Save, type SavedFilter, type StashItem } from "@stash/schema";
 import { bucketOf, type ColorBucket } from "../color-filter";
 import type { BoardCard } from "../types";
 import type { ImageFeatures } from "@/insights-server/query";
 import { BUCKET_SWATCH, canonical, fold, haystack, passes, resolveFilter, usesMakerFilters, type FilterContext } from "./filters";
+import { asksForSomething, FONT_SHORTLIST, matchFont } from "./font-search";
 import { likeness, LOOK_MIN, queryVector, rankByImage, rankNearColor, semanticMatches, SUBJECT_MIN } from "./insight-search";
 import { insightRows, insightView, type InsightView } from "./insights";
 import { countTags, features, rankSimilar, type ExtraSignal, type Features } from "./similar";
@@ -202,7 +203,7 @@ function listMade(query: ListItemsQuery, store: Store): Page {
 }
 
 const baseRows = (query: ListItemsQuery, store: Store, view = insightView(store)): ItemSummary[] =>
-  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
+  query.board === MADE_BOARD_ID ? madeRows(query.sort, store, view) : listAll({ board: query.board, sort: query.sort, work: query.work, limit: Number.MAX_SAFE_INTEGER }, store, view).items;
 
 function distance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -286,8 +287,9 @@ function listCanonical(query: ListItemsQuery, store: Store): Page {
     if (prefs?.sort === "random") return slicePage(seededShuffle(lib.list({ ...query, cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items, prefs.seed), query);
     return prefs && prefs.sort !== "custom" ? lib.list({ ...query, sort: prefs.sort }) : lib.list(query);
   }
-  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query));
+  const ownNewest = store.listItems().map(summaryFromItem).filter((s) => matches(s, query) && !(query.work === "hide" && s.source === USER_SOURCE));
   if (ownNewest.length === 0) return lib.list(query);
+  // The reference library holds none of our own work, so only the stored items are filtered.
   const offset = parseOffset(query.cursor), limit = query.limit ?? PAGE_SIZE_DEFAULT;
   const own = query.sort === "oldest" ? [...ownNewest].reverse() : ownNewest;
   const ownSlice = (from: number, n: number) => (n > 0 ? own.slice(from, from + n) : []);
@@ -332,19 +334,26 @@ export async function semanticSearch(query: ListItemsQuery & { q: string }, stor
 export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {
   const ctx = filterContext(store), f = resolveFilter({ ...query, q: undefined }, pillFilter(query.tab, store)), lib = getLibrary();
   const rows = baseRows(query, store).filter((s) => passes(s, f, ctx));
-  const words = [...new Set(fold(query.q ?? "").split(/\s+/).filter(Boolean))];
+  // Fonts are chosen for a job, so a search for only fonts puts the best suited first instead of in library order.
+  const fontsOnly = !f.impossible && f.kinds.size === 1 && f.kinds.has("font-family");
+  // A font is described in a list of words as often as in a phrase ("warm, handmade"), so its commas are no part of them.
+  const words = [...new Set(fold(query.q ?? "").split(fontsOnly ? /[^\p{L}\p{N}-]+/u : /\s+/).filter(Boolean))];
   const titlesOf = (s: ItemSummary) => [...new Set([...s.boards, ...ctx.userBoardsOf(s.id)])].flatMap((id) => { const t = lib.board(id)?.title ?? store.getBoard(id)?.title; return t ? [t] : []; });
   const colourNames = (s: ItemSummary) => [...new Set(s.colors.flatMap((h) => { const b = bucketOf(h.slice(0, 7)); return b ? [b === "gray" ? "gray grey" : b] : []; }))];
   const scored = rows.map((s, index) => {
-    const hay = `${haystack(s)} ${fold([...titlesOf(s), ...colourNames(s)].join(" "))}`, title = fold(s.title);
-    const hits = words.map((w) => hay.includes(w));
-    return { s, index, hits, matched: hits.filter(Boolean).length, inTitle: words.filter((w) => title.includes(w)).length };
+    const more = [...titlesOf(s), ...colourNames(s)].join(" ");
+    if (fontsOnly) return { s, index, inTitle: 0, ...matchFont(canonical(s), words, more, fold) };
+    const hay = `${haystack(s)} ${fold(more)}`, title = fold(s.title);
+    const hits = words.map((w) => hay.includes(w)), matched = hits.filter(Boolean).length;
+    return { s, index, hits, matched, inTitle: words.filter((w) => title.includes(w)).length, whole: matched === words.length, fit: 0 };
   });
   const terms = words.map((term, i) => ({ term, count: scored.filter((r) => r.hits[i]).length }));
-  const all = scored.filter((r) => r.matched === words.length);
-  const used: SearchMatch = match === undefined && all.length === 0 && words.length >= 2 ? "any" : (match ?? "all");
-  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0);
-  if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
+  const all = scored.filter((r) => r.hits.every(Boolean)), ranked = fontsOnly && !query.sort;
+  // One or two fonts are no choice: a font search widens until there is a shortlist, unless it asked for one or the other.
+  const used: SearchMatch = match === undefined && words.length >= 2 && (all.length === 0 || (ranked && all.length < FONT_SHORTLIST)) ? "any" : (match ?? "all");
+  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0 || (fontsOnly && !asksForSomething(words)));
+  if (ranked) picked = [...picked].sort((a, b) => Number(b.whole) - Number(a.whole) || b.fit - a.fit || a.index - b.index);
+  else if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
   const page = slicePage(picked.map((r) => r.s), query);
   return { ...page, match: used, terms, boardTitles: Object.fromEntries(page.items.map((s) => [s.id, titlesOf(s)])) };
 }
@@ -354,12 +363,33 @@ export const madeBoard = (store: Store): Board => ({
   cover: null, origin: "library", parentId: null, isPrivate: true, itemCount: listMade({ board: MADE_BOARD_ID, limit: 1 }, store).total, createdAt: null, updatedAt: null,
 });
 
-export function boardCard(board: Board, store: Store): BoardCard {
-  const smart = board.origin === "user" && !board.cover ? smartContents(store, board.id, smartDeps(store)) : null;
-  const coverId = board.cover ?? (smart ? smart[0]?.id : board.origin === "user"
-    ? store.listSaves(board.id)[0]?.itemId
-    : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id : getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id) ?? null;
-  const cover = coverId ? findSummary(coverId, store)?.cover : null;
+export const ownWorkIds = (store: Store): Set<string> => new Set(store.listItems().filter((i) => i.provenance.source === USER_SOURCE).map((i) => i.id));
+
+/** Ids of the workspace's boards that hold nothing but our own work. A board with any reference on it, or on one of its sub-boards, stays. */
+export function ownWorkBoardIds(store: Store, own = ownWorkIds(store)): Set<string> {
+  const smart = readSmartBoards(store), deps = smart.size ? smartDeps(store) : null;
+  const held = new Map<string, string[]>();
+  for (const { board_id, item_id } of store.saveBoardPairs()) if (!smart.has(board_id)) (held.get(board_id) ?? held.set(board_id, []).get(board_id)!).push(item_id);
+  if (deps) for (const [boardId, rows] of allSmartContents(store, deps)) held.set(boardId, rows.map((s) => s.id));
+  const hidden = new Set([...held].filter(([, ids]) => ids.length > 0 && ids.every((id) => own.has(id))).map(([id]) => id));
+  // A sub-board is reached through its parent.
+  for (const board of userBoards(store)) if (board.parentId && held.get(board.id)?.some((id) => !own.has(id))) hidden.delete(board.parentId);
+  return hidden;
+}
+
+/** `own` (our own work, when it is hidden) stays off the cover of a user board that also holds references. */
+export function boardCard(board: Board, store: Store, { own }: { own?: Set<string> } = {}): BoardCard {
+  const hide = board.origin === "user" ? own : undefined;
+  const pictured = (id: string) => findSummary(id, store)?.cover;
+  let cover = board.cover && !hide?.has(board.cover) ? pictured(board.cover) : null;
+  if (!cover && (!board.cover || hide)) {
+    const smart = board.origin === "user" ? smartContents(store, board.id, smartDeps(store)) : null;
+    const ids = smart ? smart.map((s) => s.id) : board.origin === "user" ? store.listSaves(board.id).map((s) => s.itemId)
+      : board.id === MADE_BOARD_ID ? listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items.map((s) => s.id) : getLibrary().list({ board: board.id, limit: 1 }).items.map((s) => s.id);
+    // With our work hidden, pass over references that have no picture instead of showing a blank tile.
+    const id = hide ? ids.find((i) => !hide.has(i) && pictured(i)) : ids[0];
+    cover = id ? pictured(id) : null;
+  }
   return { ...board, coverUrl: cover ? mediaUrl(cover.media, store.scope) : null };
 }
 
@@ -399,12 +429,12 @@ function insightSignal(seed: ItemSummary, view: InsightView): ExtraSignal | unde
   };
 }
 
-export function similarItems(seedId: string, limit: number, store: Store): SimilarPage | null {
+export function similarItems(seedId: string, limit: number, store: Store, { hideOwnWork = false } = {}): SimilarPage | null {
   const found = findSummary(seedId, store);
   if (!found) return null;
   const view = insightView(store), seed = view.enrich(found);
   const lib = getLibrary(), part = libraryPart(lib, view);
-  const own = store.listItems().map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
+  const own = store.listItems().filter((item) => !(hideOwnWork && item.provenance.source === USER_SOURCE)).map((item) => view.enrich(summaryFromItem(item))).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
   const ownDf = countTags(own), rows = [...own, ...part.rows];
   const seedTypes = lib.summary(seed.id) ? lib.referenceTypes(seed.id) : seed.referenceType ? [seed.referenceType] : [];
   // Ordinary boards only: a smart board's contents follow its rule, and a save left on one is stray.

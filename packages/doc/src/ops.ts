@@ -3,7 +3,7 @@ import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, CanvasItemNodeSchema, FRAME_CHILDREN_MAX, FRAME_EDGE_MAX,
   GROUP_NAME_MAX, GenPanelStateSchema, LIVE_PANEL_NODE_TYPE, LivePanelNodeSchema, PartSnapshotSchema,
-  SHOT_CAPTION_BAND, VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
+  SHOT_CAPTION_BAND, VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType, ITEM_KINDS,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
 import { RESTORE_BASIS_KEY, restoreBasis } from "./exact-writes.ts";
@@ -234,13 +234,17 @@ export function partSize(part: string, ratio?: number): { width: number; height:
   return base === "typefaces" ? { width: 240, height: 160 } : { width: 200, height: 200 };
 }
 const partLabel = (part: string) => part.replace(/\[(\d+)\]$/, (_, i: string) => ` ${Number(i) + 1}`);
+/** Why a node cannot be split into its parts, or null when it can. */
+export function explodeProblem(n: { type?: unknown; itemKind?: unknown; part?: unknown; parts?: unknown }): string | null {
+  if (n.type !== "item") return "only an item's card has parts";
+  if (n.part != null) return "it is already one part of its item";
+  if (!CANVAS_SPEC[n.itemKind as ItemKind]?.explodable) return `${ITEM_KINDS.includes(n.itemKind as ItemKind) ? `${n.itemKind as ItemKind} cards` : "cards of this kind"} do not split into parts, only ${ITEM_KINDS.filter((k) => CANVAS_SPEC[k].explodable).join(", ")} cards do`;
+  return cleanParts(n.parts).length ? null : "it has no parts loaded on the canvas";
+}
 export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartRatios): string[] {
   assertOrigin(origin);
-  const n = itemNode(doc, id);
-  if (n.part != null) throw new Error(`explode: ${id} is already a part (${n.part})`);
-  if (!CANVAS_SPEC[n.itemKind].explodable) throw new Error(`explode: ${n.itemKind} is not explodable`);
-  const parts = cleanParts(n.parts);
-  if (!parts.length) throw new Error(`explode: item ${n.itemId} has no parts on this node (load the item first)`);
+  const n = itemNode(doc, id), problem = explodeProblem(n), parts = cleanParts(n.parts);
+  if (problem) throw new Error(`explode: ${id}: ${problem}`);
   return tx(doc, origin, () => {
     const existing = partsOf(doc, id);
     if (existing.length) return existing.map((p) => p.id);
@@ -324,7 +328,9 @@ export function setBounds(doc: Y.Doc, id: string, b: Partial<{ left: number; top
   tx(doc, origin, () => {
     const fields: Record<string, unknown> = Object.fromEntries(Object.entries(b).filter(([, v]) => Number.isFinite(v)));
     const maxEdge = e?.type === "frame" ? FRAME_EDGE_MAX : WORLD_LIMIT;
-    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(BEHAVIOUR.minNodeEdge, fields[k] as number));
+    // frames and their layers may be thinner than a card: a rule is 2 high, and moving it must not thicken it
+    const minEdge = e?.type === "frame" || isNativeNodeType(e?.type) ? 1 : BEHAVIOUR.minNodeEdge;
+    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(minEdge, fields[k] as number));
     for (const k of ["left", "top"] as const) if (fields[k] !== undefined) fields[k] = clampWorld(fields[k] as number);
     if (e?.type === "frame" && ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height))) fields.presetId = "custom";
     patch(doc, name, id, fields);
@@ -442,7 +448,10 @@ function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number
     put(doc, "artboards", { ...withoutAgentKeys({ ...c, id: uuidv7(), parentId: to, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + dx), top: clampWorld(c.top + dy) }), ...stamped } as Entity);
   }
 }
-function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean): string[] {
+/** A node a duplicate left out: its picture is not there yet (or never came), or its frame has no room for another layer. */
+export interface SkippedCopy { id: string; why: "unfinished" | "generation_failed" | "frame_full" }
+const unfinished = (n: Json): SkippedCopy["why"] => (n.genStatus === "failure" ? "generation_failed" : "unfinished");
+function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean, skipped: SkippedCopy[] = []): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {
     const index = parentIndex(doc), groups = new Set([...wanted].filter((id) => secs(doc).has(id)));
@@ -459,7 +468,9 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
     }
     for (const id of ids) {
       const mapName = nodeMap(doc, id), e = get<Json>(doc, mapName, id);
-      if (!e || e.genJobId != null || comesAlong(e) || (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX)) continue;
+      if (!e || comesAlong(e)) continue;
+      if (e.genJobId != null) { skipped.push({ id, why: unfinished(e) }); continue; }
+      if (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX) { skipped.push({ id, why: "frame_full" }); continue; }
       const copy: Json = { ...e, id: uuidv7(), name: `${String(e.name).slice(0, 193)} (copy)`, orderIndex: nextOrderIndex(doc), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy) };
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
       const frameShift = copy.type === "frame"
@@ -470,7 +481,8 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
       if (typeof copy.parentId === "string" && secs(doc).has(copy.parentId)) refit.add(copy.parentId);
       if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, frameShift.dy, origin);
       if (mapName === "sections") {
-        const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!).filter((m) => m.genJobId == null).sort(byOrder as (a: Json, b: Json) => number);
+        const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!)
+          .filter((m) => m.genJobId == null || (skipped.push({ id: m.id, why: unfinished(m) }), false)).sort(byOrder as (a: Json, b: Json) => number);
         const renamed = new Map<string, string>(), copies: Json[] = [], shifts = new Map<string, { dx: number; dy: number }>();
         let key: string | null = null;
         const nextKey = () => (key = key === null ? nextOrderIndex(doc) : generateKeyBetween(key, null));
@@ -494,16 +506,17 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
       }
     }
     if (refit.size) refitAutoInPlace(doc, refit);
-    touch(doc);
+    if (out.length) touch(doc);
     return out;
   });
 }
 export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
   return duplicateInternal(doc, ids, origin, BEHAVIOUR.duplicateOffset, BEHAVIOUR.duplicateOffset, false);
 }
-export function duplicateNodes(doc: Y.Doc, ids: string[], origin: OpOrigin, dx = 40, dy = 40): string[] {
+/** Returns the new top-level ids. Nodes it could not copy are added to `skipped`. */
+export function duplicateNodes(doc: Y.Doc, ids: string[], origin: OpOrigin, dx = 40, dy = 40, skipped: SkippedCopy[] = []): string[] {
   finite(dx, "dx"); finite(dy, "dy");
-  return duplicateInternal(doc, ids, origin, dx, dy, true);
+  return duplicateInternal(doc, ids, origin, dx, dy, true, skipped);
 }
 export interface NodeSnapshot {
   id: string;

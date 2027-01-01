@@ -13,7 +13,7 @@ import { pillCount, useFacets, usePills, useSelectedPillScroll, visiblePills } f
 export const pillHref = (slug: string) => (slug === "all" ? "/" : `/?tab=${encodeURIComponent(slug)}`);
 
 export function PillRow({ active, initial, query = {} }: { active: string; initial?: Pill[]; query?: ItemsQuery }) {
-  const pills = usePills(initial), facets = useFacets(), typeFacets = useFacets(query);
+  const pills = usePills(initial), facets = useFacets({ work: query.work }), typeFacets = useFacets(query);
   const row = visiblePills(pills.data ?? [], active).filter((p) => p.slug === active || pillCount(p, facets.data) !== 0);
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ focus: string | null } | null>(null);

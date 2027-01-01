@@ -86,6 +86,62 @@ export function parseScopeKey(key: string): AgentScope | null {
   return m && CANVAS_ID_PATTERN.test(m[1]!) ? { type: "canvas", canvasId: m[1]! } : null;
 }
 
+export const MARK_LAYER_LIMIT = 16;
+export const CANVAS_ANNOTATIONS_MAX = 12;
+
+export const CanvasAnnotationSchema = z.strictObject({
+  index: posInt,
+  note: trimStr(1000),
+  kind: z.enum(["point", "box"]),
+  world: z.strictObject({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    w: z.number().positive().optional(),
+    h: z.number().positive().optional(),
+  }),
+  frameId: nodeId.optional(),
+  frameName: str(200).optional(),
+  makeType: str(40).optional(),
+  makeId: MakeIdSchema.optional(),
+  local: z.strictObject({
+    x: nnInt,
+    y: nnInt,
+    w: posInt.optional(),
+    h: posInt.optional(),
+    frameWidth: frameSize,
+    frameHeight: frameSize,
+  }).optional(),
+  nodeIds: z.array(nodeId).max(MARK_LAYER_LIMIT).optional(),
+  layerIds: z.array(nodeId).max(MARK_LAYER_LIMIT).optional(),
+  targetLabel: str(200).optional(),
+}).superRefine((a, ctx) => {
+  if (a.kind === "box") {
+    if (a.world.w === undefined || a.world.h === undefined) {
+      ctx.addIssue({ code: "custom", path: ["world"], message: "box annotation requires world.w and world.h" });
+    }
+    if (a.local) {
+      if (a.local.w === undefined || a.local.h === undefined) {
+        ctx.addIssue({ code: "custom", path: ["local"], message: "box annotation requires local.w and local.h" });
+      } else if (a.local.x + a.local.w > a.local.frameWidth || a.local.y + a.local.h > a.local.frameHeight) {
+        ctx.addIssue({ code: "custom", path: ["local"], message: "local box must fit inside frame bounds" });
+      }
+    }
+  } else {
+    if (a.world.w !== undefined || a.world.h !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["world"], message: "point annotation must not include world.w or world.h" });
+    }
+    if (a.local) {
+      if (a.local.w !== undefined || a.local.h !== undefined) {
+        ctx.addIssue({ code: "custom", path: ["local"], message: "point annotation must not include local.w or local.h" });
+      }
+      if (a.local.x >= a.local.frameWidth || a.local.y >= a.local.frameHeight) {
+        ctx.addIssue({ code: "custom", path: ["local"], message: "local point must fit inside frame bounds" });
+      }
+    }
+  }
+});
+export type CanvasAnnotation = z.infer<typeof CanvasAnnotationSchema>;
+
 export const AgentContextSchema = z.strictObject({
   surface: z.enum(["canvas", "library", "item"]),
   selectedNodeIds: z.array(nodeId).max(200).default([]),
@@ -98,7 +154,23 @@ export const AgentContextSchema = z.strictObject({
   }).refine((r) => r.x + r.width <= WORLD_LIMIT && r.y + r.height <= WORLD_LIMIT, { message: "visible band is outside the world" }).nullable().optional(),
   boardId: itemId.nullable().optional(),
   picks: z.array(PickSchema).max(PICKS_MAX).optional(),
-  siteSelection: z.strictObject({ makeId: MakeIdSchema, rev: posInt, page: z.string().min(1).max(120), stashId: nodeId, tag: z.string().min(1).max(20), text: str(500) }).optional(),
+  siteSelection: z.strictObject({
+    makeId: MakeIdSchema, rev: posInt, page: z.string().min(1).max(120),
+    stashId: nodeId.optional(), tag: z.string().min(1).max(20), text: str(500),
+    device: z.enum(["desktop", "tablet", "phone"]).optional(),
+    section: z.string().min(1).max(60).optional(),
+    shared: z.enum(["header", "footer"]).optional(),
+    region: z.strictObject({
+      x: z.number().int().min(0), y: z.number().int().min(0), width: posInt, height: posInt,
+      viewportWidth: posInt, viewportHeight: posInt, scrollY: z.number().int().min(0),
+      sections: z.array(z.string().min(1).max(60)).max(20),
+      shared: z.array(z.enum(["header", "footer"])).max(2).optional(),
+      elements: z.array(z.strictObject({
+        stashId: nodeId, tag: z.string().min(1).max(20), text: str(120),
+        section: z.string().min(1).max(60).nullable().optional(),
+      })).max(16),
+    }).optional(),
+  }).optional(),
   siteStart: z.strictObject({ frameId: nodeId, makeId: MakeIdSchema.nullable() }).optional(),
   route: z.string().max(300).optional(),
   activeCanvasId: z.string().max(120).optional(),
@@ -118,11 +190,13 @@ export const AgentContextSchema = z.strictObject({
   activeModal: z.strictObject({ kind: z.string().max(40), id: z.string().max(120).optional() }).optional(),
   inspector: z.strictObject({ open: z.boolean(), targetId: z.string().max(120).optional() }).optional(),
   revision: z.number().int().nonnegative().optional(),
+  annotations: z.array(CanvasAnnotationSchema).min(1).max(CANVAS_ANNOTATIONS_MAX)
+    .refine((arr) => new Set(arr.map((a) => a.index)).size === arr.length, "annotation indices must be unique")
+    .optional(),
 });
 export type AgentContext = z.infer<typeof AgentContextSchema>;
 export { ClientCommandSchema, type ClientCommand };
 
-export const MARK_LAYER_LIMIT = 16;
 const markPos = { frameId: nodeId, width: frameSize, height: frameSize, x: nnInt, y: nnInt };
 
 export const ChatRequestSchema = z.strictObject({
@@ -316,7 +390,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     const { research: _dropped, ...rest } = e;
     return rest as typeof e;
   }),
-  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
+  z.object({ type: z.literal("estimate"), callId: z.string(), started: z.literal(true).optional(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
   z.object({ type: z.literal("panel"), ...GenPanelSourceFields }),
   z.object({ type: z.literal("done"), ...ChatOutcomeFields, conversationId: z.string(), answer: z.string() }),

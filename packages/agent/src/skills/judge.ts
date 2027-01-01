@@ -26,3 +26,9 @@ Take timing from the measurements, not from habit. Parts rarely start together: 
 Ease from the spacing of the poses: wide steps at first and narrow ones later means ease-out. Use a steady speed only where the steps are equal.
 Keep the layer order, the crop and the anchor point of a turn or scale. A wrong anchor looks like a wrong path.
 Real pictures and real type stay pictures and type. The last pose must match the last frame, and a loop must meet its first frame.`;
+
+/** Concise choreography grammar shared by the Motion Studio brief and skills. */
+export const CHOREOGRAPHY = `CHOREOGRAPHY
+- Beat rhythm: hook within the first 25% of durationMs; hold readable copy ~1 s per 3 words; one dominant mover per beat; trigger reactions on the same frame (causal ignition). Never add idle wobble or breathing loops.
+- Curves and springs: snappy [0.2,0.9,0.25,1], editorial [0.22,1,0.36,1], whip-out [0.7,0,0.84,0] into whip-in [0.16,1,0.3,1] (Vector Law: mirror axis and velocity across cuts), weighted settle {"spring":{"bounce":0.18}}, playful pop {"spring":{"bounce":0.42}}.
+- Camera rig and wipes: wrap scenes in a parent camera part with perspective, scale, x, y and originX/originY (give 2.5D rotateX/rotateY/z parts transformPerspective or an ancestor perspective). Prefer numeric clipTop/clipRight/clipBottom/clipLeft (0 to 100%) curtain and wipe reveals over flat opacity fades.`;

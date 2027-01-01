@@ -39,7 +39,7 @@ describe("assistant similarTo", () => {
     const res = await search.GET(get(`${path}&limit=12`, token)), body = await res.json(), app = similarItems(seed, 12, store())!;
     expect([res.status, res.headers.get("cache-control"), Object.keys(body).sort(), body.items.map((r: { id: string }) => r.id), body.total]).toEqual([200, "no-store", ["items", "reasons", "total"], app.items.map((s) => s.id), body.items.length]);
     expect(body.items.map((r: { id: string }) => r.id)).not.toContain(seed);
-    for (const row of body.items) expect([Object.keys(row).sort(), row.href, body.reasons[row.id]]).toEqual([ROW_KEYS, `/i/${encodeURIComponent(row.id)}`, app.reasons[row.id]]);
+    for (const row of body.items) expect([Object.keys(row).sort(), row.href, body.reasons[row.id]]).toEqual([row.font ? [...ROW_KEYS, "font"].sort() : ROW_KEYS, `/i/${encodeURIComponent(row.id)}`, app.reasons[row.id]]);
     expect([/\/media\/|"(media|poster|remote|file|path|cover|url)"\s*:/.test(JSON.stringify(body)), (await (await search.GET(get(path, token))).json()).items.length]).toEqual([false, similarItems(seed, 30, store())!.items.length]);
 
     const { credential, token: t } = assistant();

@@ -18,6 +18,7 @@ import { useHotkey, useHotkeyScope } from "./hotkeys";
 import { InfoPanel } from "./InfoPanel";
 import { ItemView } from "./ItemView";
 import { LibraryGrid } from "./LibraryGrid";
+import { MY_WORK_COOKIE, MY_WORK_SHOWN } from "./my-work";
 import { GRID_GUTTER } from "./masonry";
 import { dragMedia, MediaActions, useMediaFile } from "./MediaActions";
 import { PlaceOnCanvasButton } from "./PlaceOnCanvas";
@@ -150,7 +151,8 @@ function RelatedHeading({ children }: { children: string }) {
 }
 
 export function MoreLikeThis({ itemId, last = false }: { itemId: string; last?: boolean }) {
-  const query = { similarTo: itemId, limit: 30 }, q = useItems(query);
+  const shown = useSyncExternalStore(() => () => {}, () => document.cookie.split("; ").includes(`${MY_WORK_COOKIE}=${MY_WORK_SHOWN}`), () => false);
+  const query = { similarTo: itemId, limit: 30, work: shown ? undefined : "hide" as const }, q = useItems(query);
   if (!q.data?.pages[0]?.items.length) return null;
   return <div className={`${GRID_GUTTER} ${last ? "pb-16" : "pb-4"}`} data-testid="more-like-this">
     <RelatedHeading>More like this</RelatedHeading>

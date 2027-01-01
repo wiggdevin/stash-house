@@ -60,3 +60,24 @@ main:has(> .motion-studio) {
     }
   }
 }
+
+.studio-track-bar {
+  max-height: 4.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.studio-lanes {
+  max-height: 7.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.studio-lane-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 10;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  border-radius: 3px;
+}

@@ -57,6 +57,33 @@ it.skipIf(!resolveChromium())("takes a phone's closer look at twice the detail, 
   expect(channels[0]!.stdev).toBeGreaterThan(20);
 }, 60000);
 
+it.skipIf(!resolveChromium())("keeps the pictures a slow page had time for, and names the stops it did not reach", async () => {
+  const browser = await launchSiteBrowser();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await tab.setContent(`<body style="margin:0">${'<div style="height:900px;background:repeating-linear-gradient(90deg,#000 0 40px,#fff 40px 80px)"></div>'.repeat(4)}`);
+    const view = { width: 1440, height: 900 };
+    // The third picture never comes, as on a page whose films keep it busy.
+    const stuck = (from: number) => { let n = 0; return { evaluate: tab.evaluate.bind(tab), emulateMedia: tab.emulateMedia.bind(tab), screenshot: (o: object) => (++n >= from ? new Promise(() => {}) : tab.screenshot(o)) } as unknown as PageLike; };
+    const cut = await pageSheet(stuck(3), view, undefined, performance.now() + 5000);
+    expect(cut.facts).toMatchObject({ stops: 5, shownStops: [1, 2], empty: [], motionOff: [expect.stringContaining("could not be finished")] });
+    expect(cut.facts.note).toMatch(/only stops 1, 2 are pictured, of 5\. Not seen: 3, 4, 5\. Look at those with site\.stops/);
+    // two pictures one above the other or side by side, not five places with three left grey
+    expect((await sharp(cut.bytes).metadata()).width).toBe(sheetGrid(2, view).columns * (sheetGrid(2, view).width + 12) + 12);
+    await expect(pageSheet(stuck(1), view, undefined, performance.now() + 1500)).rejects.toThrow("too slow to picture in time");
+    // A picture that hits its own limit, and a page that hangs once every picture is taken, cost no more than that.
+    let n = 0;
+    const limit = { evaluate: tab.evaluate.bind(tab), emulateMedia: tab.emulateMedia.bind(tab), screenshot: (o: object) => (++n > 1 ? Promise.reject(Object.assign(new Error("Timeout 12000ms exceeded"), { name: "TimeoutError" })) : tab.screenshot(o)) } as unknown as PageLike;
+    expect((await pageSheet(limit, view)).facts.shownStops).toEqual([1]);
+    let taken = 0;
+    const hung = { emulateMedia: tab.emulateMedia.bind(tab), screenshot: (o: object) => (taken++, tab.screenshot(o)), evaluate: (...a: Parameters<typeof tab.evaluate>) => (taken >= 5 ? new Promise(() => {}) : tab.evaluate(...a)) } as unknown as PageLike;
+    expect((await pageSheet(hung, view, undefined, performance.now() + 9000)).facts).toMatchObject({ viewport: 1440, stops: 5, motionOff: [expect.stringContaining("could not be finished")] });
+    const whole = await pageSheet(stuck(99), view, undefined, performance.now() + 60_000);
+    expect(whole.facts).toMatchObject({ stops: 5 });
+    expect([whole.facts.shownStops, whole.facts.note]).toEqual([undefined, undefined]);
+  } finally { await browser.close(); }
+}, 60000);
+
 it("gives every picture the widest place its sheet has", () => {
   const wide = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
   const grid = (count: number, view: typeof wide, close?: number[]) => { const g = sheetGrid(count, view, sheetScale(view.width, close)); return [g.columns, g.width]; };

@@ -54,8 +54,38 @@ describe.skipIf(!bins)("motion studio decode (real ffmpeg)", { timeout: 60_000 }
     await expect((async () => { for await (const _ of streamFrames(v, { width: 80, height: 46, pix: "gray" }, { bins: loud })); })()).rejects.toMatchObject({ message: "the video is damaged: part of it could not be read" });
   });
   it("counts the time of every step against the same deadline", async () => {
-    const { existsSync } = await import("node:fs"), begun = work.path("begun"), slow = await before("slow", { ffprobe: "sleep 0.7", ffmpeg: `touch '${begun}'; sleep 1` });
-    // Each step alone is well within the time. Together they are not.
-    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 2200 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
+    const { existsSync, rmSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), begun = work.path("begun"), wait = (secs: number) => `[ "$1" = -version ] || sleep ${secs}`, slow = await before("slow", { ffprobe: wait(1), ffmpeg: `touch '${begun}'; ${wait(5)}` });
+    // The first start of a new script can take a Mac half a second, so that is not part of the time measured here.
+    for (const tool of [slow.ffprobe, slow.ffmpeg]) execFileSync(tool, ["-version"], { stdio: "ignore" }); rmSync(begun);
+    // Each step alone is within the time. Together they are not. ffprobe runs twice, which leaves four seconds to spare on a busy machine.
+    await expect(measureVideo(clip, { bins: slow, limits: { timeoutMs: 6000 } })).rejects.toMatchObject({ reason: "timeout" }); expect(existsSync(begun)).toBe(true);
+  });
+  it("matches gray, cb, and cr planes byte-for-byte across multiple frames for BT.709, BT.601, RGB, and full-range sources", async () => {
+    const bt601 = work.path("planes-601.mp4"), full = work.path("planes-pc.mp4"), full601 = work.path("planes-601-pc.mp4"), rgb = work.path("planes-rgb.mkv");
+    const src = ["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=0.4"];
+    ffmpeg(...src, "-vf", "scale=out_color_matrix=bt601:out_range=tv,format=yuv420p", "-c:v", "libx264", "-colorspace", "smpte170m", "-color_range", "tv", bt601);
+    ffmpeg(...src, "-vf", "scale=out_color_matrix=bt709:out_range=pc,format=yuvj420p", "-c:v", "libx264", "-colorspace", "bt709", "-color_range", "pc", full);
+    ffmpeg(...src, "-vf", "scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p", "-c:v", "libx264", "-colorspace", "smpte170m", "-color_range", "pc", full601);
+    ffmpeg(...src, "-pix_fmt", "rgb24", "-c:v", "libx264rgb", "-crf", "0", rgb);
+    for (const file of [clip, bt601, full, full601, rgb]) {
+      const v = await openVideo(file), w = 80, h = sizeFor(v, w).h, n = w * h;
+      const take = async (pix: "gray" | "cb" | "cr" | "planes") => {
+        const out: Uint8Array[] = [];
+        for await (const f of streamFrames(v, { width: w, height: h, pix })) { out.push(f.data); if (out.length === 5) break; }
+        return out;
+      };
+      const [g, cb, cr, packed] = await Promise.all([take("gray"), take("cb"), take("cr"), take("planes")]);
+      expect(packed.length, file).toBe(5);
+      for (let i = 0; i < packed.length; i++) {
+        expect(packed[i]!.length, `${file}#${i}`).toBe(3 * n);
+        expect(Buffer.compare(packed[i]!.subarray(0, n), g[i]!), `${file}#${i}:y`).toBe(0);
+        expect(Buffer.compare(packed[i]!.subarray(n, 2 * n), cb[i]!), `${file}#${i}:cb`).toBe(0);
+        expect(Buffer.compare(packed[i]!.subarray(2 * n, 3 * n), cr[i]!), `${file}#${i}:cr`).toBe(0);
+      }
+    }
+  });
+  it("reports timeout when openVideo hits a very short remaining deadline", async () => {
+    const slow = await before("short-probe", { ffprobe: "sleep 0.2" });
+    await expect(openVideo(clip, { bins: slow, until: Date.now() + 10 })).rejects.toMatchObject({ reason: "timeout" });
   });
 });

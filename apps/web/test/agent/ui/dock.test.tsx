@@ -453,6 +453,7 @@ describe("dock intent, image control, and placeholder labels", () => {
     renderLayer();
     openDock();
     await screen.findByTestId("agent-dock");
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     const toggle = screen.getByTestId("agent-image-toggle");
     expect(toggle.getAttribute("aria-label")).toBe("Make an image");
     fireEvent.click(toggle);
@@ -469,14 +470,15 @@ describe("dock intent, image control, and placeholder labels", () => {
     fireEvent.click(cancel);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("prompt-input")));
 
-    // Esc from composer closes image form first, not the dock
-    const composer = screen.getByTestId("agent-composer");
-    composer.focus();
-    fireEvent.keyDown(composer, { key: "Escape" });
+    // Esc from morphed image input closes image form first, not the dock
+    const promptInput = screen.getByTestId("prompt-input");
+    promptInput.focus();
+    fireEvent.keyDown(promptInput, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("prompt-bar")).toBeNull());
     expect(screen.getByTestId("agent-dock")).toBeTruthy();
 
     // Closing the dock resets an open image form (empty draft closes on outside click)
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     fireEvent.change(screen.getByTestId("prompt-input"), { target: { value: "" } });
     fireEvent.pointerDown(document.body);
@@ -486,6 +488,7 @@ describe("dock intent, image control, and placeholder labels", () => {
     expect(screen.queryByTestId("prompt-bar")).toBeNull();
 
     // Double-click Run posts once
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     fireEvent.change(screen.getByTestId("prompt-input"), { target: { value: "a red chair" } });
     fireEvent.click(screen.getByTestId("prompt-generate"));
@@ -510,7 +513,7 @@ describe("dock intent, image control, and placeholder labels", () => {
     fireEvent.click(expand);
     const sheet = await screen.findByRole("dialog", { name: "Agent chat" });
     const wrap = (root: HTMLElement) => {
-      const controls = [...root.querySelectorAll<HTMLElement>("button:not([disabled]), textarea, select:not([disabled])")].filter((el) => !el.closest("[inert]"));
+      const controls = [...root.querySelectorAll<HTMLElement>('button:not([disabled]), textarea, select:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => !el.closest("[inert]"));
       controls.at(-1)!.focus();
       expect(fireEvent.keyDown(controls.at(-1)!, { key: "Tab" })).toBe(false);
       expect(document.activeElement).toBe(controls[0]);
@@ -518,6 +521,7 @@ describe("dock intent, image control, and placeholder labels", () => {
       expect(document.activeElement).toBe(controls.at(-1));
     };
     wrap(sheet);
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     fireEvent.change(await screen.findByTestId("prompt-input"), { target: { value: "a red chair" } });
     const generate = screen.getByTestId("prompt-generate");
@@ -534,6 +538,37 @@ describe("dock intent, image control, and placeholder labels", () => {
     await waitFor(() => expect(document.activeElement).toBe(reopened));
     fireEvent.keyDown(reopened, { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("agent-dock-toggle")));
+  });
+
+  it("supports dragging the top resize handle up to expand and down to collapse the floating chat", async () => {
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 900);
+    intentRoutes();
+    renderLayer();
+    openDock();
+    const handle = await screen.findByTestId("agent-resize-handle");
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: 700 });
+    fireEvent.pointerMove(handle, { button: 0, pointerId: 1, clientY: 420 });
+    fireEvent.pointerUp(handle, { button: 0, pointerId: 1, clientY: 420 });
+    expect(screen.getByTestId("agent-dock").getAttribute("data-dock-view")).toBe("thread");
+    const expandedHandle = screen.getByTestId("agent-resize-handle");
+    fireEvent.pointerDown(expandedHandle, { button: 0, pointerId: 2, clientY: 320 });
+    fireEvent.pointerMove(expandedHandle, { button: 0, pointerId: 2, clientY: 820 });
+    fireEvent.pointerUp(expandedHandle, { button: 0, pointerId: 2, clientY: 820 });
+    await waitFor(() => expect(screen.queryByTestId("agent-slot")).toBeNull());
+
+    // Keyboard resize & collapse on the handle
+    const kbHandle = screen.getByTestId("agent-resize-handle");
+    expect([kbHandle.tabIndex, kbHandle.getAttribute("aria-valuenow")]).toEqual([0, "0"]);
+    kbHandle.focus();
+    fireEvent.keyDown(kbHandle, { key: "ArrowUp" });
+    expect(screen.getByTestId("agent-dock").getAttribute("data-dock-view")).toBe("thread");
+    const grown = Number(screen.getByTestId("agent-resize-handle").getAttribute("aria-valuenow"));
+    expect(grown).toBeGreaterThan(0);
+    fireEvent.keyDown(screen.getByTestId("agent-resize-handle"), { key: "ArrowUp" });
+    expect(Number(screen.getByTestId("agent-resize-handle").getAttribute("aria-valuenow"))).toBeGreaterThanOrEqual(grown);
+    fireEvent.keyDown(screen.getByTestId("agent-resize-handle"), { key: "End" });
+    await waitFor(() => expect(screen.queryByTestId("agent-slot")).toBeNull());
   });
 
   it("labels mock placeholders, frame landing status, strips make ids, and enforces estimate Run contract", async () => {

@@ -419,7 +419,7 @@ function FontPicker({ plan, change }: { plan: SitePlan; change: Change }) {
       {fonts.isPending || fonts.isError ? <QueryStatus prefix="site-plan-fonts" query={fonts} loading="Loading fonts…" /> : !fonts.data.length ? (
         <p className="text-sm text-muted-foreground" data-testid="site-plan-fonts-empty">No library font has a local file, so the site uses Inter.</p>
       ) : (
-        <div className="grid grid-cols-2 gap-stack">
+        <div className="grid grid-cols-1 gap-stack">
           {rows.map((r) => (
             <ItemDrop key={r.slot} label={`${r.label} font`} onItems={([item, ...others]) => (r.disabled || !item || others.length || !options.some((o) => o.value === item.id) ? "Choose an available library font." : void set(r.slot, item.id))}>
               <Field as="select" label={r.label} data-testid={r.testId} value={r.value} disabled={r.disabled} onChange={(e) => set(r.slot, e.target.value)} className="w-full truncate">

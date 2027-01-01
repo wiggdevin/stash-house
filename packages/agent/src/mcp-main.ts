@@ -41,20 +41,42 @@ export function explainErrors(transport: Transport, names: string[], canvas: boo
     return send(message, options);
   };
 }
+const CALLS_LEFT_WARN = 10;
+/**
+ * Told with each good result near the end, because the call after the last one ends a chat run, reply and all.
+ * No braces: the runner reads a result up to its last one.
+ */
+const callsSentNote = (sent: number, max: number): string => max - sent > CALLS_LEFT_WARN ? ""
+  : `\nTool calls sent in this run: ${sent}, and the limit is ${max}. ${sent < max ? "Finish what matters most, then reply." : "Write your reply now: another call may be refused, or end the run without your reply."}`;
 export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HANDLERS, access?: ConnectionAccess): McpServer {
   const server = new McpServer(
     { name: AGENT_MCP_NAME, version: "0.1.0" },
     { instructions: access?.describe ? `Start with get_connection for your canvas, tools, limits and recipes. Edit only what this pairing made. Use report_friction for blockers. ${UNTRUSTED_PREFIX}` : `Work with the Stash House library and canvas. ${frictionInstructions} ${UNTRUSTED_PREFIX}` },
   );
-  let calls = 0;
+  let calls = 0, asked = 0;
   const maxCalls = ctx.config.maxCalls ?? Number.POSITIVE_INFINITY;
+  const countLeft = () => { ctx.budget.callsLeft = maxCalls - Math.max(calls, asked); };
+  // Every request counts here, on arrival: one whose arguments the SDK refuses never reaches a handler, yet the chat
+  // runner counts it. A friction report is free there but not here, so the note gives what was sent, not what is left.
+  const connect = server.connect.bind(server);
+  server.connect = (transport) => {
+    const before = transport.onmessage;
+    transport.onmessage = (message, extra) => { if ("method" in message && message.method === "tools/call") { asked++; countLeft(); } before?.(message, extra); };
+    return connect(transport);
+  };
+  // a pairing has limits of its own and no run to end
+  const callsNote = () => {
+    const text = access ? "" : callsSentNote(asked, maxCalls);
+    return text ? [{ type: "text" as const, text }] : [];
+  };
   for (const name of registeredTools(ctx.config)) {
     const handler = handlers[name] as (c: ToolContext, i: unknown) => Promise<unknown>;
     const description = access && name === "view_frame"
       ? "Pass frameIds for up to 3 frames on this canvas. For a site pass its owner frame alone to see the first screen of the revision this pairing wrote. For one motion frame pass timesMs. Skipped frames were not seen."
       : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : toolDescription(ctx, name);
     server.registerTool(name, { description, inputSchema: AGENT_TOOL_INPUTS[name] }, async (input: unknown, extra: { signal: AbortSignal }) => {
-      if (++calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
+      calls++; countLeft();
+      if (calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
       let entered = false;
       try {
         access?.authorize();
@@ -69,9 +91,9 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
         }
         if (out instanceof ImageResult) {
           if (name === "view_items" || name === "view_frame") recordImageReceipts(out.images, RECEIPTS_MAX);
-          return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
+          return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })), ...callsNote()] };
         }
-        return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };
+        return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }, ...callsNote()] };
       } catch (err) {
         // the chat run log sees only this text (through the CLI), so the code and status travel in it
         const why = err instanceof ToolError ? err.message : "tool failed";

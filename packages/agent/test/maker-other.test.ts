@@ -1,9 +1,12 @@
 import { addText, createCanvasDoc, createFrame, frameChildren, get, listFrames, LOCAL, makeFrames, setFrameMake, setLocked } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOLS_PENDING, APP_MAKER_TOOL_INPUTS, MAKER_RUN_CAPS } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOLS_PENDING, APP_MAKER_TOOL_INPUTS, MAKER_RUN_CAPS, describeFailure } from "@stash/schema";
 import { describe, expect, it } from "vitest";
+import { failureOf } from "../src/errors";
 import { REF_CARD_GAP, REF_CARD_W } from "../src/maker/app";
 import { applyPlan } from "../src/maker/brand";
+import { takeMakerBudget } from "../src/maker/http";
 import { handlers as webH } from "../src/maker/web";
+import { descriptions as libraryDescriptions } from "../src/maker/library";
 import { toolsForScope } from "../src/mcp-main";
 import { TOOL_HANDLERS as H } from "../src/tools";
 import { MAKE_D as MAKE, MAKE_E, makeTestCtx, parseUntrusted as parse, type RouteFn } from "./helpers";
@@ -146,7 +149,17 @@ describe("library and web maker tools", () => {
     await expect(H.export_frame(eFail.ctx, { frameId: id, format: "png" })).rejects.toThrow(/Chromium/);
     expect(eFail.ctx.budget.maker?.exports).toBe(0);
     for (let i = 1; i < MAKER_RUN_CAPS.exports; i++) await H.export_frame(e1.ctx, { frameId: id, format: "png" });
-    await expect(H.export_frame(e1.ctx, { frameId: id, format: "png" })).rejects.toThrow(/exports limit/);
+    // saving counts against the same limit, so both refusals name it and say it lasts for the run
+    for (const refused of [H.export_frame(e1.ctx, { frameId: id, format: "png" }), H.save_make(e1.ctx, { frameId: id })])
+      await expect(refused).rejects.toThrow(/^this run has used its exports limit \(6, shared by export_frame and save_make\)\. The limit is for the whole run, so do not send this again;/);
+    expect(describeFailure("save_make", failureOf(await H.save_make(e1.ctx, { frameId: id }).catch((e: unknown) => e))).code).toBe("run_limit");
+    // part of a limit left is said as that, and an outside agent's units may come back, so it is never told to give up
+    const some = mkCtx(createCanvasDoc()).ctx; some.budget.maker = { nodes: MAKER_RUN_CAPS.nodes - 1 };
+    expect(() => takeMakerBudget(some, "nodes", 2)).toThrow(`this run has 1 of its ${MAKER_RUN_CAPS.nodes} nodes left; this call needs 2`);
+    some.budget.maker.nodes = MAKER_RUN_CAPS.nodes; some.config.outsideAgent = true;
+    expect(() => takeMakerBudget(some, "nodes", 2)).toThrow(/^this run has used its nodes limit \(400\)$/);
+    expect(failureOf((() => { try { takeMakerBudget(some, "nodes", 2); } catch (e) { return e; } })())).toMatchObject({ code: "run_limit" });
+    for (const tool of ["export_frame", "save_make"] as const) expect(libraryDescriptions[tool]).toContain("export_frame and save_make share 6 calls per run; a failed one does not count.");
 
     const uDoc = createCanvasDoc(), uId = createFrame(uDoc, { makeType: "ad", width: 1080, height: 1350, x: 0, y: 0, name: "U" }, LOCAL);
     await expect(H.export_frame(mkCtx(uDoc).ctx, { frameId: uId, format: "png" })).rejects.toThrow(/not selected/);

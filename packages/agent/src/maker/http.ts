@@ -2,8 +2,8 @@ import { agentEditRefusal, findFreeCentre, frameChildIds, get, getFrame, isSiteP
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type Make, type MakeType, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
-import { ToolError } from "../errors";
-import { isOwnerAutonomous } from "../room";
+import { ToolError, webRefusal } from "../errors";
+import { isOutsideAgent, isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
 import { writeMark, writtenByOthers } from "../write-marks";
 
@@ -175,9 +175,20 @@ export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly stri
   const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
 }
+/**
+ * Why a call over a limit is refused. In a chat run the limit lasts for the whole run, and the refusal says so: agents
+ * sent the same call again, four times in one run. An outside agent is not told that: a pairing's units come back.
+ */
+export function runLimitProblem(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n: number, unit?: string): ToolError {
+  const cap = MAKER_RUN_CAPS[key], left = cap - (ctx.budget.maker?.[key] ?? 0);
+  const why = left > 0 ? `this run has ${left} of its ${cap} ${key} left; ${unit ? `send at most ${left} ${unit}` : `this call needs ${n}`}`
+    : `this run has used its ${key} limit (${cap}${key === "exports" ? ", shared by export_frame and save_make" : ""})${isOutsideAgent(ctx) ? ""
+      : ". The limit is for the whole run, so do not send this again; go on without it and tell the user what is left undone"}`;
+  return new ToolError(why, { failure: { code: "run_limit" } });
+}
 export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
   const used = (ctx.budget.maker ??= {}), next = (used[key] ?? 0) + n;
-  if (next > MAKER_RUN_CAPS[key]) throw new ToolError(`this run has used its ${key} limit (${MAKER_RUN_CAPS[key]})`);
+  if (next > MAKER_RUN_CAPS[key]) throw runLimitProblem(ctx, key, n);
   used[key] = next;
 }
 export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
@@ -190,8 +201,8 @@ export async function apiFetch(ctx: ToolContext, path: string, init?: RequestIni
 async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code: typeof body?.code === "string" ? body.code : undefined, status: res.status } });
+    const { message: msg, code } = webRefusal(body, res.status);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg, { failure: { code, status: res.status } });
   }
   return { body: body as T, status: res.status };
 }

@@ -10,16 +10,18 @@ import { configDefaults, defineConfig } from "vitest/config";
 const testData = join(process.env.STASH_DB ? dirname(process.env.STASH_DB) : tmpdir(), `stash-vitest-${process.pid}`);
 mkdirSync(join(testData, "store"), { recursive: true });
 
+const list = (name: string) => readFileSync(fileURLToPath(new URL(`../../tools/ci/${name}`, import.meta.url)), "utf8").split("\n").filter(Boolean);
 // CI has no stash-library-data (third-party media, never in the repo): STASH_CI_NO_LIBRARY=1 leaves out the test
-// files that load it. The list is tools/ci/needs-library-web.txt. Local `pnpm check` runs them all.
-const needsLibrary = process.env.STASH_CI_NO_LIBRARY === "1"
-  ? readFileSync(fileURLToPath(new URL("../../tools/ci/needs-library-web.txt", import.meta.url)), "utf8").split("\n").filter(Boolean)
-  : [];
+// files that load it. tools/check.sh then runs those in stand-in-library-web.txt by themselves on an invented library
+// (STASH_CI_STAND_IN=1). Those in needs-library-web.txt need the real one. Local `pnpm check` runs them all.
+const standIn = list("stand-in-library-web.txt");
+const onlyStandIn = process.env.STASH_CI_STAND_IN === "1";
+const needsLibrary = process.env.STASH_CI_NO_LIBRARY === "1" ? [...list("needs-library-web.txt"), ...(onlyStandIn ? [] : standIn)] : [];
 // Tests that need the Mac (Homebrew ffmpeg, the login Keychain, the local browser render) run on macOS only. The list
 // is tools/ci/mac-only-web.txt.
 const macOnly = process.platform === "darwin"
   ? []
-  : readFileSync(fileURLToPath(new URL("../../tools/ci/mac-only-web.txt", import.meta.url)), "utf8").split("\n").filter(Boolean);
+  : list("mac-only-web.txt");
 
 export default defineConfig({
   plugins: [react()],
@@ -31,7 +33,7 @@ export default defineConfig({
     // A setup hook may queue for one of six fixture sync ports (TEST_PORT_WAIT_MS, 90 s, in apps/sync/test/fixture.ts).
     // The budget sits above that wait, so a busy machine means a slower run and not a failed file.
     hookTimeout: 120_000,
-    include: ["test/**/*.test.{ts,tsx}"],
+    include: onlyStandIn ? standIn : ["test/**/*.test.{ts,tsx}"],
     exclude: [...configDefaults.exclude, ...needsLibrary, ...macOnly],
     // Agent layer: tests never spend. Mock image provider, no daily headroom surprises, and no real `claude` binary
     // (agent tests point STASH_CLAUDE_BIN at a fake script of their own).

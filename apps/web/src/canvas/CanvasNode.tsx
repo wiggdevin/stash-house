@@ -61,7 +61,7 @@ export const CanvasNode = memo(function CanvasNode({ node, zoom, selected, handl
       className={`${node.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-300`}
       style={{ left: node.left - w / 2, top: node.top - h / 2, width: w, height: h, transform: node.angle ? `rotate(${node.angle}deg)` : undefined, cursor: node.locked ? "default" : "grab" }}>
       {showCaption && (
-        <div data-testid={`canvas-node-caption-${node.id}`} aria-hidden className={"pointer-events-none absolute bottom-full left-0 truncate pb-1.5 text-xs leading-none " + (selected ? "text-white" : "text-muted-foreground")}
+        <div data-testid={`canvas-node-caption-${node.id}`} aria-hidden className={"absolute bottom-full left-0 truncate pb-1.5 text-xs leading-none " + (node.locked ? "cursor-default " : "cursor-grab ") + (selected ? "text-white" : "text-muted-foreground")}
           style={{ width: screenWidth, transform: `scale(${1 / zoom})`, transformOrigin: "bottom left" }}>
           {part ? [part.kind, custom ?? part.detail, node.detachedFrom && "(detached)"].filter(Boolean).join(" ") : title}
         </div>

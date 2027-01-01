@@ -9,7 +9,7 @@ import { trayLibraryId } from "@/genui/lib/tray/source";
 export type TurnPart =
   | { kind: "text"; text: string; open: boolean }
   | { kind: "tool"; callId: string; name: UiToolName; status: "running" | "ok" | "error"; summary: string; error: string | null; items?: readonly ToolResultItem[]; motionRender?: MotionRenderRef; research?: ResearchPart }
-  | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
+  | { kind: "estimate"; callId: string; started?: true; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
   | { kind: "generation"; job: GenJob } | { kind: "panel"; libraryId: string; version: number; source: string };
 /** Typed results of a successful research_web call. Older summary-only turns have no such key and are never refetched. */
 export interface ResearchPart { results: ResearchResultItem[]; warnings: string[] }
@@ -155,7 +155,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, parts: upsertPart(parts, (p) => p.kind === "tool" && p.callId === e.callId, { kind: "tool", callId: e.callId, name: e.name, status: e.ok ? "ok" : "error", summary: e.summary, error: e.error, ...(e.items?.length ? { items: e.items } : {}), ...(e.ok && e.name === "render_motion" && e.motionRender ? { motionRender: e.motionRender } : {}), ...(research ? { research } : {}) }) };
     }
     case "tool_other": return e.phase === "call" ? turn : { ...turn, parts: upsertPart(parts, (p) => p.kind === "tool" && p.callId === e.callId, { kind: "tool", callId: e.callId, name: OTHER_TOOL, status: e.ok === false ? "error" : "ok", summary: `Used a tool (${e.name})${e.summary ? `: ${e.summary}` : ""}`, error: null }) };
-    case "estimate": return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate, ...(e.request ? { request: e.request } : {}), ...(e.frameRequest ? { frameRequest: e.frameRequest } : {}) }] };
+    case "estimate": return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, ...(e.started ? { started: true as const } : {}), estimate: e.estimate, ...(e.request ? { request: e.request } : {}), ...(e.frameRequest ? { frameRequest: e.frameRequest } : {}) }] };
     case "generation": return { ...turn, parts: upsertPart(parts, (p) => p.kind === "generation" && p.job.id === e.job.id, { kind: "generation", job: e.job }) };
     case "panel": {
       const panel: TurnPart = { kind: "panel", libraryId: e.libraryId, version: e.version, source: e.source };

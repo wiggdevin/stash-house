@@ -18,6 +18,7 @@ import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/g
 import { findSummary } from "@/library/server/catalog";
 import { motionOutput } from "@/maker/motion/server/output";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
+import { asksAnotherAngle, startAnotherAngle } from "./angle";
 import { buildAwareness, readCanvasSnap, siteReadGrants, type Awareness, type CanvasSnap } from "./awareness";
 import { serverSyncUrl } from "./canvas-peer";
 import { agentServerConfig } from "./config";
@@ -32,7 +33,7 @@ import { makeMark, SITE_MAKE_TOOLS } from "@/lib/make-mark";
 import { readLastBuilt, type LastBuilt } from "./last-built";
 import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
-import { RECENT_LOOKS_RULE, recentLooks, type RecentLooks } from "./recent-looks";
+import { asksNewSite, RECENT_LOOKS_RULE, RECENT_PICTURES_RULE, recentLooks, recentPictures, REFERENCES_RULE, type RecentLooks } from "./recent-looks";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
 import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, processStartTime, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
@@ -46,7 +47,7 @@ interface SeatRun extends LoopSeatSetting { rounds: number; ownFrames: string[];
 interface PromptData {
   inspiration?: Inspiration["digest"]; lastBuilt?: LastBuilt | null; recap?: { role: "user" | "assistant"; text: string }[];
   refs?: RefsPrompt | null; cutOff?: boolean; interrupted?: boolean; awareness?: Awareness;
-  loop?: { seat: number; round: number; rounds: number; yourFrames: string[]; peers: LoopPeer[] }; recentLooks?: RecentLooks | null;
+  loop?: { seat: number; round: number; rounds: number; yourFrames: string[]; peers: LoopPeer[] }; recentLooks?: RecentLooks | null; recentPictures?: readonly string[];
 }
 type ItemResolver = (itemId: string) => { title: string; cover: MediaRef | null } | null;
 type ErrorEvent = Extract<ChatEvent, { type: "error" }>;
@@ -160,6 +161,7 @@ export function generationOptionsRule(): string {
     const parts = [m.resolution && `resolution ${m.resolution.values.join("/")}`, m.quality && `quality ${m.quality.values.join("/")}`, m.modes.length < 2 && `${m.modes[0]} only`].filter(Boolean);
     return `${m.id} (${m.label}${parts.length ? `; ${parts.join("; ")}` : ""})`;
   });
+  if (table.provider === "codex") return `Image models: ${models.join(", ")}. Uses the ChatGPT subscription. Use the default model ${table.defaults.generate} and omit resolution and quality. For another angle or a revision, call estimate_generation in remix mode with the referenced image as a source. Use the named or selected image first. For "that last shot", verify the latest successful result in this conversation against the canvas. If unclear, ask which image to use. Preserve the subject, setting, lighting and landmarks unless asked to change them. For multiple views of one scene, use the same reference for each view. If it does not exist yet, have the user run the establishing shot first. Never substitute a text-only generation for a missing reference.`;
   return `Image models: ${models.join(", ")}. Default: ${table.defaults.generate}. Pass model, resolution and quality to estimate_generation only from this list. Use the default model and level unless the user names one. Never quote a price from memory, and call a choice the cheapest only after comparing live estimates.`;
 }
 
@@ -201,6 +203,12 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
     ...(req.attachments?.length ? [ATTACHMENT_RULE] : []),
     ...(hasRefs ? [REFS_RULE] : []),
     "`context.picks` lists items the user picked in the tray, each with a role: use `background` picks as a frame's background layer and `component` picks as layers or references inside it.\n`context.siteSelection`, when present, is the site element the user clicked in a site preview (makeId, rev, page, stashId). When his message asks to change \"this\" text, link or alt text, call edit_site with that makeId, rev and stashId; for a structural change around it, use read_site and change_site on the selected site frame.",
+    ...(req.context.siteSelection?.region || req.context.siteSelection?.device
+      ? ["`context.siteSelection` may include `device` (desktop/tablet/phone) and `region` (document rect, viewport, scrollY, touched sections, overlapping elements from a click-and-drag across an area or seam): for visual, layout, transition, responsive or cross-section changes there, inspect with read_site/view_frame and update with change_site on the selected site frame."]
+      : []),
+    ...(req.context.annotations?.length
+      ? ["`context.annotations` lists numbered canvas click/drag notes (each with `note`, `world` coordinates, optional `frameId`/`makeType`/`makeId`, frame-local `local` coordinates, and intersecting `nodeIds`/`layerIds`): inspect the annotated frames or regions (view_frame/read_site/get_canvas) and apply every numbered note in order, reporting each change by number."]
+      : []),
     vision
       ? "Before you answer a question about the references, or design, generate or remix from them, call view_items on the relevant ones and look at the images. Name the references you used in your reply."
       : "This model cannot see images here and has no view_items tool. Answer from the inspiration digest, get_item and get_canvas (titles, tags, colours, typefaces), say that you answered from those and not from the images, and name the references you used.",
@@ -258,7 +266,7 @@ export function intentRules(req: ChatRequest, vision = true, panels = true, _aut
       "Fonts on a built site: find font-family items with search_library (kind font-family) or the user's selection, then send a fonts op with their ids in role order (display, body, extra), plus class ops (font-display, font-sans, font-f1..font-f3) where an element must use another stack, all in the same change_site call. An explicit font-serif or font-mono on a target (any variant) keeps that stack: replace it too.",
       "Images on a built site: use only fitting, rights-appropriate library or user-store items (search_library or the user's selection), never a remote URL. A media op only swaps the source of an image that is already there. To add an image where there is none, or to change the layout around one (a two-column hero, say), make one section op rebuilt from a complete detail read of that section, keeping its other copy, links and alt text as read; if the read is truncated, read narrower first; if it is still truncated or anything is clipped, say so instead. If no fitting image exists, still make the layout change the user asked for and report the image as blocked; never pass off a placeholder or a gradient as the image.",
     ] : []),
-    "When a build needs images, use fitting items from the inspiration or the library (search_library finds them; items it returns may go into a site on any canvas) before falling back to gradients or flat colour, and say in your reply which you used.",
+    "When a build needs images, use fitting items from the inspiration first, then the library (search_library finds them; items it returns may go into a site on any canvas), and only then gradients or flat colour. Say in your reply which you used.",
     `There is no AI video generator: you cannot generate new video. ${
       avail.has("make_clip") || avail.has("render_motion")
         ? [avail.has("make_clip") && "make_clip cuts a short clip from images and videos already in the library.", avail.has("render_motion") && "render_motion renders a motion frame on this canvas to MP4."].filter(Boolean).join(" ")
@@ -295,7 +303,7 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
     } : {}),
     ...(data.inspiration ? { inspiration: data.inspiration } : {}), ...(data.lastBuilt ? { lastBuilt: data.lastBuilt } : {}),
     ...(data.recap?.length ? { recap: data.recap } : {}), ...(data.refs?.items.length ? { refs: data.refs } : {}), ...(data.loop ? { loop: data.loop } : {}),
-    ...(data.recentLooks ? { recentLooks: data.recentLooks } : {}),
+    ...(data.recentLooks ? { recentLooks: data.recentLooks } : {}), ...(data.recentPictures?.length ? { recentPictures: data.recentPictures } : {}),
   };
   const esc = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
   const aware = data.awareness ? Object.fromEntries(Object.entries(data.awareness).filter(([, v]) => v !== undefined)) : {};
@@ -308,7 +316,7 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
 
 function mcpSettings(
   req: ChatRequest,
-  o: { apiBase: string; runId: string; allowGeneration: boolean; autonomous?: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; seat?: LoopSeatSetting; pidFile?: string },
+  o: { apiBase: string; runId: string; allowGeneration: boolean; autonomous?: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; references?: readonly string[]; seat?: LoopSeatSetting; pidFile?: string },
 ): Record<string, string> {
   return {
     ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
@@ -319,6 +327,7 @@ function mcpSettings(
     STASH_AGENT_MAX_GENERATE: String(AGENT_MAX_GENERATIONS_PER_RUN), STASH_AGENT_MAX_REMOVE: String(AGENT_MAX_REMOVALS_PER_RUN),
     STASH_AGENT_TOOLS: [...o.tools].join(","), STASH_AGENT_MAX_CALLS: String(AGENT_MAX_TOOL_CALLS),
     ...(o.credentialPath ? { STASH_AGENT_AUTH_MODE: "google", STASH_AGENT_CREDENTIAL_FILE: o.credentialPath } : o.grantFrameIds?.length ? { STASH_AGENT_FRAME_GRANTS: JSON.stringify(o.grantFrameIds) } : {}),
+    ...(o.references?.length ? { STASH_AGENT_REFERENCES: JSON.stringify(o.references) } : {}),
     ...(o.fenceFrameId ? { STASH_AGENT_FENCE_FRAME: o.fenceFrameId } : {}),
     ...(o.seat ? { STASH_AGENT_SEAT: JSON.stringify(o.seat), ...(o.pidFile ? { STASH_AGENT_PIDFILE: o.pidFile } : {}) } : {}),
   };
@@ -394,7 +403,7 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   update_card: cardChanged, set_card_row: cardChanged, add_card_row: "row added",
   remove_card_row: (d) => (d.removed === true ? "row removed" : "row already gone"),
   explode_node: (d) => `${arrLen(d.partNodeIds)} part nodes`,
-  estimate_generation: (d) => `${Number(d.estimate?.credits) || 0} credits${d.estimate?.allowed === false ? " (over the daily cap)" : ""}`,
+  estimate_generation: (d) => d.estimate?.provider === "codex" ? "ChatGPT subscription" : `${Number(d.estimate?.credits) || 0} credits${d.estimate?.allowed === false ? " (over the daily cap)" : ""}`,
   generate_image: genSummary, remix_image: genSummary, get_generation: genSummary,
   search_web_references: (d) => `${arrLen(d.results)} web references, set ${typeof d.setId === "string" && /^wr_[0-9a-f]{16}$/.test(d.setId) ? d.setId : "?"}`,
   build_site: siteSummary(true), change_site: siteSummary(true), edit_site: siteSummary(false), rebuild_site_section: siteSummary(false),
@@ -457,8 +466,8 @@ export function researchPayloadOf(text: string): ResearchToolPayload | null {
   return results.length || warnings.length ? { results, warnings } : null;
 }
 
-/** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds). */
-const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "create_item", "save_web_asset"]);
+/** Tools whose result items the makers may then draw from locally (LiveRun.siteSourceItemIds): what the agent was shown, by search, board or a look, and what it made or saved. */
+const LOCAL_SOURCE_TOOLS: ReadonlySet<string> = new Set(["search_library", "get_board", "view_items", "create_item", "save_web_asset"]);
 /** The most items one search shows the agent. The chat's own card stops at TOOL_RESULT_ITEMS_MAX, but the agent may use any it was shown. */
 const SEARCH_ITEMS_MAX = 50;
 
@@ -973,17 +982,25 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
-    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's.
-    const newSite = skills.includes("website") && !skills.includes("remix") && !lastBuilt && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
-    let looks: RecentLooks | null = null;
-    if (newSite) safe(() => { looks = recentLooks(storeScope); }, "recent looks failed");
+    // One new angle of one picture, asked for outright, needs no agent: the message is the approval.
+    if (!google && !seat && !fence && !kind && asksAnotherAngle(req)) return runAngle();
+
+    // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's
+    // unless it is to come from the references.
+    const newSite = asksNewSite(req.message, skills, !!lastBuilt) && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
+    let looks: RecentLooks | null = null, usedPictures: string[] = [];
+    if (newSite) safe(() => { looks = recentLooks(storeScope); usedPictures = recentPictures(storeScope); }, "recent looks failed");
+
+    // The build is held to the canvas references only when nothing else was handed over with the message.
+    const buildFrom = newSite && inspiration.digest?.source === "canvas" && !req.attachments?.length && !req.pickedRefs?.length && !req.context.itemIds.length
+      ? [...inspiration.digest.items, ...(inspiration.digest.more ?? [])].map((x) => x.id) : [];
 
     const recap = recapOf(earlier), refs = refsPrompt(refSnapshot, (id) => storeResolver(id, store.store), { picked: req.pickedRefs, message: req.message });
     const last = history.at(-1), cutOffBefore = !!last && last.role === "assistant" && last.events.some((e) => e.type === "error" && e.code === "timeout");
     // A reply that a stop or restart cut off; not one still being written by another live run of this conversation.
     const interruptedBefore = !cutOffBefore && !!last && wasCutOff(last) && ![...g.runs.values()].some((r) => r.replyId === last.id);
     let prepared: DriverRun;
-    const skillRules = skillBlock(skills, allowed), withSkills = (rules: string) => [rules, ...(skillRules ? [skillRules] : []), ...(looks ? [RECENT_LOOKS_RULE] : [])].join("\n");
+    const skillRules = skillBlock(skills, allowed), withSkills = (rules: string) => [rules, ...(skillRules ? [skillRules] : []), ...(looks ? [RECENT_LOOKS_RULE] : []), ...(usedPictures.length ? [RECENT_PICTURES_RULE] : []), ...(newSite && inspiration.digest?.items.length ? [REFERENCES_RULE] : [])].join("\n");
     try {
       const workRoot = assertOutsideDataHome(join(/*turbopackIgnore: true*/ dirname(defaultStorePath()), "agent-work"), "agent work folder");
       mkdirSync(workRoot, { recursive: true }); assertOutsideDataHome(workRoot, "agent work folder");
@@ -991,10 +1008,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         model, resume,
         system: withSkills(seat ? `${systemRules(req, allowGeneration, entry.vision, !!refs, false, false, allowed)}\n${seatRules(seat, allowed, !!attachments.length)}`
           : `${fence ? fencedRules(req, fence, allowed, !!refs) : systemRules(req, allowGeneration, entry.vision, !!refs, panels, autonomous, allowed)}\n${frictionInstructions}`),
-        prompt: buildPrompt(req, { awareness, recentLooks: looks, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
+        prompt: buildPrompt(req, { awareness, recentLooks: looks, recentPictures: usedPictures, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
-          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
+          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, references: buildFrom, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
         },
         workRoot, conversationId, allowed, own, stopped: () => finished,
       };
@@ -1009,6 +1026,17 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     disposeDriver = prepared.dispose;
     if (checkAuthority()) launch(prepared);
   })().catch(() => { log("run setup failed"); stop("agent_error", "The agent could not start."); });
+
+  async function runAngle() {
+    const out = await startAnotherAngle(storeScope, req, history, () => finished);
+    // Stopped after the job was accepted: it still runs, so the stored reply keeps its card.
+    if (finished) { if (out && "event" in out && out.event) saveReply(visibleText(), [...stored.filter((e) => e.type !== "error"), out.event, ...stored.filter((e) => e.type === "error")]); return; }
+    if (!out) return;
+    if ("error" in out) return stop("agent_error", out.error);
+    if (out.event) live.push(out.event);
+    lastText = out.say; emit({ type: "text", text: out.say });
+    finish({ type: "done", conversationId, answer: out.say }); cleanup();
+  }
 
   function launch(run: DriverRun) {
     const { launch: l, handle } = run, attemptSink: Sink = { ...sink };

@@ -31,7 +31,7 @@ function transition(s: DockState, e: DockEvent): DockState {
   }
 }
 
-export type FocusTarget = "composer" | "expand" | "capsule" | "open" | "stop" | "view" | "blur" | null;
+export type FocusTarget = "composer" | "tools" | "expand" | "capsule" | "open" | "stop" | "view" | "blur" | null;
 export const focusTarget = (prev: DockState, next: DockState, e: DockEvent, hasOpen = true): FocusTarget =>
   e.type === "esc" && prev.pinned ? "blur" : prev.view === next.view && prev.pinned === next.pinned ? null
   : next.view === "working" ? (hasOpen ? "open" : "stop") : next.view === "rest" ? "capsule" : next.view === "done" ? (prev.view === "working" ? "view" : null) : "composer";

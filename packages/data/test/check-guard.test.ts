@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 let T = "";
@@ -33,6 +33,10 @@ beforeAll(() => {
   writeFileSync(join(T, "bin/pnpm"), "#!/bin/sh\necho PASSED-GUARD\nexit 7\n", { mode: 0o755 });
 });
 afterAll(() => { if (T) rmSync(T, { recursive: true, force: true }); });
+
+// Every test here starts real scripts, up to dozens each: 1 to 2 s alone, but over 25 s when all packages start their
+// tests at once on a busy Mac. The limit only has to end a hang.
+vi.setConfig({ testTimeout: 120_000 });
 
 describe("tools/check.sh live data guard", () => {
   it("allows safe temp paths and redacted/nonexistent live paths while refusing live/symlink/worktree/loop paths", () => {
@@ -77,7 +81,7 @@ describe("tools/check.sh live data guard", () => {
     const git = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "init.defaultBranch=main", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: T } }).status).toBe(0);
     git("-C", main, "init", "-q"); git("-C", main, "add", "tools"); git("-C", main, "commit", "-qm", "init"); git("-C", main, "worktree", "add", "-q", join(T, "wt"));
     refused(run(join(T, "wt/tools/check.sh"), { ...safe(), db: join(main, "data/stash.db") }), /live data\/ folder \(.*\/main\/data\)/);
-  }, 20_000); // Starts the real script many times. CI takes 3 to 5 s.
+  });
 
   it("protects the separate service checkout from the public clone, including links", () => {
     const dir = fakeRepo(join(T, "public"), null);

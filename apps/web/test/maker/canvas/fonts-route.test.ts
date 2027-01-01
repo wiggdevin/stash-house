@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { FontsResponseSchema, type StashItem } from "@stash/schema";
 import { dataHome } from "@stash/data";
 import { GET } from "@/app/api/fonts/route";
-import { fontFacesFor, labelWeight } from "@/maker-canvas/font-faces";
+import { fontFacesFor } from "@/maker-canvas/font-faces";
+import { fontLabelWeight } from "@stash/schema";
 import { fontFaceRules } from "@/maker/node-css";
 
 describe("GET /api/fonts & fontFacesFor", () => {
@@ -41,6 +42,6 @@ describe("GET /api/fonts & fontFacesFor", () => {
       { itemId: "font/x y", family: "stash-font-font_x_y", url: "/media/library/f/x%5Bwght%5D.woff2", weight: "100 900", style: "normal" },
       { itemId: "font/x y", family: "stash-font-font_x_y", url: "/media/library/f/x-sbi.otf", weight: "600", style: "italic" },
     ]);
-    expect([labelWeight("Regular"), labelWeight("Extra Light")]).toEqual([400, 200]);
+    expect([fontLabelWeight("Regular"), fontLabelWeight("Extra Light")]).toEqual([400, 200]);
   });
 });

@@ -1,4 +1,4 @@
-import { getFrame, listItemNodes, root } from "@stash/doc";
+import { getFrame, listFrames, listItemNodes, root } from "@stash/doc";
 import type { ToolContext } from "./tools";
 
 const NOT_VIEWED_MAX = 24;
@@ -34,6 +34,26 @@ export function resolvedSelection(ctx: ToolContext, refresh = false): { ids: str
     ctx.budget.selection = { ids, unreadable: all.length - ids.length };
   }
   return ctx.budget.selection;
+}
+
+/** Whether the message came with no selection at all: a selected frame, or a picture still being made, is one. */
+export const nothingSelected = ({ config: { context: c } }: ToolContext): boolean => !c.selectedNodeIds?.length && !c.itemIds?.length && !c.picks?.length;
+
+/** The finished items on the canvas, frame pictures and films included: what a selection of everything would resolve to. */
+export function canvasItemIds(doc: NonNullable<ToolContext["canvas"]>): Set<string> {
+  const ids = new Set(listItemNodes(doc).filter(finished).map((n) => n.itemId)), frames = new Set(listFrames(doc).map((f) => f.id));
+  // One pass over the layers: asking each frame for its own reads the whole canvas once per frame.
+  root(doc, "artboards").forEach((v) => {
+    const n = (v as { toJSON?(): Record<string, unknown> }).toJSON?.();
+    if (n?.type === "layer" && typeof n.itemId === "string" && (n.mediaKind === "image" || n.mediaKind === "video") && finished(n) && typeof n.parentId === "string" && frames.has(n.parentId)) ids.add(n.itemId);
+  });
+  return ids;
+}
+
+/** Adds what has become readable since, at the end: get_selection pages through this list by offset, so nothing in it moves. */
+export function addFinished(ctx: ToolContext): void {
+  const { ids } = resolvedSelection(ctx), now = resolvedSelection(ctx, true);
+  now.ids = [...new Set([...ids, ...now.ids])];
 }
 
 export const notViewed = (ctx: ToolContext): string[] =>

@@ -221,6 +221,7 @@ describe("left rail & More menu", () => {
     expect(inputs()).toHaveLength(0);
     fireEvent.click(within(await screen.findByTestId("agent-pill")).getByTestId("agent-dock-toggle"));
     await waitFor(() => expect(inputs()).toHaveLength(1));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="agent-tools-toggle"]')!);
     fireEvent.click(document.querySelector<HTMLElement>('[data-testid="agent-image-toggle"]')!);
     await waitFor(() => expect(screen.getByTestId("prompt-input")).toBeTruthy());
     expect(new Set(inputs().map((el) => el.closest("[data-agent-dock-root]"))).size).toBe(1);
@@ -310,7 +311,9 @@ describe("rail geometry, dock clearance & phone regression", () => {
     mountMeasured();
     const group = screen.getByTestId("canvas-navigation");
     const back = within(group).getByRole("link", { name: "Back to library" });
-    expect([back.textContent, back.getAttribute("href"), within(group).getByRole("link", { name: "Canvases" }).getAttribute("href"), group.style.left]).toEqual(["Back", "/", "/canvas", pos === "left" ? "64px" : "12px"]);
+    expect([back.textContent, back.getAttribute("href"), group.style.left]).toEqual(["Back", "/", pos === "left" ? "64px" : "12px"]);
+    expect(within(group).queryByRole("link", { name: "Canvases" })).toBeNull();
+    if (pos !== "collapsed") expect(within(rail()).getByRole("link", { name: "Canvases" }).getAttribute("href")).toBe("/canvas");
     if (pos !== "bottom") expect(group.contains(screen.getByTestId("canvas-rail-toggle"))).toBe(true);
   });
 
@@ -324,7 +327,7 @@ describe("rail geometry, dock clearance & phone regression", () => {
     try {
       const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
       const current = { url: location.href, index: previous ? 1 : 0 };
-      vi.stubGlobal("navigation", { currentEntry: current, entries: () => (previous ? [{ url: new URL(previous, location.href).href }, current] : [current]) });
+      vi.stubGlobal("navigation", Object.assign(new EventTarget(), { currentEntry: current, entries: () => (previous ? [{ url: new URL(previous, location.href).href }, current] : [current]) }));
       mountMeasured();
       const back = screen.getByRole("link", { name: "Back to library" });
       expect([back.getAttribute("href"), screen.getByRole("link", { name: "Canvases" }).getAttribute("href")]).toEqual(["/w/team", "/w/team/canvas"]);
@@ -448,5 +451,54 @@ describe("rail geometry, dock clearance & phone regression", () => {
     expect(frameChildren(d2, fid)).toHaveLength(2);
     click("canvas-tool-delete");
     expect(frameChildren(d2, fid).map((n) => n.id)).toEqual([img]);
+  });
+
+  it("supports scrubbing zoom %, docking the rail to all 4 edges with drag offset, and priority-ordered Add menu", () => {
+    vi.stubGlobal("innerWidth", 1440); vi.stubGlobal("innerHeight", 900);
+    mountMeasured();
+    const zoomBtn = screen.getByTestId("canvas-tool-zoom");
+    const initialZoom = viewport().zoom;
+    fireEvent.pointerDown(zoomBtn, { button: 0, pointerId: 1, clientX: 30, clientY: 200 });
+    fireEvent.pointerMove(zoomBtn, { button: 0, pointerId: 1, clientX: 30, clientY: 280 });
+    fireEvent.pointerUp(zoomBtn, { button: 0, pointerId: 1, clientX: 30, clientY: 280 });
+    expect(viewport().zoom).toBeGreaterThan(initialZoom);
+    const zoomedIn = viewport().zoom;
+    fireEvent.pointerDown(zoomBtn, { button: 0, pointerId: 2, clientX: 30, clientY: 200 });
+    fireEvent.pointerMove(zoomBtn, { button: 0, pointerId: 2, clientX: 30, clientY: 100 });
+    fireEvent.pointerUp(zoomBtn, { button: 0, pointerId: 2, clientX: 30, clientY: 100 });
+    expect(viewport().zoom).toBeLessThan(zoomedIn);
+
+    // Dock to top and right via settings and verify orientation
+    click("canvas-tool-settings");
+    click("canvas-tool-rail-top");
+    expect([rail().dataset.position, screen.getByTestId("canvas-toolbar").getAttribute("aria-orientation")]).toEqual(["top", "horizontal"]);
+    click("canvas-tool-settings");
+    click("canvas-tool-rail-right");
+    expect([rail().dataset.position, screen.getByTestId("canvas-toolbar").getAttribute("aria-orientation")]).toEqual(["right", "vertical"]);
+
+    // Drag rail handle to bottom edge with custom horizontal offset
+    const handle = screen.getByTestId("canvas-rail-drag");
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 1410, clientY: 200 });
+    fireEvent.pointerMove(handle, { button: 0, pointerId: 3, clientX: 400, clientY: 880 });
+    fireEvent.pointerUp(handle, { button: 0, pointerId: 3, clientX: 400, clientY: 880 });
+    expect(rail().dataset.position).toBe("bottom");
+    expect(localStorage.getItem("stash.canvas.rail")).toBe("bottom");
+    expect(Number(localStorage.getItem("stash.canvas.rail.offset"))).toBeGreaterThanOrEqual(0);
+
+    // Add menu puts Site, Motion, Storyboard first and Clip, Ad at the bottom
+    click("canvas-tool-new-frame");
+    const groups = [...screen.getByTestId("maker-new-frame-menu").querySelectorAll<HTMLElement>('[role="group"]')].map((g) => g.getAttribute("aria-label"));
+    expect(groups.slice(0, 3)).toEqual(["Site", "Motion", "Storyboard"]);
+    expect(groups.slice(-2)).toEqual(["Clip", "Ad"]);
+  });
+
+  it("offsets a right-docked rail beside a side-pinned chat so it stays unobstructed", async () => {
+    renderHost(1440, createCanvasDoc());
+    click("canvas-tool-settings");
+    click("canvas-tool-rail-right");
+    expect([rail().dataset.position, rail().style.right]).toEqual(["right", "0px"]);
+    await pinDock();
+    expect(rail().style.right).toBe(`${PIN}px`);
+    expect(screen.getByTestId("canvas-tool-settings")).toBeTruthy();
   });
 });

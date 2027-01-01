@@ -1,5 +1,5 @@
 import type { FrameNode, NativeNode } from "@stash/schema";
-import type { ComponentType } from "react";
+import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
 
 export type MakerPanelProps = {
@@ -13,6 +13,7 @@ export type MakerOverlayProps = {
   selected: ReadonlySet<string>; zoom: number;
   view?: { left: number; top: number; right: number; bottom: number };
   select?: (ids: string[]) => void; undo?: Y.UndoManager | null;
+  onNodeDown?: (e: ReactPointerEvent, id: string) => void;
 };
 export type MakerOverlay = ComponentType<MakerOverlayProps>;
 export type MakerActResult = { ok: true; status: string } | { ok: false; reason: string };

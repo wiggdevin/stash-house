@@ -1,11 +1,10 @@
-import { FRAME_NO_FILL, mediaUrl, type FontFamilyItem, type FrameNode, type LayerNode, type MediaRef, type NativeNode } from "@stash/schema";
+import { fontFileWeight, FRAME_NO_FILL, mediaUrl, type FontFamilyItem, type FrameNode, type LayerNode, type MediaRef, type NativeNode } from "@stash/schema";
 import { cssFamily, fontFamilyFor, layerSrc, nodeCss, posedNodeCss, type Css } from "@/maker/node-css";
 
 const INTER_FONT_URLS = ["/export/font/inter-latin.woff2", "/export/font/inter-latin-ext.woff2"] as const;
 export const FRAME_PAGE_CSP = "default-src 'none'; img-src 'self' data:; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const UNITLESS = new Set(["opacity", "fontWeight", "lineHeight", "zIndex"]);
 const FORMAT: Record<string, string> = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" };
-const WEIGHTS: [RegExp, number][] = [[/hairline|thin/i, 100], [/extra\s*light|ultra\s*light/i, 200], [/semi\s*bold|demi\s*bold/i, 600], [/extra\s*bold|ultra\s*bold/i, 800], [/light/i, 300], [/medium/i, 500], [/black|heavy/i, 900], [/bold/i, 700]];
 
 export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 export const cssUrl = (url: string) => url.replace(/["'\\\n\r<>()\s]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
@@ -13,9 +12,8 @@ export const styleAttr = (css: Css) => Object.entries(css).map(([k, v]) => `${k.
 export const familyOf = (fontFamily: string): string | null => /^"([^"]+)"/.exec(cssFamily(fontFamily))?.[1] ?? null;
 
 export function fontFaceRules(family: string, item: FontFamilyItem): string {
-  const wght = item.payload.axes.find((a) => a.tag === "wght");
   return item.payload.files.map((f) => {
-    const weight = f.variable ? (wght ? `${Number(wght.min) || 1} ${Number(wght.max) || 1000}` : "1 1000") : String(WEIGHTS.find(([re]) => re.test(f.label))?.[1] ?? 400);
+    const weight = fontFileWeight(f, item.payload.axes);
     return `@font-face{font-family:"${family}";src:url("${cssUrl(mediaUrl(f.media))}") format("${FORMAT[f.format] ?? "truetype"}");font-weight:${weight};font-style:${f.style === "italic" ? "italic" : "normal"};font-display:block;}`;
   }).join("\n");
 }

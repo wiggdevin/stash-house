@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { validateMotionSpec } from "@stash/maker/motion-studio";
-import { MOTION_MODEL_REGISTRY } from "@stash/schema";
+import { applyMotionEdit, readMotionMarkup, validateMotionSpec, type MotionEl, type MotionNode } from "@stash/maker/motion-studio";
+import { MOTION_MODEL_REGISTRY, type MotionStudioScopedPatch, type MotionStudioSpec } from "@stash/schema";
 import { ArrowLeft, ArrowUp, ListChecks, History, Images, RotateCcw, Square, ListTree, Palette, X, SlidersHorizontal, ChevronDown, Undo2 } from "lucide-react";
 import { isInteractionNote } from "@/agent-server/motion/notes";
 import { Button, Field, FilterRow, IconButton, Surface } from "@/ui";
@@ -12,7 +12,8 @@ import { defaultMaker, eligible, Lineup } from "./Lineup";
 import { Export } from "./Export";
 import { Looks } from "./Looks";
 import { Report } from "./Report";
-import { visibility } from "./properties";
+import { isValidMediaFile, visibility } from "./properties";
+import { pathTo } from "./preview";
 import { Stage } from "./Stage";
 import { activity, advance, Seats, type Progress } from "./Progress";
 import { Audit, auditFor } from "./Audit";
@@ -23,6 +24,126 @@ import { RENEW_MS, useProject } from "./useProject";
 type Job = { controller: AbortController; input: RunInput; run?: string; stopping?: boolean };
 // How often in a row a live run may give no event before the page stops asking by itself.
 const FOLLOWS_MAX = 8;
+
+const escHtml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+const escAttr = (s: string) => escHtml(s).replaceAll('"', "&quot;");
+function serializeNode(node: MotionNode): string {
+  if (typeof node === "string") return escHtml(node);
+  const el: MotionEl = node;
+  const attrs = [
+    ...(el.part ? [` data-part="${escAttr(el.part)}"`] : []),
+    ...(el.group ? [` data-group="${escAttr(el.group)}"`] : []),
+    ...(el.slot ? [` data-slot="${escAttr(el.slot)}"`] : []),
+    ...el.attrs.map(([k, v]) => ` ${k}="${escAttr(v)}"`),
+  ].join("");
+  if (el.tag === "img" || el.tag === "br") return `<${el.tag}${attrs}>`;
+  return `<${el.tag}${attrs}>${el.children.map(serializeNode).join("")}</${el.tag}>`;
+}
+function serializeNodes(nodes: readonly MotionNode[]): string {
+  return nodes.map(serializeNode).join("");
+}
+function topNamedParts(nodes: readonly MotionNode[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (typeof n === "string") continue;
+    if (n.part) out.push(n.part);
+    else out.push(...topNamedParts(n.children));
+  }
+  return out;
+}
+function outerShell(nodes: readonly MotionNode[]): MotionNode[] {
+  return nodes.map(n => {
+    if (typeof n === "string") return n;
+    if (n.part) return { tag: "span", part: n.part, attrs: [], children: [] };
+    return { ...n, children: outerShell(n.children) };
+  });
+}
+function findPartNode(nodes: readonly MotionNode[], id: string): MotionEl | undefined {
+  for (const n of nodes) {
+    if (typeof n === "string") continue;
+    if (n.part === id) return n;
+    const found = findPartNode(n.children, id);
+    if (found) return found;
+  }
+  return undefined;
+}
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function diffMap<T>(before: Record<string, T> | undefined, after: Record<string, T> | undefined, gone?: (ref: string) => boolean): Record<string, T | null> | undefined {
+  const out: Record<string, T | null> = {};
+  const a = before ?? {}, b = after ?? {};
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!Object.hasOwn(b, key) && gone?.(key)) continue;
+    if (canonicalJson(a[key]) !== canonicalJson(b[key])) out[key] = Object.hasOwn(b, key) ? b[key]! : null;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+function buildImportPatch(current: MotionStudioSpec, next: MotionStudioSpec): { parts: string[]; patch: MotionStudioScopedPatch } | { error: string } | null {
+  const wholeKeys = ["version", "rebranded", "width", "height", "durationMs", "background", "scenes", "brand", "markers", "interactions", "stillAt", "title", "report"] as const;
+  const diffWhole = wholeKeys.filter(k => canonicalJson(current[k]) !== canonicalJson(next[k]));
+  if (diffWhole.length) return { error: `Import failed. Top-level settings differ (${diffWhole.join(", ")}) and cannot be patched into this version.` };
+  const curAudio = current.slots.filter(s => s.kind === "audio"), nextAudio = next.slots.filter(s => s.kind === "audio");
+  if (canonicalJson(curAudio) !== canonicalJson(nextAudio)) return { error: "Import failed. Audio slots cannot be changed by JSON import." };
+  const curSlots = new Map(current.slots.filter(s => s.kind !== "audio").map(s => [s.id, s]));
+  const nextSlots = new Map(next.slots.filter(s => s.kind !== "audio").map(s => [s.id, s]));
+  const removedSlots = [...curSlots.keys()].filter(sid => !nextSlots.has(sid));
+  if (removedSlots.length) return { error: `Import failed. Removing slots (${removedSlots.join(", ")}) is not supported by JSON import.` };
+  const curMarkup = readMotionMarkup(current.html).markup, nextMarkup = readMotionMarkup(next.html).markup;
+  const curParts = topNamedParts(curMarkup.nodes), nextParts = topNamedParts(nextMarkup.nodes);
+  if (serializeNodes(outerShell(curMarkup.nodes)) !== serializeNodes(outerShell(nextMarkup.nodes)) || curParts.length !== nextParts.length || curParts.some((pid, i) => pid !== nextParts[i])) {
+    return { error: "Import failed. Top-level part structure differs from this version." };
+  }
+  if (!curParts.length) return { error: "Import failed. No named top-level parts found." };
+  const gone = (ref: string) => {
+    const base = ref.split(".")[0] ?? ref;
+    return curMarkup.parts.has(base) && !nextMarkup.parts.has(base);
+  };
+  const html: Record<string, string> = {};
+  for (const pid of curParts) {
+    const a = serializeNode(findPartNode(curMarkup.nodes, pid)!), b = serializeNode(findPartNode(nextMarkup.nodes, pid)!);
+    if (a !== b) html[pid] = b;
+  }
+  const styles = diffMap(current.styles, next.styles, gone);
+  const fit = diffMap(current.fit, next.fit, gone);
+  const splits = diffMap(current.splits, next.splits, gone);
+  const offsets = diffMap(current.offsets, next.offsets, gone);
+  const curTracks = new Map(current.tracks.map(t => [t.id, t]));
+  const nextTracks = new Map(next.tracks.map(t => [t.id, t]));
+  const setTracks = next.tracks.filter(t => canonicalJson(curTracks.get(t.id)) !== canonicalJson(t));
+  const removeTracks = current.tracks.filter(t => !nextTracks.has(t.id) && !("part" in t.target && gone(t.target.part))).map(t => t.id);
+  const slots = next.slots.filter(s => s.kind !== "audio" && canonicalJson(curSlots.get(s.id)) !== canonicalJson(s));
+  const patch: MotionStudioScopedPatch = {
+    ...(Object.keys(html).length ? { html } : {}),
+    ...(styles ? { styles } : {}),
+    ...(fit ? { fit } : {}),
+    ...(splits ? { splits } : {}),
+    ...(offsets ? { offsets } : {}),
+    ...(setTracks.length ? { setTracks } : {}),
+    ...(removeTracks.length ? { removeTracks } : {}),
+    ...(slots.length ? { slots } : {}),
+  };
+  if (!Object.keys(patch).length) {
+    return canonicalJson(current) === canonicalJson(next)
+      ? null
+      : { error: "Import failed. Track or slot ordering changes cannot be represented by JSON import." };
+  }
+  const preflight = applyMotionEdit(current, { op: "patch", parts: curParts, patch });
+  if (!preflight.ok) return { error: `Import failed. ${preflight.error}` };
+  if (canonicalJson(preflight.spec) !== canonicalJson(next)) {
+    const diffs = [...new Set([...Object.keys(preflight.spec), ...Object.keys(next)])]
+      .filter(k => canonicalJson((preflight.spec as Record<string, unknown>)[k]) !== canonicalJson((next as Record<string, unknown>)[k]));
+    return { error: `Import failed. These changes cannot be represented cleanly (${diffs.join(", ")}).` };
+  }
+  return { parts: curParts, patch };
+}
 
 export function MotionStudio({ client = motionClient, id }: { client?: MotionStudioClient; id: string }) {
   const { view, loading, saving, save, load, refresh, updateLooks, error, unsure, setUnsure, selection, select, scores, rememberScores, readScores } = useProject(client, id);
@@ -61,6 +182,10 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const [looking, setLooking] = useState(false);
   const [lookError, setLookError] = useState("");
   const active = useRef<Job | null>(null);
+  const projectRef = useRef(id);
+  projectRef.current = id;
+  const blockedRef = useRef(false);
+  const historicalRef = useRef(false);
   const playhead = useRef(0);
   const inspectorScope = panel || running ? "" : scope;
   const auditRevision = running ? loop?.lastAudit : view?.revision;
@@ -416,6 +541,64 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
   const spec = preview?.spec;
   const report = spec?.report;
   const blocked = busy || historical;
+  blockedRef.current = blocked;
+  historicalRef.current = historical;
+  const openSlots = spec ? spec.slots.flatMap(s => (s.kind === "image" || s.kind === "video") && !s.media ? [{ id: s.id, label: s.label ?? s.id, kind: s.kind }] : []) : [];
+  function fillSlot(slotId: string, file: File) {
+    if (blocked) return;
+    void apply(async upload => ({ op: "media", slot: slotId, swap: { media: await upload(file) } }));
+  }
+  function dropMedia(file: File): string | null {
+    if (blocked || !spec || !preview) return "Cannot replace media right now.";
+    const scopeSet = new Set([...preview.parents.keys()].filter(pid => pathTo(preview, pid).some(a => selection.includes(a))));
+    const isShared = (slotId: string) => [...preview.markup.parts].some(([pid, { el }]) => el.slot === slotId && !scopeSet.has(pid));
+    const selectedSlots = [...new Set(selection.map(pid => preview.markup.parts.get(pid)?.el.slot).filter((sid): sid is string => !!sid))]
+      .map(sid => spec.slots.find(s => s.id === sid))
+      .filter((s): s is Extract<MotionStudioSpec["slots"][number], { kind: "image" | "video" }> => !!s && (s.kind === "image" || s.kind === "video"));
+    if (selectedSlots.length === 1) {
+      const slot = selectedSlots[0]!;
+      if (isValidMediaFile(file, slot.kind)) {
+        if (isShared(slot.id)) return `“${slot.label ?? slot.id}” is shared with unselected parts. Select all parts using it or replace it from its slot.`;
+        fillSlot(slot.id, file);
+        return null;
+      }
+      if (!isValidMediaFile(file, "image") && !isValidMediaFile(file, "video")) {
+        return `“${file.name}” isn’t a supported image or video file.`;
+      }
+      return `“${file.name}” isn’t a supported ${slot.kind} file for ${slot.label ?? slot.id}.`;
+    }
+    const isImage = isValidMediaFile(file, "image");
+    const isVideo = isValidMediaFile(file, "video");
+    if (!isImage && !isVideo) return `“${file.name}” isn’t a supported image or video file.`;
+    if (selectedSlots.length > 1) return `Multiple media slots are selected. Drop “${file.name}” onto a specific slot chip.`;
+    const matching = openSlots.filter(s => isValidMediaFile(file, s.kind));
+    if (matching.length === 1) {
+      if (selection.length > 0 && isShared(matching[0]!.id)) {
+        return `“${matching[0]!.label}” is shared with unselected parts. Select all parts using it or replace it from its slot.`;
+      }
+      fillSlot(matching[0]!.id, file);
+      return null;
+    }
+    if (matching.length === 0) return `No open ${isImage ? "image" : "video"} slot matches “${file.name}”. Select a slot first.`;
+    return `Multiple open slots match “${file.name}”. Drop it onto a specific slot chip.`;
+  }
+  async function importSpec(next: MotionStudioSpec): Promise<string | null> {
+    if (blockedRef.current) return "Cannot import while busy or viewing an older version.";
+    const expectedProject = id;
+    let outcome: string | null = null;
+    const ok = await apply(async (_upload, latest) => {
+      if (projectRef.current !== expectedProject || historicalRef.current) {
+        outcome = "Import cancelled because the viewed project or version changed.";
+        return;
+      }
+      const built = buildImportPatch(latest.spec, next);
+      if (!built) { outcome = "No changes found in the imported JSON."; return; }
+      if ("error" in built) { outcome = built.error; return; }
+      return { op: "patch", parts: built.parts, patch: built.patch };
+    });
+    if (outcome) return outcome;
+    return ok ? null : "Import failed. See the error message above.";
+  }
   const sameRetry = retryHere !== undefined && (!draft.trim() || draft.trim() === retryHere);
   const retryMissing = retry?.selection?.some(p => !preview?.parents.has(p));
   function clearRun() {
@@ -515,13 +698,16 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
         {missing ? <><span className="sm:hidden">{missing} not {original ? "done" : "recreated"}</span><span className="max-sm:hidden">{reportLabel}</span></> : reportLabel}
       </Button>}
       <IconButton icon={Images} label="Pictures for the look" size="lg" pressed={panel === "look"} onClick={(e: React.MouseEvent<HTMLButtonElement>) => toggle("look", e.currentTarget)} />
-      {current && <Export client={client} id={id} revision={revision} saving={saving} />}
+      {current && <Export client={client} id={id} revision={revision} saving={saving} spec={spec} onImport={importSpec} importDisabled={blocked} />}
     </header>
     <div className="contents lg:flex lg:flex-1 lg:gap-stack">
       <div className="contents min-w-0 lg:flex lg:flex-1 lg:flex-col">
-        <Stage project={project} preview={preview} revision={revision} running={running} generation={view.generation} playhead={playhead} selection={selection}
+        <Stage project={project} preview={preview} revision={revision} running={running} saving={saving} generation={view.generation} playhead={playhead} selection={selection}
           refresh={refresh} jump={jump} onTime={ms => { if (selection.length) setTime(ms); }}
           select={choose} move={historical || running ? undefined : edit => apply(async () => edit)}
+          onDropMedia={blocked ? undefined : dropMedia}
+          onDropSlot={blocked ? undefined : fillSlot}
+          openSlots={blocked ? undefined : openSlots}
           score={current && (!original || unaudited) && <div aria-live="polite" className="min-w-0 whitespace-normal text-xs text-muted-foreground">
             {score ? <Button ref={measurementButton} size="lg" variant="quiet" icon={ChevronDown} pressed={panel === "score"}
               aria-label={scoreText(score)} className="flex-row-reverse gap-1 px-2 text-xs"

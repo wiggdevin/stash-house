@@ -8,7 +8,7 @@ import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
 import { DRAFT_SQL } from "./drafts";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
-import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
+import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, ITEM_LOOKUP_INDEXES, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyInspirationSchema, hasInspirationSchema } from "./inspiration-schema";
 import { applyRestyleSchema, hasRestyleSchema } from "./restyle-schema";
@@ -274,6 +274,8 @@ export function openIdentityStore(path: string): IdentityStore {
       if (!["workspace_id", actor].every((name) => cols.some((c) => c.name === name && c.notnull === 1)))
         throw new Error("unmigrated or incomplete stash.db; run tools/workspaces/migrate.mjs --apply before starting");
     }
+    // Both or neither: a disk that fills between them leaves the database as it was.
+    db.exec(`BEGIN IMMEDIATE; ${ITEM_LOOKUP_INDEXES} COMMIT;`);
     db.exec("PRAGMA journal_mode=WAL;");
     return { db };
   } catch (error) { db.close(); throw error; }
