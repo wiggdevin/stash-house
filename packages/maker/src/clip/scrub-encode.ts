@@ -50,16 +50,19 @@ const LIGHT_PRESET = "light-v2", HEAVY_BITS_PER_SECOND = 2_500_000, LIGHTEN_MAX_
 /** A film that plays everywhere but arrives too slowly on a phone or weak Wi-Fi, where it sits frozen on its first picture. Only plain H.264 with one picture track and no captions: a WebM may be see-through, and H.264 cannot keep that. */
 export const isHeavyFilm = (p: MediaProbe, bytes: number): boolean =>
   p.videoCodec === "h264" && p.pixelFormat === "yuv420p" && !p.extras && p.durationS !== null && p.durationS > 0 && p.durationS <= LIGHTEN_MAX_SECONDS && (bytes * 8) / p.durationS > HEAVY_BITS_PER_SECOND;
-/** Same picture size, and every sound track as it was with its language. What the file says about itself, such as where it was filmed, stays out of the copy. */
-export const lightEncodeArgs = (input: string, output: string): string[] => [
-  "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y", "-i", input, "-map", "0:v:0", "-map", "0:a?", "-dn", "-map_metadata:g", "-1",
+/** Same picture size, and every sound track as it was with its language. All container, chapter and stream metadata (such as location or handler names) stay out of the copy, restoring only audio language tags. */
+export const lightEncodeArgs = (input: string, output: string, audioLanguages: readonly (string | null)[] = []): string[] => [
+  "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y", "-i", input, "-map", "0:v:0", "-map", "0:a?", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+  ...audioLanguages.flatMap((lang, i) => (lang ? [`-metadata:s:a:${i}`, `language=${lang}`] : [])),
   "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", output,
 ];
-/** Same picture size, and no picture missing: a good copy lasts exactly as long, and one lost frame is over 10 ms. A film stored on its side comes back upright, so the sides may trade places. */
+/** Same picture size, and no picture missing: match exact frame count when reported, or a frame-rate-aware duration tolerance otherwise. A film stored on its side comes back upright, so the sides may trade places. */
 const sameFilm = (a: MediaProbe, b: MediaProbe): boolean => {
   const sides = (p: MediaProbe) => [p.width ?? 0, p.height ?? 0].sort((x, y) => x - y).join();
   const near = (x: number | null, y: number | null, s: number) => x !== null && y !== null && Math.abs(x - y) <= s;
-  return sides(a) === sides(b) && near(a.durationS, b.durationS, 0.1) && near(a.pictureS ?? a.durationS, b.pictureS ?? b.durationS, 0.01);
+  const framesMatch = a.frames && b.frames ? a.frames === b.frames : true;
+  const picTol = a.fps && a.fps > 0 ? Math.min(0.01, 0.5 / a.fps) : 0.01;
+  return sides(a) === sides(b) && framesMatch && near(a.durationS, b.durationS, 0.1) && near(a.pictureS ?? a.durationS, b.pictureS ?? b.durationS, picTol);
 };
 /** A clearly lighter copy of a heavy film, or null to serve the film as it is. The film already plays, so nothing that goes wrong here may cost the build. */
 async function lighterFilm(bins: { ffmpeg: string; ffprobe: string }, file: string, probe: MediaProbe, cacheDir: string, timeoutMs: number): Promise<string | null> {
@@ -69,7 +72,7 @@ async function lighterFilm(bins: { ffmpeg: string; ffprobe: string }, file: stri
     if (!existsSync(video)) {
       mkdirSync(cacheDir, { recursive: true });
       tmp = join(cacheDir, `.${key}-${process.pid}-${Date.now()}.mp4`);
-      await runTool(bins.ffmpeg, lightEncodeArgs(file, tmp), { timeoutMs });
+      await runTool(bins.ffmpeg, lightEncodeArgs(file, tmp, probe.audioLanguages), { timeoutMs });
       if (!sameFilm(probe, await probeMedia(bins.ffprobe, tmp))) return null;
       renameSync(tmp, video);
     }
