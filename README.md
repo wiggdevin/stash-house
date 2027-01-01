@@ -68,11 +68,14 @@ account that runs the server. Leave `STASH_GEN_PAID_RUN` off. This setting chang
 image provider for the installation, independently of the chat model. People who can
 run generation on that installation use the server account’s subscription limits.
 
-Ask canvas chat for an image or use Generate. To explore another angle, select the
-result and choose Remix, or click **New angle or edit** on the chat result. Try “Move the camera to the boat looking up. Keep the
-yellow staircase, dawn light and copper dome.” Review the reference list before
-running it. Those images go to OpenAI. Keep the original on the canvas as a
-reference for later shots. Details can shift between views.
+With Codex enabled, select a picture on the canvas and type **“Show me this from
+another angle.”** Sending that message sends the reference to OpenAI and starts
+one remix immediately. The new picture appears beside the original. With nothing
+selected, chat looks for the latest successful shot in this conversation on
+the canvas, then a single picture on the canvas. Select one if the source is unclear.
+
+For manual review, choose Remix or **New angle or edit** on a chat result.
+Details can shift between views.
 
 Codex chooses the native image model. This setting does not pin GPT Image 2.6.
 A failed run does not retry through a paid provider.

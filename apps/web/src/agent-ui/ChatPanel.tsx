@@ -386,20 +386,20 @@ export function Part({ part, canvasId, reference, live, hideCards = false, conve
         </div>
       );
     }
-    case "estimate": return <EstimateCard reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
+    case "estimate": return <EstimateCard started={part.started} reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
     case "generation": return <GenerationCard job={part.job} reference={reference} />;
     case "panel": return <GeneratedBlock libraryId={part.libraryId} version={part.version} source={part.source} live={live} />;
   }
 }
 
-interface EstimateProps { reference?: ConversationRef; estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean; conversationId?: string; onSettled?: (estimate: GenEstimate, result: GenerationResults) => void; }
+interface EstimateProps { started?: true; reference?: ConversationRef; estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean; conversationId?: string; onSettled?: (estimate: GenEstimate, result: GenerationResults) => void; }
 const estimateStatus = (rec: KeyState | null, flow: GenFlow, expired: boolean, note: string | undefined, flowJob: GenJob | null, subscription: boolean): string | null =>
   rec?.state === "starting" ? (rec.sent ? "Starting" : "Waiting to start") : rec?.state === "unconfirmed" ? (rec.job ? "Not confirmed. It may still be generating. Checking…" : "Not confirmed. It may have started. Checking…")
   : rec?.state === "job" ? jobStatus(rec.job) : expired ? "This estimate expired. Ask for a new one in the chat." : rec?.state === "checking" && flow.phase === "idle" ? "Checking this estimate"
   : flow.phase === "estimating" ? (subscription ? "Checking settings" : "Checking the price again") : note && (flow.phase === "idle" || flow.phase === "confirm") ? note : flow.phase === "confirm" ? flow.note
   : flow.phase === "stale" ? (flow.error ?? (subscription ? "Checking settings" : "Checking the price for this choice")) : flow.phase === "starting" ? "Starting" : flow.phase === "error" || flow.phase === "held" ? flow.message : flowJob ? jobStatus(flowJob) : null;
 
-function EstimateCard({ estimate, request, reference, live, conversationId, onSettled }: EstimateProps) {
+function EstimateCard({ started, estimate, request, reference, live, conversationId, onSettled }: EstimateProps) {
   const { generation, openActorKey, authorityKey } = useAgentCapabilities(), storage = historyKey(openActorKey ?? authorityKey, conversationId, estimate.approvalKey);
   const [restored] = useState(() => readHistory(storage)), [history, setHistory] = useState(restored), [jobs, setJobs] = useState(() => new Map<GenEstimate, GenJob>());
   useLayoutEffect(() => { if (history !== restored) writeHistory(storage, history); }, [storage, history, restored]);
@@ -417,22 +417,25 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
   const controls = { settle, onIdle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
   return (
     <>
-      <ActiveEstimateCard reference={reference} estimate={estimate} request={request} live={live} {...controls} />
+      <ActiveEstimateCard started={started} reference={reference} estimate={estimate} request={request} live={live} {...controls} />
       {history.cards.map((card) => <ActiveEstimateCard key={card.estimate.approvalKey} {...card} {...controls} live={!restored.cards.some((c) => c.estimate.approvalKey === card.estimate.approvalKey)} dismiss={() => setHistory((p) => ({ ...p, cards: p.cards.filter((c) => c !== card) }))} />)}
     </>
   );
 }
 
-function ActiveEstimateCard({ estimate, request, reference, live = false, settle, onIdle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; onIdle: (estimate: GenEstimate, idle: boolean) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
+function ActiveEstimateCard({ started, estimate, request, reference, live = false, settle, onIdle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "started" | "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; onIdle: (estimate: GenEstimate, idle: boolean) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
   const collection = useContext(Collection), followUp = !!dismiss, gen = useGeneration(), options = useGenOptions(), { flow } = gen;
   const [fromHistory] = useState(!live), [fresh, setFresh] = useState(live), cardKey = estimate.approvalKey;
   const shown = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
-  const key = shown.approvalKey ?? undefined, card = useRef<HTMLDivElement>(null), rec = useKeyState(request ? key : undefined, fromHistory && key === cardKey ? "read" : "unused", card, shown.issuedAt);
+  const key = shown.approvalKey ?? undefined, card = useRef<HTMLDivElement>(null);
+  // A server-started shot has a job even on the first live render. Only its own key is consumed.
+  const autoStarted = started && key === cardKey;
+  const rec = useKeyState(request ? key : undefined, autoStarted || (fromHistory && key === cardKey) ? "read" : "unused", card, shown.issuedAt);
   const stale = flow.phase === "stale", idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error" || stale;
   const flowJob = flow.phase === "running" || flow.phase === "done" ? flow.job : null, recJob = rec?.state === "job" || rec?.state === "unconfirmed" ? rec.job : undefined, job = flowJob ?? recJob ?? null;
   const e = job ? { ...shown, provider: job.provider, model: job.model, credits: job.credits, resolution: job.resolution === undefined ? shown.resolution : job.resolution, quality: job.quality === undefined ? shown.quality : job.quality, aspect: job.aspect ?? shown.aspect, width: job.width ?? shown.width, height: job.height ?? shown.height } : shown;
   const req = flow.phase === "confirm" || flow.phase === "stale" || flow.phase === "starting" ? flow.req : request, mode = request?.mode ?? "generate";
-  const expired = (fromHistory && !!request && !cardKey) || rec?.state === "expired", note = rec?.state === "unused" ? rec.note : undefined, status = estimateStatus(rec, flow, expired, note, flowJob, e.provider === "codex");
+  const expired = (fromHistory && !!request && !cardKey) || rec?.state === "expired", note = rec?.state === "unused" ? rec.note : undefined, status = autoStarted && rec?.state === "unused" ? "Couldn’t find the image job. Check the canvas." : estimateStatus(rec, flow, expired, note, flowJob, e.provider === "codex");
   const runs = rec ? !note && (flow.phase === "confirm" || (flow.phase === "idle" && rec.state === "unused")) : flow.phase === "confirm" || (flow.phase === "idle" && fresh);
 
   const onRun = () => {
@@ -443,7 +446,7 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
     if (!runBody(runReq, runEst)) return void gen.ask(runReq, runEst.provider === "codex" ? "Check settings before running." : "Check the price again before you run it.", cardKey);
     void startKey({ key: runEst.approvalKey, req: runReq, estimate: runEst }).then((s) => { if (s.state === "unused" && s.changed) void gen.reprice(runReq, cardKey); });
   };
-  const offers = idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
+  const offers = !autoStarted && idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
   const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas && !!key;
   useEffect(() => { if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null); }, [cardKey, canRun, runReq, shown, key]);
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
