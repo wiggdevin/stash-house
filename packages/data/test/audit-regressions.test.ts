@@ -32,7 +32,7 @@ describe("data & backup audit regressions", () => {
     s.registerCanvas("c1", "Board");
     const jobId = `g_${hex32("1")}`;
     const baseJob = {
-      id: jobId, status: "initiated" as const, provider: "mock" as const, model: "mock", kind: "image" as const,
+      id: jobId, status: "initiated" as const, provider: "mock" as const, model: "mock",
       mode: "generate" as const, prompt: "sunset", canvasId: "c1", sources: [{ itemId: src.id, part: null }], credits: 1,
       itemId: `u_${hex32("9")}`, nodeId: "n1", requestedBy: "personal", errorCode: null,
       createdAt: "2027-01-01T00:00:00.000Z", updatedAt: "2027-01-01T00:00:00.000Z",
@@ -60,12 +60,12 @@ describe("data & backup audit regressions", () => {
       provenance: {
         ...baseItem.provenance,
         generation: {
-          jobId, provider: "mock", model: "mock", mode: "generate", prompt: "hi", sourceItemIds: [], createdAt: "2027-01-01T00:00:00.000Z",
+          jobId, provider: "mock", model: "mock", mode: "generate", prompt: "hi", sourceItemIds: [],
         },
       },
     });
     agent.putJob({
-      id: jobId, status: "in_progress", provider: "mock", model: "mock", kind: "image", mode: "generate",
+      id: jobId, status: "in_progress", provider: "mock", model: "mock", mode: "generate",
       prompt: "hi", canvasId: "c1", sources: [], credits: 1, itemId: saved.id, nodeId: "n1",
       requestedBy: "personal", errorCode: null,
       createdAt: "2027-01-01T00:00:00.000Z", updatedAt: "2027-01-01T00:00:00.000Z",
@@ -86,8 +86,8 @@ describe("data & backup audit regressions", () => {
     const dir = tempDir("stash-data-a17-");
     const s = makeStore(dir);
     const exp = "2028-01-01T00:00:00.000Z";
-    saveApprovalRecord(s, { key: "k1", runId: "r1", kind: "image", quote: { a: 1 }, expiresAt: exp });
-    saveApprovalRecord(s, { key: "k2", runId: "r1", kind: "image", quote: { a: 2 }, expiresAt: exp });
+    saveApprovalRecord(s, { key: "k1", quote: { a: 1 }, expiresAt: exp });
+    saveApprovalRecord(s, { key: "k2", quote: { a: 2 }, expiresAt: exp });
     expect(retireApprovalRecord(s, "k1", "k2")).toBe(true);
     expect(findApprovalRetiredBy(s, "k2")?.key).toBe("k1");
     expect(findApprovalRetiredBy(s, "k1")).toBeNull();

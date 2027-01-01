@@ -14,7 +14,15 @@ describe("agent audit regressions", () => {
     const html = galleryHtml();
     expect(html).toContain("boxState.view === v && boxState.id === it.id && view === v");
     expect(html).toContain("if (box.open) box.close()");
-    let JSDOM: new (html: string, opts: object) => { window: Window & typeof globalThis };
+    type DomEl = { open: boolean; showModal(): void; close(): void; click(): void };
+    type DomWin = {
+      parent: unknown;
+      MessageEvent: new (type: string, init: { data: unknown; source: unknown }) => Event;
+      dispatchEvent(ev: Event): boolean;
+      document: { querySelector(sel: string): DomEl | null };
+      close(): void;
+    };
+    let JSDOM: new (html: string, opts: object) => { window: DomWin };
     try { JSDOM = createRequire(import.meta.url)("jsdom").JSDOM; } catch { return; }
     const dom = new JSDOM(html, { runScripts: "dangerously", url: "http://127.0.0.1:5340/" });
     try {
@@ -27,7 +35,7 @@ describe("agent audit regressions", () => {
         jsonrpc: "2.0", method: "ui/notifications/tool-result",
         params: { structuredContent: { stashGallery: { v: 1, origin: "http://127.0.0.1:5340", heading: "View 1", source: null, total: 1, nextCursor: null, items: [{ id: "it_1", title: "One", kind: "image", colors: [], width: 100, height: 100 }], unknown: [] } } },
       });
-      win.document.querySelector<HTMLButtonElement>("button.tile")!.click();
+      win.document.querySelector("button.tile")!.click();
       expect(dlg.open).toBe(true);
       send({
         jsonrpc: "2.0", method: "ui/notifications/tool-result",

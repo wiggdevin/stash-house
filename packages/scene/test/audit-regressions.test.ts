@@ -30,9 +30,16 @@ describe("scene audit regressions", () => {
 
   it("C13: detectRig does not crash on fractional joint parent index", () => {
     const skeleton = {
-      joints: [{ name: "Hips", parent: 0.5, restLocal: M_IDENTITY }],
+      joints: [{
+        name: "Hips",
+        parent: 0.5,
+        translation: [0, 0, 0] as [number, number, number],
+        rotation: [0, 0, 0, 1] as [number, number, number, number],
+        scale: [1, 1, 1] as [number, number, number],
+        inverseBind: M_IDENTITY,
+      }],
     };
-    const res = detectRig(skeleton);
+    const res = detectRig(skeleton, { modelToMember: { positionM: [0, 0, 0], rotation: [0, 0, 0, 1] }, nativeHeight: 1.8 });
     expect(res.status).toBe("detected");
   });
 });
