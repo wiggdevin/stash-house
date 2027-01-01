@@ -63,7 +63,7 @@ export const CanvasCardNode = memo(function CanvasCardNode({ doc, card, zoom, se
           <>
             <header className="flex shrink-0 items-center gap-2 px-3 pt-5 pb-1">
               <KindIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <Field testId="canvas-card-title" label="Card title" placeholder={card.cardKind === "note" ? "Untitled note" : "Untitled checklist"} value={card.title} maxLength={CARD_LIMITS.title} readOnly={locked} className="flex-1 py-1 text-sm font-medium text-white" commit={(title) => write("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))} />
+              <Field testId="canvas-card-title" label="Card title" placeholder={card.cardKind === "note" ? "Untitled note" : "Untitled checklist"} value={card.title} maxLength={CARD_LIMITS.title} readOnly={locked} className={`flex-1 py-1 text-sm font-medium text-white ${locked ? "" : "cursor-grab focus:cursor-text"}`} commit={(title) => write("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))} />
               {rows.length > 0 && <span data-testid="canvas-card-progress" className="shrink-0 text-xs text-muted-foreground tabular-nums">{rows.filter((r) => r.done).length}/{rows.length}</span>}
             </header>
             {card.cardKind === "note" ? (

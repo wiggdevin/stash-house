@@ -87,7 +87,7 @@ export const Overlay: MakerOverlay = function SiteOverlay(props) {
   return useAgentCapabilities().authorityKey === null ? <SiteFrames {...props} /> : null;
 };
 
-function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, select, undo }: MakerOverlayProps) {
+function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, select, undo, onNodeDown }: MakerOverlayProps) {
   const px = 1 / Math.max(zoom, 0.01), starts = useCanvasStarts(canvasId), devicesFrame = useDevicesFrame();
   const sites = frames.filter((f) => f.makeType === "site" && f.visible !== false);
   const interactLayer = <InteractLayer canvasId={canvasId} doc={doc} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />;
@@ -101,7 +101,7 @@ function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, s
   return (
     <div data-testid="site-frame-overlay" className="pointer-events-none absolute top-0 left-0" style={{ width: 0, height: 0 }}>
       {interactLayer}
-      {withDevices && <FrameDevices key={`devices-${withDevices.id}`} canvasId={canvasId} frame={withDevices} kids={childrenOf.get(withDevices.id)?.length ?? 0} zoom={zoom} view={view} select={select} />}
+      {withDevices && <FrameDevices key={`devices-${withDevices.id}`} canvasId={canvasId} frame={withDevices} kids={childrenOf.get(withDevices.id)?.length ?? 0} zoom={zoom} view={view} select={select} onNodeDown={onNodeDown} />}
       {sites.map((f) => !isSitePageView(f) && (inView(f) || starts.has(f.id)) ? <FrameStatus key={f.id} canvasId={canvasId} frame={f} empty={!childrenOf.get(f.id)?.length} zoom={zoom} px={px} start={starts.get(f.id) ?? null} shown={inView(f)} /> : null)}
       {only && !only.locked && !onlyKids.length && !isSitePageView(only) && <StartCard key={`start-${only.id}`} canvasId={canvasId} frame={only} zoom={zoom} px={px} />}
       {only && (only.makeId || !isSitePageView(only)) && <FrameBar key={`bar-${only.id}`} canvasId={canvasId} doc={doc} frame={only} kids={onlyKids} zoom={zoom} px={px} others={others} view={viewBox} ownerOf={(id) => frames.find((f) => f.id === id)} select={select} undo={undo} />}
