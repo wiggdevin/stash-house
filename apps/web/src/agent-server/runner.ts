@@ -18,6 +18,7 @@ import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/g
 import { findSummary } from "@/library/server/catalog";
 import { motionOutput } from "@/maker/motion/server/output";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
+import { asksAnotherAngle, startAnotherAngle } from "./angle";
 import { buildAwareness, readCanvasSnap, siteReadGrants, type Awareness, type CanvasSnap } from "./awareness";
 import { serverSyncUrl } from "./canvas-peer";
 import { agentServerConfig } from "./config";
@@ -981,6 +982,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     const start: ChatEvent = { type: "start", conversationId, runId, model, provider: entry.provider, inspiration: chip, ...(skills.length ? { skills } : {}) };
     stored.push(start); queue.push(start);
 
+    // One new angle of one picture, asked for outright, needs no agent: the message is the approval.
+    if (!google && !seat && !fence && !kind && asksAnotherAngle(req)) return runAngle();
+
     // A page made from nothing; a change to one that exists keeps that page's own look, and a remix keeps its source's
     // unless it is to come from the references.
     const newSite = asksNewSite(req.message, skills, !!lastBuilt) && !panel && !fence && !seat && !req.context.selectedNodeIds.some((id) => snap?.frames.some((f) => f.id === id && f.makeType === "site" && f.makeId));
@@ -1022,6 +1026,17 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     disposeDriver = prepared.dispose;
     if (checkAuthority()) launch(prepared);
   })().catch(() => { log("run setup failed"); stop("agent_error", "The agent could not start."); });
+
+  async function runAngle() {
+    const out = await startAnotherAngle(storeScope, req, history, () => finished);
+    // Stopped after the job was accepted: it still runs, so the stored reply keeps its card.
+    if (finished) { if (out && "event" in out && out.event) saveReply(visibleText(), [...stored.filter((e) => e.type !== "error"), out.event, ...stored.filter((e) => e.type === "error")]); return; }
+    if (!out) return;
+    if ("error" in out) return stop("agent_error", out.error);
+    if (out.event) live.push(out.event);
+    lastText = out.say; emit({ type: "text", text: out.say });
+    finish({ type: "done", conversationId, answer: out.say }); cleanup();
+  }
 
   function launch(run: DriverRun) {
     const { launch: l, handle } = run, attemptSink: Sink = { ...sink };

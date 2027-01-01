@@ -390,7 +390,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     const { research: _dropped, ...rest } = e;
     return rest as typeof e;
   }),
-  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
+  z.object({ type: z.literal("estimate"), callId: z.string(), started: z.literal(true).optional(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
   z.object({ type: z.literal("panel"), ...GenPanelSourceFields }),
   z.object({ type: z.literal("done"), ...ChatOutcomeFields, conversationId: z.string(), answer: z.string() }),
