@@ -496,9 +496,9 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
     const restored = store.transaction(() => {
       // Re-read inside the transaction, so a receipt is never undone twice.
       if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+      const out = undoDataChanges(store, receipts, receipt.changes, trashId, created.scans).restored;
       const shown = itemsShownOnCanvases(store, deletedItems, null, deleteScans, "undo");
       if (shown.length > 0) throw new UndoAbortedError([], shown);
-      const out = undoDataChanges(store, receipts, receipt.changes, trashId, created.scans).restored;
       if (preview) throw new DryRun(out);
       receipts.markUndone(receipt.id);
       return out;
