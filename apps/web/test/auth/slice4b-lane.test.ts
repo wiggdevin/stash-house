@@ -55,7 +55,7 @@ it("validates web port, sync URL, policy inventory, Google runner tool filtering
   for (const v of [undefined, "ws://localhost:5541", "ws://127.0.0.1:5541/path", "wss://127.0.0.1:5541", "ws://127.0.0.1:0"]) { vi.stubEnv("STASH_SYNC_URL", v); expect(() => readAuthConfig(), String(v)).toThrow(/STASH_SYNC_URL/); }
   vi.stubEnv("STASH_SYNC_URL", "ws://127.0.0.1:5541");
   expect([routePolicies["/api/agent/chat"]!.POST, routePolicies["/api/agent/view"]!.POST, routePolicies["/api/web-references/search"]!.POST]).toEqual(["operator", "operator", "operator"]);
-  expect(Object.entries(routePolicies).filter(([, p]) => Object.values(p).includes("fenced-4")).map(([p]) => p).sort()).toEqual(["/api/generate", "/api/generate/[jobId]", "/api/generate/estimate", "/api/generate/options"]);
+  expect(Object.entries(routePolicies).filter(([, p]) => Object.values(p).includes("fenced-4")).map(([p]) => p).sort()).toEqual(["/api/generate", "/api/generate/[jobId]", "/api/generate/estimate", "/api/generate/options", "/api/restyle", "/api/restyle/[id]", "/api/restyle/[id]/retry", "/api/restyle/[id]/start"]);
   const blocked = [...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references"), "estimate_generation", "generate_image", "remix_image", "get_generation"];
   const tools = allowedTools(canvasChat);
   expect([[...tools].some((n) => blocked.includes(n)), (["get_canvas", "place_item", "search_web_references"] as const).every((t) => tools.has(t))]).toEqual([false, true]);

@@ -51,6 +51,8 @@ export default defineConfig({
       STASH_SYNC_URL: "ws://127.0.0.1:9", NEXT_PUBLIC_STASH_SYNC_URL: "ws://127.0.0.1:9",
       // No insights worker and never a real Ollama: insight tests inject a fake transport and run passes themselves.
       STASH_INSIGHTS: "0", STASH_INSIGHTS_CATCHUP: "0", STASH_OLLAMA_URL: "off",
+      // Restyle scoring is a hosted service: off, and a test that needs it sets a fake key and stubs fetch.
+      STASH_JEV_KEY: "",
     },
   },
 });

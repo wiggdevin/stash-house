@@ -16,7 +16,11 @@ import type { GenChoice } from "./providers/options";
 import { providerCopies, resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
-interface StartJobOptions { requestedBy: string; runId?: string; }
+interface StartJobOptions {
+  requestedBy: string; runId?: string;
+  /** Runs in the transaction that reserves the credits and records the job. A throw undoes all of it, so nothing is spent or sent. */
+  onReserve?: (job: GenJob) => void;
+}
 type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 export const MAX_OPEN_JOBS = 4;
 
@@ -262,6 +266,11 @@ function cardRequest(run: LiveRun, args: unknown, choice: GenChoice, estimate: G
   return { request: canvas ? { ...req, canvas } : req };
 }
 
+/** The source digests an approval key was made over, in the order of its request. Call it straight after the estimate. */
+export function approvedDigests(storeScope: StoreScope, key: string): string[] {
+  return (JSON.parse(scopeOf(key, storeScope)!.sourceApproval) as [string, string, string][]).map(([, digest]) => digest);
+}
+
 export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string, preview = false): Promise<GenEstimate> {
   recoverOpenJobs(storeScope);
   const run = liveRun(runId);
@@ -421,6 +430,7 @@ async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: 
         if (previous) return previous;
         if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) throw err(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
         store.putJob(job); store.putFollowContext(job.id, context);
+        opts.onReserve?.(job);
         return null;
       });
       if (existing) return existing;

@@ -28,6 +28,13 @@ export async function register() {
       } catch(e) {
         console.warn("[generate] startup recovery deferred:", e instanceof Error ? e.name : "error");
       }
+      // After the jobs above: a restyle set follows the ones it had sent and pauses the rows it had not.
+      try {
+        const {recoverRestyles}=await import("@/restyle/server/service");
+        recoverRestyles(ensurePersonalOwner(identity));
+      } catch(e) {
+        console.warn("[restyle] startup recovery deferred:", e instanceof Error ? e.name : "error");
+      }
     }
     // Agent runs a stopped server left mid-way get their receipts and replies, and the upload sweep learns which
     // uploads their changes still name, before anything is served. It never throws; a pass that cannot finish is run

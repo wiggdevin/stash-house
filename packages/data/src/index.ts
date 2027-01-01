@@ -35,6 +35,7 @@ export * from "./picks-store";
 export * from "./receipts-store";
 export * from "./generation-approval";
 export * from "./inspiration-schema";
+export * from "./restyle-schema";
 export * from "./item-insights";
 export * from "./smart-boards";
 export * from "./drafts";

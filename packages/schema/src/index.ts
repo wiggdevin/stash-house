@@ -27,6 +27,7 @@ export * from "./agent-change";
 export * from "./agent-placement";
 export * from "./agent-research";
 export * from "./inspiration";
+export * from "./restyle";
 export * from "./agent-bridge";
 export * from "./motion-studio";
 export * from "./motion-run";
