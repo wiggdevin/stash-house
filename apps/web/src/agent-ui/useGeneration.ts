@@ -108,7 +108,7 @@ export function useGeneration(opts: { scope?: string; pollMs?: number; repriceMs
     if (!estimate.allowed || (retry ? !saved || starting.current !== null || readSubmitted(saved.storageKey)?.key !== key || keyState(saved.key)?.state !== "unused" : locked())) return;
     if (cachedGenOptions()?.paidRun === false) return void setFlow({ phase: "error", message: PAID_RUN_OFF_MESSAGE });
     const body = runBody(req, estimate);
-    if (!body || (!key && estimate.provider !== "mock")) return void ask(req, "Check the price again before you run it.");
+    if (!body || (!key && estimate.provider !== "mock")) return void ask(req, estimate.provider === "codex" ? "Check settings before running." : "Check the price again before you run it.");
     if (saved) {
       if (!claimKey(saved.key)) return;
       try { writeSubmitted(saved.storageKey, { key: saved.key, req, estimate }); } catch { releaseKey(saved.key); return setFlow({ phase: "error", message: "This tab could not save the confirmation. Enable session storage and try again." }); }

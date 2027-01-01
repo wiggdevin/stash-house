@@ -60,6 +60,23 @@ the Made board (`/b/made`), and each item page lists what it was made from.
 - **Filters:** the pill row on the library. Use the menu to add a filter, rename, move, hide or delete one. The
   order is saved.
 
+## Canvas images with a ChatGPT subscription
+
+On a trusted local installation, sign in to the Codex CLI with ChatGPT and set
+`STASH_GEN_PROVIDER=codex` on the web process. Check `codex login status` under the
+account that runs the server. Leave `STASH_GEN_PAID_RUN` off. This setting changes the
+image provider for the installation, independently of the chat model. People who can
+run generation on that installation use the server account’s subscription limits.
+
+Ask canvas chat for an image or use Generate. To explore another angle, select the
+result and choose Remix. Try “Move the camera to the boat looking up. Keep the
+yellow staircase, dawn light and copper dome.” Review the reference list before
+running it. Those images go to OpenAI. Keep the original on the canvas as a
+reference for later shots. Details can shift between views.
+
+Codex chooses the native image model. This setting does not pin GPT Image 2.6.
+A failed run does not retry through a paid provider.
+
 ## Map
 
 | Path | What |

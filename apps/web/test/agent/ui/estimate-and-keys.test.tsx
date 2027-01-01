@@ -268,6 +268,16 @@ describe("key record invariants, Run all control, and frame busy marks", () => {
     off2();
   });
 
+  it("labels a group of Codex shots as subscription runs without a credit total", async () => {
+    server();
+    render(<TurnView turn={turn(2, () => ({ provider: "codex", credits: 0, livePrice: false }))} />);
+    expect((await screen.findByTestId("agent-run-all-button")).textContent).toBe("Run all");
+    for (const card of screen.getAllByTestId("agent-estimate-card")) {
+      expect(card.textContent).toContain("ChatGPT subscription");
+      expect(card.textContent).not.toMatch(/credits|fixed price/i);
+    }
+  });
+
   it("Run all: caps concurrency at 4, supports Stop (during run, preflight cap read, & 429 retries), summarizes outcomes, checks cap, and reflects replacement jobs", async () => {
     // Hidden for 1 card or 1 runnable card
     server();
