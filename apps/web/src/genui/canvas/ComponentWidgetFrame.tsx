@@ -325,7 +325,6 @@ export function ComponentWidgetFrame({
         const next = { ...propsStateRef.current, [key]: value };
         propsStateRef.current = next;
         setPropsState(next);
-        setDocProps((p) => ({ ...p, [key]: value }));
         onPropsChangeRef.current?.(next);
       } else if (data.type === "setProps" && data.props && typeof data.props === "object") {
         const patch = sanitizePropsRecord(data.props);
@@ -333,7 +332,6 @@ export function ComponentWidgetFrame({
         const next = { ...propsStateRef.current, ...patch };
         propsStateRef.current = next;
         setPropsState(next);
-        setDocProps((p) => ({ ...p, ...patch }));
         onPropsChangeRef.current?.(next);
       } else if (data.type === "emit" && typeof data.event === "string") {
         onEventRef.current?.(data.event, data.payload);
@@ -350,7 +348,6 @@ export function ComponentWidgetFrame({
     const next = { ...propsStateRef.current, [key]: value };
     propsStateRef.current = next;
     setPropsState(next);
-    setDocProps(next);
     try {
       iframeRef.current?.contentWindow?.postMessage({ source: "stash-host", channelId, type: "props", props: next }, "*");
     } catch { /* iframe may still be loading */ }
@@ -362,9 +359,11 @@ export function ComponentWidgetFrame({
     const defaults = sanitizePropsRecord(artifact?.defaultProps);
     propsStateRef.current = defaults;
     setPropsState(defaults);
-    setDocProps(defaults);
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ source: "stash-host", channelId, type: "props", props: defaults }, "*");
+    } catch { /* iframe may still be loading */ }
     onPropsChangeRef.current?.(defaults);
-  }, [artifact?.defaultProps, readOnly]);
+  }, [artifact?.defaultProps, channelId, readOnly]);
 
   const copySource = useCallback(async () => {
     if (!artifact) return;
@@ -425,7 +424,7 @@ export function ComponentWidgetFrame({
           <div className="flex shrink-0 items-center gap-1">
             <IconButton data-testid="widget-toggle-props" label="Props" icon={SlidersHorizontal} pressed={showProps} onClick={() => setShowProps((v) => !v)} />
             <IconButton data-testid="widget-toggle-source" label="Source" icon={Code2} pressed={showSource} onClick={() => setShowSource((v) => !v)} />
-            {hasSourceCompare && <IconButton data-testid="widget-toggle-compare" label="Compare with original" icon={Film} pressed={showCompare} onClick={() => setShowCompare((v) => !v)} />}
+            {hasSourceCompare && <IconButton data-testid="widget-toggle-compare" label="Compare with original" icon={Film} pressed={showCompare} onClick={() => { setDocProps(propsStateRef.current); setShowCompare((v) => !v); }} />}
           </div>
         )}
       </header>

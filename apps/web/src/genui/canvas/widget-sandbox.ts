@@ -1257,7 +1257,7 @@ const DECLARATIVE_RUNTIME = `(function(){
         } else if (typeof node.prop === "string" && "value" in node) {
           window.stashWidget.setProp(node.prop, node.value);
         } else if (typeof node.toggleProp === "string") {
-          window.stashWidget.setProp(node.toggleProp, !props[node.toggleProp]);
+          window.stashWidget.setProp(node.toggleProp, !window.stashWidget.getProps()[node.toggleProp]);
         }
         if (typeof node.emit === "string") {
           window.stashWidget.emit(node.emit, node.payload);
@@ -1350,10 +1350,50 @@ const DECLARATIVE_RUNTIME = `(function(){
     return el;
   }
 
+  function patchNode(cur, next) {
+    if (!cur || cur.nodeType !== next.nodeType) {
+      if (cur && cur.parentNode) cur.parentNode.replaceChild(next, cur);
+      return;
+    }
+    if (cur.nodeType === 3) {
+      if (cur.textContent !== next.textContent) cur.textContent = next.textContent;
+      return;
+    }
+    if (cur.nodeType !== 1 || cur.tagName !== next.tagName) {
+      if (cur.parentNode) cur.parentNode.replaceChild(next, cur);
+      return;
+    }
+    if (cur.className !== next.className) cur.className = next.className;
+    if (cur.style.cssText !== next.style.cssText) cur.style.cssText = next.style.cssText;
+    if (cur.tagName === "INPUT") {
+      if (cur.type !== next.type) {
+        if (cur.parentNode) cur.parentNode.replaceChild(next, cur);
+        return;
+      }
+      if (cur.type === "checkbox") {
+        if (cur.checked !== next.checked) cur.checked = next.checked;
+      } else if (cur.value !== next.value) {
+        cur.value = next.value;
+      }
+      return;
+    }
+    var curKids = cur.childNodes;
+    var nextKids = Array.prototype.slice.call(next.childNodes);
+    for (var i = 0; i < nextKids.length; i++) {
+      if (i < curKids.length) patchNode(curKids[i], nextKids[i]);
+      else cur.appendChild(nextKids[i]);
+    }
+    while (cur.childNodes.length > nextKids.length) cur.removeChild(cur.lastChild);
+  }
+
   window.__stashMountDeclarative = function(spec, container) {
     function draw() {
-      container.innerHTML = "";
-      container.appendChild(renderNode(spec, window.stashWidget.getProps()));
+      var next = renderNode(spec, window.stashWidget.getProps());
+      if (container.childNodes.length === 1) patchNode(container.firstChild, next);
+      else {
+        container.innerHTML = "";
+        container.appendChild(next);
+      }
     }
     draw();
     window.stashWidget.onProps(draw);

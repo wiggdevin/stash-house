@@ -443,8 +443,9 @@ describe("ComponentWidgetFrame", () => {
 
     // Inline artifact renders without fetching /api/components
     const iframe = screen.getByTestId("widget-iframe") as HTMLIFrameElement;
+    const initialSrcDoc = iframe.getAttribute("srcdoc");
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(iframe.getAttribute("srcdoc")).toContain("Launch");
+    expect(initialSrcDoc).toContain("Launch");
 
     // Toggle Props editor and mutate string, number, boolean, color, enum
     fireEvent.click(screen.getByTestId("widget-toggle-props"));
@@ -452,7 +453,8 @@ describe("ComponentWidgetFrame", () => {
 
     fireEvent.change(within(editor).getByLabelText("Label"), { target: { value: "Ship It" } });
     expect(onPropsChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: "Ship It" }));
-    expect(iframe.getAttribute("srcdoc")).toContain("Ship It");
+    // Ordinary live prop edits keep the iframe srcDoc stable instead of reloading the sandbox.
+    expect(iframe.getAttribute("srcdoc")).toBe(initialSrcDoc);
 
     fireEvent.change(within(editor).getByLabelText("Speed slider"), { target: { value: "3" } });
     expect(onPropsChange).toHaveBeenLastCalledWith(expect.objectContaining({ speed: 3 }));
@@ -485,7 +487,7 @@ describe("ComponentWidgetFrame", () => {
       );
     });
     expect(onPropsChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: "From Sandbox" }));
-    expect(iframe.getAttribute("srcdoc")).toContain("From Sandbox");
+    expect(iframe.getAttribute("srcdoc")).toBe(initialSrcDoc);
     expect(onEvent).toHaveBeenCalledWith("clicked", { n: 1 });
 
     // Source / Export toggle & 1-click Copy

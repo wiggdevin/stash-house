@@ -13,7 +13,7 @@ export async function captureStep(action: "begin" | "scroll" | "hideFixed" | "en
     return { docH: Math.max(root.scrollHeight, document.body?.scrollHeight ?? 0), viewH: innerHeight, viewW: innerWidth, scrollX, scrollY };
   }
   const s = w.__stashCapture;
-  if (action === "scroll") { scrollTo({ left: s?.x ?? 0, top: y, behavior: "instant" }); await frames(); return scrollY; }
+  if (action === "scroll") { if (!s) return null; scrollTo({ left: s.x, top: y, behavior: "instant" }); await frames(); return scrollY; }
   if (action === "hideFixed") {
     if (!s) return null;
     for (const el of document.querySelectorAll<HTMLElement>("body *")) {

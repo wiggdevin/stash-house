@@ -376,12 +376,16 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     setPhase(""); setPanel(undefined);
     let progress: Progress = { input, phase: known ? "Reconnecting" : "Starting", seats: {}, audits: {}, checks: 0 };
     setLoop(progress);
-    let opened = view.revision, silent = 0, replayed = false;
+    let opened = view.revision, silent = 0, highWater = 0, seen = 0, replayed = false;
     const pending = new Set<number>();
     let failure: Error & { code?: string } | undefined;
     const on = (e: RunEvent) => {
       if (active.current !== job || signal.aborted || failure) return;
-      silent = 0;
+      seen++;
+      if (seen > highWater || (e.type === "version" && e.revision > opened)) {
+        highWater = Math.max(highWater, seen);
+        silent = 0;
+      }
       progress = advance(progress, e);
       setLoop(progress);
       if (e.type === "version") {
@@ -401,6 +405,7 @@ export function MotionStudio({ client = motionClient, id }: { client?: MotionStu
     try {
       // Only POST once. A follow replays the whole log, including findings.
       for (let delay = 1000; ;) {
+        seen = 0;
         try {
           if (job.run) await client.follow(id, job.run, on, signal);
           else await client.run(id, input, on, signal, run => {

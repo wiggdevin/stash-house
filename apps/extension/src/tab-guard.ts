@@ -2,7 +2,7 @@ export const TAB_CHANGED_MESSAGE = "Capture cancelled: the tab changed.";
 export class TabChanged extends Error { constructor() { super(TAB_CHANGED_MESSAGE); this.name = "TabChanged"; } }
 
 export interface TabFacts { activeTabId: number | undefined; url: string | undefined; documentId: string | undefined }
-export interface TabGuard { check(): Promise<void>; release(): void; lost: Promise<void> }
+export interface TabGuard { readonly documentId: string | undefined; check(): Promise<void>; release(): void; lost: Promise<void> }
 type TabWatch = (spoil: () => void) => () => void;
 export type Listener<A extends unknown[]> = { addListener(cb: (...args: A) => void): void; removeListener(cb: (...args: A) => void): void };
 export interface TabEvents {
@@ -30,6 +30,7 @@ export async function tabGuard(tabId: number, read: () => Promise<TabFacts>, wat
     const start = await read();
     if (spoiled || start.activeTabId !== tabId || start.url === undefined) throw new TabChanged();
     return {
+      documentId: start.documentId,
       async check() {
         if (spoiled) throw new TabChanged();
         const now = await read().catch(() => { throw new TabChanged(); });

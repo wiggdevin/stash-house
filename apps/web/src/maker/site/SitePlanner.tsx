@@ -169,8 +169,10 @@ export function SitePlanEditor({ makeId, state, busy, pendingEdits, canvasPick =
     try {
       const end = await sendChat(scope, message, planContext(plan, state.frameId, only));
       if (end === "refused") return setError("The canvas chat is not ready. Wait for it to load, then try again.");
+      const takeReply = (sendChat as { takeLastReply?: (s: AgentScope) => AssistantTurn | null }).takeLastReply;
+      const reply = takeReply?.(scope) ?? lastReply(getSession(scope).turns);
       const after = (await qc.fetchQuery({ queryKey: siteKey(makeId), queryFn: () => siteApi.state(makeId), staleTime: 0 }).catch(() => null))?.rev ?? before;
-      const out = runOutcome(lastReply(getSession(scope).turns), before, after, hadRefs);
+      const out = runOutcome(reply, before, after, hadRefs);
       setError(out.error); setNote(out.note);
       if (!out.error) showToast({ message: `Version ${after} is live in the preview.` });
     } finally { setRun(null); }
