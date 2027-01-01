@@ -492,9 +492,12 @@ function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: numb
           renamed.set(m.id, mc.id);
           if (mc.type === "frame") shifts.set(m.id, clampFrameCopy(doc, m, mc, dx, dy));
           copies.push(mc);
-          if (mc.type === "item") for (const pid of index.get(m.id) ?? []) {
+          if (mc.type === "item") for (const pid of attachedPartIds(doc, m.id)) {
             const p = get<Json>(doc, "artboards", pid);
-            if (p?.type === "item" && p.part != null && !p.detachedFrom) copies.push(shifted(p, mc.id));
+            if (!p) continue;
+            const pc = shifted(p, renamed.get(p.parentId as string) ?? mc.id);
+            renamed.set(p.id, pc.id);
+            copies.push(pc);
           }
         }
         for (const mc of copies) {
