@@ -19,6 +19,7 @@ import { StoreAgentChangeSchema, type AgentReceipt, type StashItem, type StoreSc
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
+import { makeRunHelpers, makeUndoReq, makeUndoSeq } from "./agent-undo-helpers";
 
 const hooks = vi.hoisted(() => ({ afterTurn: null as null | (() => void), before: null as null | ((name: string) => Promise<void>), modes: [] as (string | null)[], errors: [] as string[] }));
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
@@ -117,28 +118,20 @@ const store = () => getStore(fixtureScope());
 const receipts = () => new ReceiptStore(store());
 const AGENT = "agent:test" as const, PERSON = "local-user" as const, own = { ownerAutonomy: true } as const;
 let seq = 0;
-const nextRunId = () => `r_${(0x5000 + ++seq).toString(16).padStart(32, "0")}`;
-const uniq = (p: string) => `${p} ${++seq}`;
-const req = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const { nextRunId, uniq } = makeUndoSeq(0x5000);
+const { req } = makeUndoReq(BASE);
 async function post(body: unknown, headers: Record<string, string> = {}) {
   const res = await undoRoute.POST(req("/api/agent/undo", body, headers));
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
-
-function liveRunFor(runId: string, canvasId: string): LiveRun {
-  const run: LiveRun = {
-    runId, scope: `canvas:${canvasId}`, agentName: "test-agent", conversationId: "c_" + "3".repeat(32), storeScope: fixtureScope(),
-    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), ended: new AbortController(), push: () => {},
-  };
-  agentGlobals().runs.set(runId, run);
-  return run;
-}
-function flush(run: LiveRun): AgentReceipt {
-  const { changes, labels } = takeRunChanges(run);
-  agentGlobals().runs.delete(run.runId);
-  return receipts().record({ runId: run.runId, scope: run.scope, summary: labels.join(", ") || "changes", changes });
-}
+const { liveRunFor: startRun, flush } = makeRunHelpers({
+  baseScope: fixtureScope,
+  globals: agentGlobals,
+  takeChanges: takeRunChanges,
+  receipts,
+  defaultScope: (canvasId) => `canvas:${canvasId}`,
+});
+const liveRunFor = (runId: string, canvasId: string) => startRun(runId, { canvasId });
 
 /** The server's live copy of a canvas, and the canvases a person keeps open (so the server keeps them loaded). */
 const live = (name: string) => sync.hocuspocus.documents.get(name) as unknown as Y.Doc;

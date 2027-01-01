@@ -29,6 +29,7 @@ import { ATTEMPT_LEASE_MS, EARLIER_ATTEMPTS_MAX, holdsUpdate, provesDelivery, re
 import { breakJournal, canBreakJournal, crashAndRestart } from "../agent-server/run-restart-helpers";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
+import { makeRunHelpers, makeUndoReq, makeUndoSeq } from "./agent-undo-helpers";
 
 type PeerStep = "ok" | "down" | "drop" | "lost-ack" | "crash" | "refused";
 const { docs, peer } = vi.hoisted(() => ({
@@ -133,30 +134,17 @@ const receipts = () => new ReceiptStore(store());
 const AGENT = "agent:test" as const;
 const CANVAS = "cv_undo_canvas";
 const DOC = `test:${CANVAS}`;
-let runSeq = 0, seq = 0;
-const nextRunId = () => `r_${(++runSeq).toString(16).padStart(32, "0")}`;
-const uniq = (p: string) => `${p} ${++seq}`;
-
-const req = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const runHeader = (runId: string) => ({ "x-stash-agent-run": runId });
-
-function liveRunFor(runId: string, opts: { scope?: string; workspaceId?: string; userId?: string } = {}): LiveRun {
-  const base = fixtureScope();
-  const run: LiveRun = {
-    runId, scope: opts.scope ?? `canvas:${CANVAS}`, agentName: "test-agent", conversationId: "c_" + "2".repeat(32),
-    storeScope: { workspaceId: opts.workspaceId ?? base.workspaceId, userId: opts.userId ?? base.userId },
-    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), ended: new AbortController(), push: () => {},
-  };
-  agentGlobals().runs.set(runId, run);
-  return run;
-}
-/** What the runner does at run end: the run's changes become one receipt. */
-function flush(run: LiveRun): AgentReceipt {
-  const { changes, labels } = takeRunChanges(run);
-  agentGlobals().runs.delete(run.runId);
-  return receipts().record({ runId: run.runId, scope: run.scope, summary: labels.join(", ") || "changes", changes });
-}
+let seq = 0;
+const { nextRunId, uniq } = makeUndoSeq();
+const { req, runHeader } = makeUndoReq(BASE);
+const { liveRunFor, flush } = makeRunHelpers({
+  baseScope: fixtureScope,
+  globals: agentGlobals,
+  takeChanges: takeRunChanges,
+  receipts,
+  defaultScope: `canvas:${CANVAS}`,
+  conversationChar: "2",
+});
 
 const loadDoc = (name = DOC): Y.Doc => { const d = createCanvasDoc(), s = docs.get(name); if (s) Y.applyUpdate(d, s); return d; };
 function editDoc<T>(fn: (doc: Y.Doc) => T, name = DOC): T {
