@@ -52,6 +52,17 @@ beforeEach(() => { __resetAgentStores(); __resetKeys(); sessionStorage.clear(); 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); storeChoice({ model: "reset", resolution: null, quality: null }); localStorage.clear(); });
 
 describe("estimate confirm & canvas prompt bar", () => {
+  it("explains subscription usage and keeps the reference disclosure for Codex remixes", () => {
+    const onRun = vi.fn();
+    render(<EstimateConfirm estimate={estimateOf({ provider: "codex", credits: 0, livePrice: false, sendsMedia: MEDIA })} title="Remix" onRun={onRun} onCancel={() => {}} />);
+    const box = screen.getByTestId("estimate-confirm");
+    expect(box.textContent).toContain("ChatGPT subscription");
+    expect(box.textContent).not.toMatch(/credits|fixed price|spent today/i);
+    expect(screen.getByTestId("estimate-sends-media").textContent).toContain("Sends 2 images to OpenAI");
+    fireEvent.click(within(box).getByRole("button", { name: "Run" }));
+    expect(onRun).toHaveBeenCalledOnce();
+  });
+
   it("lists sendsMedia with rights chips, disables disallowed Run, and cancels on Escape", () => {
     const onRun = vi.fn(), onCancel = vi.fn();
     render(<EstimateConfirm estimate={estimateOf({ sendsMedia: MEDIA })} title="Remix 2 images" onRun={onRun} onCancel={onCancel} />);
