@@ -60,14 +60,28 @@ export function progressStdout(totalS: number, onProgress?: (fraction: number) =
 export const timeLeft = (deadline: number) => () => { const ms = deadline - Date.now(); if (ms <= 0) throw new ToolRunError("the render ran out of time", "timeout", ""); return ms; };
 
 const ProbeJson = z.object({
-  streams: z.array(z.object({ codec_type: z.string().optional(), codec_name: z.string().optional(), pix_fmt: z.string().optional(), width: z.number().optional(), height: z.number().optional(), duration: z.string().optional() })).default([]),
+  streams: z.array(z.object({
+    codec_type: z.string().optional(), codec_name: z.string().optional(), pix_fmt: z.string().optional(),
+    width: z.number().optional(), height: z.number().optional(), duration: z.string().optional(),
+    nb_frames: z.string().optional(), avg_frame_rate: z.string().optional(),
+    tags: z.record(z.string(), z.string()).optional(),
+  })).default([]),
   format: z.object({ duration: z.string().optional(), size: z.string().optional(), format_name: z.string().optional() }).optional(),
 });
-export interface MediaProbe { durationS: number | null; width: number | null; height: number | null; hasVideo: boolean; hasAudio: boolean; videoCodec: string | null; audioCodec: string | null; pixelFormat: string | null; formatName: string | null; }
+export interface MediaProbe { durationS: number | null; width: number | null; height: number | null; hasVideo: boolean; hasAudio: boolean; videoCodec: string | null; audioCodec: string | null; pixelFormat: string | null; formatName: string | null; /** How long the pictures last, when the file says: the sound may run longer. */ pictureS?: number | null; /** Video frame count when reported by the container. */ frames?: number | null; /** Average video frame rate (fps) when reported. */ fps?: number | null; /** Language tag per audio stream, in stream order. */ audioLanguages?: (string | null)[]; /** More than one picture track, or captions: a re-encode would have to choose. */ extras?: boolean; }
 const toNum = (s: string | undefined): number | null => { const n = s === undefined ? NaN : Number(s); return Number.isFinite(n) ? n : null; };
+const toFps = (s: string | undefined): number | null => {
+  if (!s) return null;
+  const [n, d = "1"] = s.split("/"), a = Number(n), b = Number(d);
+  return Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0 ? a / b : null;
+};
 export function parseProbe(json: unknown): MediaProbe {
-  const p = ProbeJson.parse(json), v = p.streams.find((s) => s.codec_type === "video"), a = p.streams.find((s) => s.codec_type === "audio");
-  return { durationS: toNum(p.format?.duration) ?? toNum(v?.duration), width: v?.width ?? null, height: v?.height ?? null, hasVideo: Boolean(v), hasAudio: Boolean(a), videoCodec: v?.codec_name ?? null, audioCodec: a?.codec_name ?? null, pixelFormat: v?.pix_fmt ?? null, formatName: p.format?.format_name ?? null };
+  const p = ProbeJson.parse(json), v = p.streams.find((s) => s.codec_type === "video"), audios = p.streams.filter((s) => s.codec_type === "audio"), a = audios[0];
+  const frames = toNum(v?.nb_frames);
+  return { durationS: toNum(p.format?.duration) ?? toNum(v?.duration), width: v?.width ?? null, height: v?.height ?? null, hasVideo: Boolean(v), hasAudio: Boolean(a), videoCodec: v?.codec_name ?? null, audioCodec: a?.codec_name ?? null, pixelFormat: v?.pix_fmt ?? null, formatName: p.format?.format_name ?? null,
+    pictureS: toNum(v?.duration), frames: frames && frames > 0 ? Math.round(frames) : null, fps: toFps(v?.avg_frame_rate),
+    audioLanguages: audios.map((s) => s.tags?.language ?? null),
+    extras: p.streams.filter((s) => s.codec_type === "video").length > 1 || p.streams.some((s) => s.codec_type === "subtitle") };
 }
 export async function probeMedia(ffprobe: string, absPath: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<MediaProbe> {
   const { stdout } = await runTool(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-protocol_whitelist", "file", `file:${absPath}`], { timeoutMs: opts.timeoutMs ?? 20_000, signal: opts.signal, maxBuffer: 4 * 1024 * 1024 });

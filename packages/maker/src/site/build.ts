@@ -13,7 +13,8 @@ import { compileSiteCss, isIosIconClass, type SiteFontFace } from "./tailwind";
 export class SiteBuildError extends Error {}
 export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
 export class FragmentIdsMismatch extends Error {}
-export interface ResolvedMedia { file: string; bytes: number; }
+/** `scrub`: a film that follows the scroll. "ready" is served exactly as it is; "failed" could not be made ready, so it keeps whatever key frames it has. */
+export interface ResolvedMedia { file: string; bytes: number; scrub?: "ready" | "failed"; }
 export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; /** CSS font-weight: "700", or "300 800" for a variable file. */ weight?: string }[]; }
 export interface SiteBoundFonts { families: string[]; faces: SiteFontFace[]; defaultFamily: string; itemIds: string[]; warnings?: string[]; }
 export interface SiteBindings { media: Record<string, string | null>; fonts?: SiteBoundFonts; }
@@ -29,7 +30,7 @@ export interface SiteBuildInput {
   fonts: readonly SiteFontSource[]; defaultFont: { family: string; file: string } | null;
   tailwindDir?: string; maxBytes?: number; encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
   /** A copy of a film every browser can play, or null when the film is fine as it is. */
-  encodePlay?: (file: string) => Promise<string | null>;
+  encodePlay?: (file: string, opts?: { lighten?: boolean }) => Promise<string | null>;
   source?: "spec" | "canvas"; popoverFallback?: boolean; storedBuild?: boolean; bindings?: SiteBindings; newMediaDir?: string; rebind?: ReadonlySet<string>;
 }
 export interface SiteBuildOutput { pages: SitePageInfo[]; bytes: number; warnings: string[]; sources: MadeFrom[]; bindings: SiteBindings; anchors: (string | null)[][]; }
@@ -102,30 +103,36 @@ export function boundElsewhere(input: Pick<SiteBuildInput, "bindings" | "mediaDi
   const name = input.bindings?.media[mediaBindingKey(ref, slot)];
   return name !== undefined && !(typeof name === "string" && !existsSync(join(input.mediaDir, name)) && input.rebind?.has(ref.itemId));
 }
-async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMedia">, htmls: readonly string[]): Promise<Map<string, { video: string; poster: string }>> {
-  const out = new Map<string, { video: string; poster: string }>();
-  if (!input.encodeScrub) return out;
+type ScrubFiles = Map<string, { video: string; poster: string } | null>;
+async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMedia">, htmls: readonly string[]): Promise<ScrubFiles> {
+  const out: ScrubFiles = new Map();
   for (const html of htmls) for (const ref of scrubVideoRefs(html)) {
     if (out.has(refKey(ref))) continue;
     const found = input.resolveMedia(ref, "any");
     if (!found || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
-    const encoded = await input.encodeScrub(found.file);
-    if (encoded) out.set(refKey(ref), encoded);
+    out.set(refKey(ref), input.encodeScrub ? await input.encodeScrub(found.file) : null);
   }
   return out;
 }
-const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
-  !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
+const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: Readonly<ScrubFiles>): SiteBuildInput["resolveMedia"] =>
+  !scrub.size ? resolve : (ref, slot) => {
+    const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined;
+    if (file) return { file, bytes: statSync(file).size, scrub: "ready" };
+    const found = resolve(ref, slot);
+    return found && hit === null ? { ...found, scrub: "failed" } : found;
+  };
 
 export const PLAY_FALLBACK_WARNING = "A film could not be checked or converted, so the site uses the original file. Some browsers may not play it.";
-/** Films the visitor plays, in a form every browser can play. A scrubbed film already is. */
+/** Films the visitor plays, in a form every browser can play and no heavier than needed. A film that follows the scroll is never lightened here: that would cost it the key frames it seeks by. */
 export async function withPlayable(resolve: SiteBuildInput["resolveMedia"], uses: readonly SiteMediaUse[], encodePlay: SiteBuildInput["encodePlay"], warnings: string[]): Promise<SiteBuildInput["resolveMedia"]> {
   if (!encodePlay) return resolve;
-  const plays = new Map<string, string>();
-  for (const { ref, slot } of uses) {
-    const found = slot === "image" ? null : resolve(ref, slot);
-    if (!found || plays.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
-    try { const file = await encodePlay(found.file); if (file) plays.set(found.file, file); }
+  const plays = new Map<string, string>(), attempted = new Set<string>(), playable = uses.flatMap(({ ref, slot }) => (slot === "image" ? [] : resolve(ref, slot) ?? []));
+  // One file can be asked for under two names, so what follows the scroll is decided by the file.
+  const followed = new Set(playable.filter((m) => m.scrub === "failed").map((m) => m.file));
+  for (const found of playable) {
+    if (found.scrub === "ready" || attempted.has(found.file) || !/\.(mp4|webm|mov|m4v)$/i.test(found.file)) continue;
+    attempted.add(found.file);
+    try { const file = await encodePlay(found.file, { lighten: !followed.has(found.file) }); if (file) plays.set(found.file, file); }
     catch (e) { if (!(e instanceof ScrubEncodeError)) throw e; addWarnings(warnings, [PLAY_FALLBACK_WARNING]); }
   }
   return !plays.size ? resolve : (ref, slot) => { const found = resolve(ref, slot), file = found && slot !== "image" ? plays.get(found.file) : undefined; return file ? { file, bytes: statSync(file).size } : found; };

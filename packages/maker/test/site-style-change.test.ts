@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SiteSpecSchema, type SiteSpec, type SiteWriteOp } from "@stash/schema";
@@ -79,6 +79,18 @@ describe("targeted style writes", () => {
     expect(await scrub("", "")).toEqual(["data-sc-scrub", "muted"]);
     expect(await scrub("autoplay loop muted", "")).toEqual(["data-sc-scrub", "muted"]);
     expect(await scrub("data-sc-scrub", null)).toEqual(["controls"]);
+  });
+  it("never passes a film that follows the scroll through a second time", async () => {
+    await withFixture(`<section><h1>Hi</h1><p>x</p></section>`, async (f) => {
+      const enc = join(f.root, "enc.mp4"), poster = join(f.root, "enc.jpg"), again: string[] = [];
+      writeFileSync(enc, "scrub-video"); writeFileSync(poster, Buffer.from([0xff, 0xd8, 0xff, 0xd9])); writeFileSync(join(f.root, "film.mp4"), "raw");
+      const ops: SiteWriteOp[] = [{ op: "section", key: "hero", html: `<section data-sc-act="scrub" data-sc-span="3"><div data-sc-stage class="sc-stage"><h1>Hi</h1><video data-sc-scrub playsinline src="stash:film"></video></div></section>` }];
+      expect(await writeSiteChange({ ...f.input, ops, encodeScrub: async () => ({ video: enc, poster }), encodePlay: async (x) => { again.push(x); return null; } })).toMatchObject({ unchanged: false });
+      const asked: unknown[] = [];
+      await writeSiteChange({ ...f.input, ops, outDir: join(f.root, "failed"), mediaDir: join(f.root, "failed-media"), encodeScrub: async () => null, encodePlay: async (_, o) => { asked.push(o?.lighten); return null; } });
+      expect(asked).toEqual([false]);
+      expect([again, readdirSync(f.input.mediaDir).filter((n) => n.endsWith(".mp4")).map((n) => readFileSync(join(f.input.mediaDir, n), "utf8"))]).toEqual([[], ["scrub-video"]]);
+    }, undefined, ["film"], [], { mode: "scroll" });
   });
   it("counts a film's size after it is made playable", async () => {
     await withFixture(`<section><h1>Hi</h1><p>x</p></section>`, async (f) => {
