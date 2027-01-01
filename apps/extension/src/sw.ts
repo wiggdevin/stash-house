@@ -245,7 +245,7 @@ type SvgSource = { index: number; hash: number } | { text: string };
 async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, signal?: AbortSignal): Promise<{ blob: Blob; w: number; h: number }> {
   const prev = svgTail;
   let release!: () => void, timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, acquired = false;
-  let done: Promise<unknown> | undefined;
+  let done: Promise<{ blob: Blob; w: number; h: number }> | undefined;
   svgTail = new Promise<void>((r) => (release = r));
   const cancelled = new Promise<never>((_, rej) => { onAbort = () => rej(new MediaError("Cancelled: a newer scan", true)); if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true }); });
   cancelled.catch(noop);
