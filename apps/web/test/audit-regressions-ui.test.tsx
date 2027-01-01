@@ -484,6 +484,57 @@ describe("web UI audit regressions", () => {
                   ],
                 },
               },
+              {
+                id: "my-lock",
+                name: "Alias Lock",
+                icon: "lock",
+                placement: "more",
+                order: 38,
+                action: { kind: "builtin", ref: "lock" },
+              },
+              {
+                id: "macro-alias-lock-delete",
+                name: "Alias Lock Keep Locked",
+                icon: "sparkles",
+                placement: "rail",
+                order: 39,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "focus-nodes", args: { ids: [id1] } },
+                    { command: "my-lock", args: { locked: true } },
+                    { command: "delete" },
+                  ],
+                },
+              },
+              {
+                id: "macro-panel-lock-delete",
+                name: "Lock Live Panel Then Delete",
+                icon: "sparkles",
+                placement: "rail",
+                order: 40,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "lock", args: { locked: true } },
+                    { command: "delete" },
+                  ],
+                },
+              },
+              {
+                id: "macro-empty-lock",
+                name: "Clear Selection Then Lock",
+                icon: "sparkles",
+                placement: "rail",
+                order: 41,
+                action: {
+                  kind: "macro",
+                  steps: [
+                    { command: "clear-selection" },
+                    { command: "lock", args: { locked: true } },
+                  ],
+                },
+              },
             ],
           },
         });
@@ -547,6 +598,29 @@ describe("web UI audit regressions", () => {
     expect(panels).toHaveLength(1);
     expect(panels[0]?.targetIds).toHaveLength(1);
     expect(doc.getMap("artboards").has(panels[0]!.targetIds[0]!)).toBe(true);
+
+    // Round 4 P1-2: focusing live panel -> lock { locked: true } -> delete locks and preserves the live panel.
+    const focusPanel = await act(async () => new Promise<ClientCommandResponse>((resolve) => {
+      window.dispatchEvent(new CustomEvent<ClientCommandEventDetail>(CLIENT_COMMAND_EVENT, {
+        detail: { commandId: "cmd_focus_panel", command: { type: "focus_nodes", ids: [panels[0]!.id] }, respond: resolve },
+      }));
+    }));
+    expect(focusPanel.ok).toBe(true);
+    const lockPanelDel = await runAction("macro-panel-lock-delete");
+    expect(lockPanelDel.ok).toBe(true);
+    expect(listLivePanels(doc)).toHaveLength(1);
+    expect(listLivePanels(doc)[0]?.locked).toBe(true);
+
+    // Round 4 P1-2: lock with no lockable targets fails explicitly.
+    const emptyLock = await runAction("macro-empty-lock");
+    expect(emptyLock.ok).toBe(false);
+
+    // Round 4 P1-1: built-in alias "my-lock" forwards args { locked: true } so an already-locked item stays locked and is not deleted.
+    setLocked(doc, [id1], true, LOCAL);
+    const aliasLockDel = await runAction("macro-alias-lock-delete");
+    expect(aliasLockDel.ok).toBe(true);
+    expect(ops.listItemNodes(doc).find((n) => n.id === id1)?.locked).toBe(true);
+    setLocked(doc, [id1], false, LOCAL);
   });
 
   it("HTML widget updates visible DOM content in place on live prop updates without reloading srcDoc", () => {

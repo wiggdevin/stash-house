@@ -430,7 +430,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const arrangeable = (ids: readonly string[]) =>
       ids.length === 1 ? (itemById.get(ids[0]!) ?? liveMaker.byId.get(ids[0]!) ?? cardMap.get(ids[0]!) ?? null) : null;
     const lockable = (ids: readonly string[]) =>
-      ids.flatMap((id) => itemById.get(id) ?? liveMaker.byId.get(id) ?? cardMap.get(id) ?? []);
+      ids.flatMap((id) => itemById.get(id) ?? liveMaker.byId.get(id) ?? floatMap.get(id) ?? []);
     const frameFor = (ids: readonly string[]) => {
       for (const id of ids) {
         const m = liveMaker.byId.get(id);
@@ -445,7 +445,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const arrangeableOf = (ids: readonly string[]) =>
     ids.length === 1 ? (byId.get(ids[0]!) ?? maker.byId.get(ids[0]!) ?? cardById.get(ids[0]!) ?? null) : null;
   const lockableOf = (ids: readonly string[]) =>
-    ids.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? cardById.get(id) ?? []);
+    ids.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id) ?? []);
   const arrangeable = arrangeableOf(sel);
   const lockable = lockableOf(sel);
   const allLocked = lockable.length > 0 && lockable.every((n) => n.locked);
@@ -473,13 +473,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     setSelected(kept);
     return kept;
   };
-  const toggleLock = (ids: readonly string[] = sel) => {
+  const toggleLock = (ids: readonly string[] = sel): boolean => {
     const liveState = readLiveDoc(doc);
     const targets = liveState ? liveState.lockable(ids) : lockableOf(ids);
-    if (!doc || !targets.length) return;
+    if (!doc || !targets.length) return false;
     const lockedNow = targets.every((n) => n.locked);
     if (document.activeElement?.closest("[data-testid^=canvas-node-resize-]")) hostRef.current?.focus();
-    step(lockedNow ? "Unlock" : "Lock", () => setLocked(doc, targets.map((n) => n.id), !lockedNow, LOCAL));
+    let ok = false;
+    step(lockedNow ? "Unlock" : "Lock", () => { setLocked(doc, targets.map((n) => n.id), !lockedNow, LOCAL); ok = true; });
+    return ok;
   };
   const motionWhy = sel.length === 1 ? motionBlock(one) : "select one image or video card";
   const makeMotion = async (ids: readonly string[] = sel, workingSel?: { ids: string[] }): Promise<boolean> => {
@@ -1634,17 +1636,22 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       }
       case "motion":
         return (await makeMotion(activeSel, workingSel)) ? "ok" : "failed";
-      case "lock":
-        if (typeof args?.locked === "boolean" && doc && activeLockable.length) {
+      case "lock": {
+        if (typeof args?.locked === "boolean") {
+          if (!doc || !activeLockable.length) return "failed";
           const wantLock = args.locked;
-          step(wantLock ? "Lock" : "Unlock", () => setLocked(doc, activeLockable.map((n) => n.id), wantLock, LOCAL));
-        } else {
-          toggleLock(activeSel);
+          let ok = false;
+          step(wantLock ? "Lock" : "Unlock", () => { setLocked(doc, activeLockable.map((n) => n.id), wantLock, LOCAL); ok = true; });
+          return ok ? "ok" : "failed";
         }
-        return "ok";
-      case "unlock":
-        if (doc && activeLockable.length) step("Unlock", () => setLocked(doc, activeLockable.map((n) => n.id), false, LOCAL));
-        return "ok";
+        return toggleLock(activeSel) ? "ok" : "failed";
+      }
+      case "unlock": {
+        if (!doc || !activeLockable.length) return "failed";
+        let ok = false;
+        step("Unlock", () => { setLocked(doc, activeLockable.map((n) => n.id), false, LOCAL); ok = true; });
+        return ok ? "ok" : "failed";
+      }
       case "front":
       case "forward":
       case "backward":
@@ -1734,12 +1741,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     tool: CanvasToolDef,
     visited: Set<string> = new Set(),
     workingSel?: { ids: string[] },
+    args?: Record<string, unknown>,
   ): Promise<boolean> => {
     if (visited.has(tool.id)) return false;
     visited.add(tool.id);
     const nextSel = workingSel ?? { ids: [...sel] };
     try {
-      if (tool.action.kind === "builtin") return (await runBuiltInAction(tool.action.ref, undefined, visited, nextSel)) === "ok";
+      if (tool.action.kind === "builtin") return (await runBuiltInAction(tool.action.ref, args, visited, nextSel)) === "ok";
       if (tool.action.kind === "prompt") {
         openCanvasChat(canvasId, tool.action.prompt);
         return true;
@@ -1757,7 +1765,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
         if (!nested) return false;
         if (visited.has(nested.id)) continue;
-        if (!(await runChromeTool(nested, visited, nextSel))) return false;
+        if (!(await runChromeTool(nested, visited, nextSel, macroStep.args))) return false;
       }
       return true;
     } catch (err) {
@@ -1841,7 +1849,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           if (visited.has(tool.id)) {
             return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind, skipped: "cycle" } };
           }
-          const ran = await runChromeTool(tool, visited, workingSel);
+          const ran = await runChromeTool(tool, visited, workingSel, cmd.payload);
           if (!ran) return { ok: false, error: `Action cycle or failure in tool: ${tool.id}` };
           return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };
         }
