@@ -1,12 +1,12 @@
 import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listFrames, resizeFrame, setFrameMake, showSitePages, sitePageViewRefusal } from "@stash/doc";
-import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
+import { MAKER_RUN_CAPS, SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
-import { CanvasWriteRefused, ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError, webRefusal } from "../errors";
 import { forgetAddedFrame } from "../edit-record";
 import { bandOf } from "../placement";
 import type { Doc } from "yjs";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
-import { resolvedSelection } from "../seen";
+import { canvasItemIds, nothingSelected, resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { appProblems, type Screen } from "./app-check";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
@@ -27,10 +27,12 @@ type Reference = { id: string; kind: string; colors: string[] };
 const siteReview = (ctx: ToolContext, frameId: string, makeId: string) => ((ctx.budget.reviewSites ??= new Map()).set(frameId, makeId), viewBalance(ctx));
 export const viewBalance = (ctx: ToolContext) => ({ viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0), siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0 });
 class SiteRefusal extends ToolError {
-  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number) {
-    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status } });
+  constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null, status?: number, failureCode?: string) {
+    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message, { failure: { status, code: failureCode } });
   }
 }
+/** How a picture or film a site was refused becomes one it may use, said wherever a site is written. */
+const SOURCES_HINT = "A site may also use what this chat's search_library, get_board or view_items showed, and what it generated. Look the item up with one of those, or put it on the canvas with place_assets, then send this again. The selection was fixed when the message was sent, so if neither works, ask the person to select the item and send again, or go on without it and say so";
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
 class LinkTooLarge extends Error {}
 /** The frame a build is for became a page view of a site while the call waited, so it takes no site link. */
@@ -43,11 +45,12 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   const res = await apiFetch(ctx, path, body === undefined ? undefined : post(body)), json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
-    const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
+    const refusal = webRefusal(o, res.status), msg = typeof o.error === "string" && o.error ? refusal.message : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
+    if (o.code === "source_not_found" && msg.includes("not allowed:")) throw new SiteRefusal(`${msg}. ${SOURCES_HINT}`, o.code, typeof o.opIndex === "number" ? o.opIndex : null, res.status);
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, typeof o.code === "string" ? o.code : null, typeof o.opIndex === "number" ? o.opIndex : null, res.status, refusal.code);
   }
   const parsed = schema.safeParse(json);
-  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
+  if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read", { failure: { code: "malformed_response" } });
   return { data: parsed.data, status: res.status };
 }
 const api = async <T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown) => (await apiWithStatus(ctx, path, schema, body)).data;
@@ -133,23 +136,40 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
   const why = siteEditRefusal(ctx, doc, frame.id);
   if (why) throw new ToolError(`${why}. The site's own frame is ${ctx.config.seat ? "" : `"${frame.name.slice(0, 80)}" `}(${frame.id}); a selected page view does not count. ${hint}`);
 }
-async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | null> {
-  const fail = (why: string) => new ToolError(`could not read selected item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
+/** Null when there is no such item or, for one that was only named (`forMake`), when this run may not build from it. */
+async function referenceItem(ctx: ToolContext, id: string, forMake = false): Promise<Reference | null> {
+  const fail = (why: string) => new ToolError(`could not read ${forMake ? "" : "selected "}item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
   let res: Response;
-  try { res = await ctx.api(`/items/${encodeURIComponent(id)}`); } catch { throw fail("the Stash House web API is not reachable"); }
-  if (res.status === 404) return null;
+  try { res = await ctx.api(`/items/${encodeURIComponent(id)}${forMake ? "?use=make" : ""}`); } catch { throw fail("the Stash House web API is not reachable"); }
+  if (res.status === 404 || (forMake && res.status === 403)) return null;
   if (!res.ok) throw fail(`HTTP ${res.status}`);
   const parsed = ItemAnswerSchema.safeParse(await res.json().catch(() => null));
   if (!parsed.success) throw fail("its answer could not be read");
   return { id, kind: parsed.data.item.kind, colors: parsed.data.item.colors ?? [] };
 }
+async function readReferences(ctx: ToolContext, ids: readonly string[], forMake = false): Promise<Reference[]> {
+  const found: (Reference | null)[] = [];
+  for (let i = 0; i < ids.length; i += 20) found.push(...(await Promise.all(ids.slice(i, i + 20).map((id) => referenceItem(ctx, id, forMake)))));
+  return found.filter((r): r is Reference => r !== null);
+}
+const isReference = (r: Reference): boolean => REFERENCE_KINDS.includes(r.kind);
 async function selectedReferences(ctx: ToolContext): Promise<{ ids: string[]; refs: Reference[] }> {
-  const { ids } = resolvedSelection(ctx), found: (Reference | null)[] = [];
-  for (let i = 0; i < ids.length; i += 20) found.push(...(await Promise.all(ids.slice(i, i + 20).map((id) => selectedItem(ctx, id)))));
-  return { ids, refs: found.filter((r): r is Reference => r !== null && REFERENCE_KINDS.includes(r.kind)) };
+  const { ids } = resolvedSelection(ctx);
+  return { ids, refs: (await readReferences(ctx, ids)).filter(isReference) };
+}
+type DirectionItems = { ids: string[]; refs: Reference[]; fromCanvas: boolean };
+/** The items direction may name. With nothing selected the chat calls every item on the canvas a reference, so the ones named count when they are there and this run may build from them. */
+async function directionItems(ctx: ToolContext, input: AgentToolInput<"build_site">): Promise<DirectionItems> {
+  if (!nothingSelected(ctx)) return { ...(await selectedReferences(ctx)), fromCanvas: false };
+  const refs = input.direction?.refs ?? [];
+  // A list that is too long is refused for its length alone, so its items are not read.
+  if (!refs.length || refs.length > SITE_DIRECTION_REFS_MAX) return { ids: [], refs: [], fromCanvas: true };
+  const here = canvasItemIds(canvasOf(ctx).doc), named = [...new Set(refs.flatMap(membersOf))].filter((id) => here.has(id));
+  const usable = await readReferences(ctx, named, true);
+  return { ids: usable.map((r) => r.id), refs: usable.filter(isReference), fromCanvas: true };
 }
 const membersOf = (r: { itemId: string; sequence?: string[] }): string[] => !r.sequence ? [r.itemId] : r.sequence.includes(r.itemId) ? r.sequence : [r.itemId, ...r.sequence];
-function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[]; refs: Reference[] }): string[] {
+function checkDirection(input: AgentToolInput<"build_site">, sel: DirectionItems): string[] {
   const d = input.direction, nothing = "Nothing was built.";
   if (!d) {
     if (sel.refs.length) throw new ToolError(`direction is required: the selection holds the references ${sel.refs.map((r) => r.id).join(", ")}; pass direction with one refs entry for each (takes, or skip with a reason). ${nothing}`);
@@ -161,13 +181,14 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   for (const id of members) (seen.has(id) ? dupRefs : seen).add(id);
   if (dupRefs.size) problems.push(`direction.refs names ${[...dupRefs].join(", ")} more than once; every refs[].itemId and sequence member must be unique`);
   const selected = new Set(sel.ids), outside = [...new Set(members.filter((id) => !selected.has(id)))];
-  if (outside.length) problems.push(`direction.refs names ${outside.join(", ")}, not in the selection; only items from get_selection count for direction. The selection was fixed when the message was sent. Ask the person to select the item and send again, or build without it and say so`);
+  if (sel.fromCanvas) { if (outside.length && d.refs.length <= SITE_DIRECTION_REFS_MAX) problems.push(`direction.refs names ${outside.join(", ")}, not usable here: nothing is selected, so direction may name only finished items on this canvas that this run may use. Leave out the others`); }
+  else if (outside.length) problems.push(`direction.refs names ${outside.join(", ")}, not in the selection; only items from get_selection count for direction. The selection was fixed when the message was sent. Ask the person to select the item and send again, or build without it and say so`);
   const stills = new Set(sel.refs.filter((r) => r.kind === "image").map((r) => r.id));
   for (const r of d.refs) {
     if (r.sequence) {
       if (r.sequence[0] !== r.itemId) problems.push(`direction.refs (${r.itemId}).sequence must start with its itemId (the first still); it starts with ${r.sequence[0]}`);
       const notStill = [...new Set(r.sequence.filter((id) => selected.has(id) && !stills.has(id)))];
-      if (notStill.length) problems.push(`direction.refs (${r.itemId}).sequence holds ${notStill.join(", ")}, not a still image; a sequence holds only selected images`);
+      if (notStill.length) problems.push(`direction.refs (${r.itemId}).sequence holds ${notStill.join(", ")}, not a still image; a sequence holds only ${sel.fromCanvas ? "" : "selected "}images`);
     }
     if (r.skip !== undefined) { const len = r.skip.trim().length; if (len < 1 || len > SITE_DIRECTION_SKIP_MAX) problems.push(`direction.refs (${r.itemId}).skip is ${len} characters; needs 1 to ${SITE_DIRECTION_SKIP_MAX}`); }
   }
@@ -191,7 +212,27 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   if (patterns < need) problems.push(`direction.sections: use at least ${need} different patterns (${patterns} now)`);
   if (problems.length) throw new ToolError(`${problems.join(". ")}. ${nothing}`);
   const visual = d.refs.filter((r) => membersOf(r).some((id) => sel.refs.some((s) => s.id === id)));
-  return visual.length && visual.every((r) => r.skip !== undefined) ? [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
+  return visual.length && visual.every((r) => r.skip !== undefined) ? [`every ${sel.fromCanvas ? "" : "selected "}reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
+}
+const CANVAS_REFS_MIN = 4, CANVAS_REFS_VIEWED = 6, CANVAS_REFS_CALLS_LEFT = 6;
+/**
+ * A new page made without looking at the canvas references this run was given (config.references, set by the chat only for
+ * such a page), or mostly from other pictures, is refused once, with what is missing. The next call goes through: the user
+ * may have asked for other pictures. Too few calls left to act on it, and it is not refused at all.
+ */
+function checkCanvasReferences(ctx: ToolContext, input: AgentToolInput<"build_site">): void {
+  const refs = new Set(ctx.config.references ?? []);
+  if (ctx.budget.referencesChecked || refs.size < CANVAS_REFS_MIN || (ctx.budget.callsLeft ?? Infinity) < CANVAS_REFS_CALLS_LEFT) return;
+  ctx.budget.referencesChecked = true;
+  const html = [...input.pages.flatMap((p) => p.sections.map((s) => s.html)), input.header?.html ?? "", input.footer?.html ?? ""].join("\n");
+  const used = new Set(Array.from(html.matchAll(/=\s*["']?\s*stash:([A-Za-z0-9_:.-]{1,200})/g), (m) => m[1]!)), others = [...used].filter((id) => !refs.has(id)).length;
+  const canView = (!ctx.config.tools || ctx.config.tools.has("view_items")) && (ctx.budget.views ?? 0) < MAX_VIEW_CALLS, viewed = [...refs].filter((id) => ctx.budget.seen?.has(id)).length;
+  const problems = [
+    ...(canView && viewed < Math.min(CANVAS_REFS_VIEWED, refs.size) ? [`you looked at ${viewed} of them`] : []),
+    ...(others * 2 > used.size ? [`${others} of the ${used.size} library items on this page are not among them`] : []),
+  ];
+  if (!problems.length) return;
+  throw new ToolError(`the user's canvas gives ${refs.size} references for this page, and ${problems.join(", and ")}. ${canView ? "Look at a spread of them with view_items (inspiration `items` and `more` list them), take" : "Take"} the look and pictures from them, then build. If the user asked for something else, call again and say in your reply what you used instead of their references. Nothing was built.`);
 }
 async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs: readonly Reference[]): Promise<string[]> {
   const candidates = refs.filter((r) => !EXACT_PALETTE_KINDS.includes(r.kind) && paletteCopies(r.colors, r.colors).length);
@@ -207,7 +248,8 @@ async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs:
 export const handlers: Pick<ToolHandlers, Names> = {
   async build_site(ctx, input) {
     canvasOf(ctx);
-    const sel = await selectedReferences(ctx), directionWarnings = checkDirection(input, sel);
+    const sel = await directionItems(ctx, input), directionWarnings = checkDirection(input, sel);
+    checkCanvasReferences(ctx, input);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined, makeId: string, makeCreated = false, expectRev: number | undefined;
     // Each write goes to the copy current at that moment, taken after every wait (retake): another call's refused write
@@ -298,8 +340,6 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try { out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) }); }
     catch (e) {
       if (!(e instanceof SiteRefusal)) throw await unknownBuild(e);
-      if (e.code === "source_not_found" && e.message.includes("not allowed:"))
-        return fail(new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.", { cause: e }));
       return fail(e);
     }
     try { await link(); } catch (e) {
@@ -379,10 +419,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
     if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
-    let cause: unknown; // the check that failed, for the log; the reply stays the same
-    const failed = (e: unknown) => { cause = e; };
-    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId, failed) : null);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"), { cause });
+    let cause: unknown; // the read that failed, for its code and status
+    const failed = (e: unknown) => { cause = e; }, readsPeers = !!ctx.config.seat || isOutsideAgent(ctx);
+    const own = await selectedSite(ctx, input.frameId, failed), site = own ?? (readsPeers ? await readableSite(ctx, input.frameId, failed) : null);
+    if (!site) throw siteRefusal(ctx, input.frameId, "Nothing was read", !readsPeers, cause);
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
     let read: SiteReadThemed;
@@ -395,8 +435,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
   },
   async change_site(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
-    const site = await selectedSite(ctx, input.frameId);
-    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    let cause: unknown;
+    const site = await selectedSite(ctx, input.frameId, (e) => { cause = e; });
+    if (!site) throw siteRefusal(ctx, input.frameId, "Nothing was changed", true, cause);
     const { ops, problems } = expandRowOps(input.ops, new Set(site.pages.map((p) => p.path)));
     const body = { expectRev: input.expectRev, ops }, bytes = Buffer.byteLength(JSON.stringify(body));
     if (problems.length) {
@@ -404,7 +445,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       throw new ToolError(`change_site refused, nothing was changed: ${problems.join("; ")}.`);
     }
     if (bytes > SITE_CHANGE_BODY_MAX) throw new ToolError(`the change is ${bytes} bytes; one change_site call takes at most ${SITE_CHANGE_BODY_MAX} bytes (1 MiB). Nothing was changed.`);
-    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw siteRefusal(ctx, input.frameId, "Nothing was changed", true);
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
       ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
@@ -425,8 +466,26 @@ function expandRowOps(ops: readonly SiteAgentWriteOp[], pages: ReadonlySet<strin
   });
   return { ops: out, problems };
 }
-const notOwner = (frameId: string, nothing: string) =>
-  `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
+/**
+ * Why a site tool may not use this frame: the one cause that holds, in the order siteMakeOf checks. A failed read keeps
+ * its own code and status. Only an ownership refusal speaks of ownership, and only where the call needs it.
+ */
+function siteRefusal(ctx: ToolContext, frameId: string, nothing: string, checkEdit: boolean, cause?: unknown): ToolError {
+  const has = (tool: string) => !ctx.config.tools || ctx.config.tools.has(tool);
+  const refuse = (why: string, code?: string) => new ToolError(`${why}. ${nothing}.`, { failure: { code } });
+  if (cause !== undefined) return new ToolError(`the site of ${ctx.canvas && getFrame(ctx.canvas, frameId) ? `frame ${frameId}` : "that frame"} could not be read. ${nothing}.`, { cause });
+  if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return refuse("this run has no canvas whose sites it can use", "refused");
+  const f = getFrame(ctx.canvas, frameId);
+  if (!f || f.id !== frameId) return refuse(`that frame is not on this canvas${has("get_canvas") ? "; get_canvas lists the frames" : ""}`, "frame_not_found"); // the id is the caller's text, so it is not repeated
+  const frame = `frame ${frameId}`;
+  if (isSitePageView(f)) return refuse(`${frame} is a page view; use the site's own frame`, "wrong_node_type");
+  if (f.makeType !== "site") return refuse(`${frame} is not a site frame`, "wrong_node_type");
+  const noEdit = siteEditRefusal(ctx, ctx.canvas, frameId), why = checkEdit ? noEdit : null;
+  if (!f.makeId) return refuse(`${frame} has no site yet${noEdit ? `, and you cannot build one there: ${noEdit}` : has("build_site") && (ctx.budget.maker?.siteBuilds ?? 0) < MAKER_RUN_CAPS.siteBuilds ? "; build_site makes one" : ""}`, "not_built");
+  if (!MakeIdSchema.safeParse(f.makeId).success) return refuse(`the site link of ${frame} is broken; use another frame, or tell the person`, "refused");
+  if (why) return refuse(`${frame} is not the unlocked own frame of a built site you made or the user selected: ${why}`);
+  return refuse(`${frame} and its site do not match, or the link between them changed during this call`, "stale_read");
+}
 export function cappedRead(read: SiteReadThemed, exact = false): string {
   type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
   const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page", i }));
@@ -515,7 +574,7 @@ export const siteModeOf = (pages: readonly { sections: readonly { html: string }
   pages.some((p) => p.sections.some((s) => /<[a-z][^>]*\sdata-sc-[a-z-]+[\s=>/]/i.test(s.html))) ? "scroll" : "static";
 
 export const descriptions: Record<Names, string> = {
-  build_site: `Tailwind HTML sections, no scripts or handlers. Media stash:<itemId>#<part>. Video src: stash:<itemId> with no part. #cover and image slots give the poster. One page unless asked, at most six. Home page is "index", paths short lower-case words. Use a site-unique key per section (from plan), returned as pages[].sections[].key. Shared header (<nav> links to every page by path) and footer as {html} once. Only id="anchor-<word>" on stable section containers, href="#anchor-<word>" or "programs#anchor-<word>". No form tags, never replace a form with a mailto: link, never invent an email address. Draw <div role="group" aria-label="<purpose> (form preview, not connected)"> with <p>Form preview: not connected yet.</p>, each field a <span> label and <div> box with <span> hint (no brackets), and one <button>. Header brand + nav: "flex flex-wrap items-center justify-between gap-x-6 gap-y-2", nav class "flex flex-wrap gap-x-4 gap-y-1" (over five links: "overflow-x-auto whitespace-nowrap"). Nav never hidden at base width. Use your or selected site frameId. With context.siteStart omit frameId to build only into that frame. With neither it creates a site frame. A phone app: app:true, one page per screen, no header or footer. Every screen then shows on the canvas as an iPhone; screenFrameIds lists them, home first, for view_frame (three per call). Selected items need direction (not font-family, motion, recipe, prompt, editing-tactic): refs (at most ${SITE_DIRECTION_REFS_MAX}), one per selected reference {itemId, takes:[palette|type|layout|imagery|mood]|skip:"why" (<= ${SITE_DIRECTION_SKIP_MAX} chars)}, naming only items the person selected (fonts go in typePair, never in refs); ordered frames from one video (selected stills) are one entry: sequence:[itemId, next frame, ...] (itemId first, at most ${SITE_DIRECTION_SEQUENCE_MAX}) shares its takes or skip, and only the first frame may be palette.from; palette {source:derived|exact|given|default, from: palette ref (derived/exact)}; typePair {display, body} (<= ${SITE_DIRECTION_TYPE_MAX} chars); spacing tight|regular|airy; sections [{key, pattern (<= ${SITE_DIRECTION_PATTERN_MAX} chars)}] each, ${SITE_DIRECTION_PATTERNS_MIN} distinct patterns, or one per section when fewer. Scroll via data-sc-*. Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 with one child <div data-sc-stage class="sc-stage">; scrubbed video: <img class="sc-stage__poster" src=stash:..> + <video data-sc-scrub src=stash:..>. Inside an act: data-sc-cue="from [to [rampIn [rampOut]]]" (1-4 numbers 0..1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window; defaults 0.18 for one, 0.3 each for two) + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at="from to" (0..1 of act). Default wipe: cue ramp-in (instant on held hero), else 0..0.5. Rise has no effect with kinetic. Separate layer data-sc-parallax=-2..2 (100px × rate, centered at mid-act), wide rail data-sc-pan=0..10 (0 safe, extra overflow multiples). On act: data-sc-dwell=0..1 slows middle, data-sc-drift=#rrggbb shifts page background. The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin). Count-up: data-sc-count="from to" (commas ok, e.g. "0 3,500"); outside an act data-sc-count-ms=0..10000, inside an act data-sc-count-at="from to" (0..1, default 0.1 0.55), eased. Linear scrub sync: data-sc-count-linear data-sc-count-at="0 1", act data-sc-clip-map="travel" ties clip to pin without dwell. Reveal anywhere: data-sc-in (no value). Staggered list: <ul data-sc-in data-sc-stagger="60"> (0..2000 ms, no unit); children need nothing. No ticker or marquee (no looping animation); data-sc-act=pan + data-sc-pan moves a row with scroll. No URL attributes. Pass mode "scroll" when the site plan asks for scroll. Removed attribute warnings: fix and retry once.`,
+  build_site: `Tailwind HTML sections, no scripts or handlers. Media stash:<itemId>#<part>. Video src: stash:<itemId> with no part. #cover and image slots give the poster. One page unless asked, at most six. Home page is "index", paths short lower-case words. Use a site-unique key per section (from plan), returned as pages[].sections[].key. Shared header (<nav> links to every page by path) and footer as {html} once. Only id="anchor-<word>" on stable section containers, href="#anchor-<word>" or "programs#anchor-<word>". No form tags, never replace a form with a mailto: link, never invent an email address. Draw <div role="group" aria-label="<purpose> (form preview, not connected)"> with <p>Form preview: not connected yet.</p>, each field a <span> label and <div> box with <span> hint (no brackets), and one <button>. Header brand + nav: "flex flex-wrap items-center justify-between gap-x-6 gap-y-2", nav class "flex flex-wrap gap-x-4 gap-y-1" (over five links: "overflow-x-auto whitespace-nowrap"). Nav never hidden at base width. Use your or selected site frameId. With context.siteStart omit frameId to build only into that frame. With neither it creates a site frame. A phone app: app:true, one page per screen, no header or footer. Every screen then shows on the canvas as an iPhone; screenFrameIds lists them, home first, for view_frame (three per call). Selected items need direction (not font-family, motion, recipe, prompt, editing-tactic): refs (at most ${SITE_DIRECTION_REFS_MAX}), one per selected reference {itemId, takes:[palette|type|layout|imagery|mood]|skip:"why" (<= ${SITE_DIRECTION_SKIP_MAX} chars)}, naming only selected items, or with none selected items on this canvas (fonts go in typePair, never in refs); at most one entry takes palette, and palette.from, when set, names it; ordered frames from one video (selected stills) are one entry: sequence:[itemId, next frame, ...] (itemId first, at most ${SITE_DIRECTION_SEQUENCE_MAX}) shares its takes or skip, and only the first frame may be palette.from; palette {source:derived|exact|given|default, from: palette ref (derived/exact)}; typePair {display, body} (<= ${SITE_DIRECTION_TYPE_MAX} chars); spacing tight|regular|airy; sections [{key, pattern (<= ${SITE_DIRECTION_PATTERN_MAX} chars)}] each, ${SITE_DIRECTION_PATTERNS_MIN} distinct patterns, or one per section when fewer. Scroll via data-sc-*. Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 with one child <div data-sc-stage class="sc-stage">; scrubbed video: <img class="sc-stage__poster" src=stash:..> + <video data-sc-scrub src=stash:..>. Inside an act: data-sc-cue="from [to [rampIn [rampOut]]]" (1-4 numbers 0..1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window; defaults 0.18 for one, 0.3 each for two) + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at="from to" (0..1 of act). Default wipe: cue ramp-in (instant on held hero), else 0..0.5. Rise has no effect with kinetic. Separate layer data-sc-parallax=-2..2 (100px × rate, centered at mid-act), wide rail data-sc-pan=0..10 (0 safe, extra overflow multiples). On act: data-sc-dwell=0..1 slows middle, data-sc-drift=#rrggbb shifts page background. The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin). Count-up: data-sc-count="from to" (commas ok, e.g. "0 3,500"); outside an act data-sc-count-ms=0..10000, inside an act data-sc-count-at="from to" (0..1, default 0.1 0.55), eased. Linear scrub sync: data-sc-count-linear data-sc-count-at="0 1", act data-sc-clip-map="travel" ties clip to pin without dwell. Reveal anywhere: data-sc-in (no value). Staggered list: <ul data-sc-in data-sc-stagger="60"> (0..2000 ms, no unit); children need nothing. No ticker or marquee (no looping animation); data-sc-act=pan + data-sc-pan moves a row with scroll. No URL attributes. Pass mode "scroll" when the site plan asks for scroll. Removed attribute warnings: fix and retry once.`,
   read_site: "Read a built owner frame you made or the user selected. After rebuild ids change, read again. Returns rev, ordered pages, sections and addressable elements: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), textRuns (mixed text, pass zero-based run to text op), href (page or page.html, optional / or ./ prefix and #fragment, #fragment alone, http(s), mailto:, tel:), alt. Detail only: scroll (all kept data-sc-* names and values, empty string for flags), resolved ({kind,src} using the public relative address or null for missing src on img/video/source), media (stash ref for video/source) and removable:false on an authored root that remove_element refuses (it is listed for its text, classes or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filters: page (exact path); with page, either section (a key on that page, or @header / @footer) or stashId (one element of that page); never section and stashId together, and never section or stashId without page (refused: pass page as well). Get classes only with section or stashId filters (kept class tokens; classesClipped:true and clipped:true when the list was cut at 1,024 characters, the same in every detail read: a re-read shows no more, so report that limit and never claim a style change you could not see in full) and every image has media (its stash:<itemId>#<part> reference, null when it has none, e.g. a placeholder). A stashId read returns just that element's record with its fragment, even in a long section (pages[].sectionsOmitted counts section summaries left out to keep it, clipped:true marks long text, href or alt cut); an unknown, wrapper or ambiguous id is refused as change_site would refuse it. Page and whole-site reads have no classes. Every read carries theme: palette (the site's palette colours; class names bg-p1, text-p2 … use them), fonts ({itemId, role: display|body|extra} in the order of the fonts op), colors (up to 24 {rgb,count} literal colours used in classes, most used first, shared header and footer counted once; unverified:true marks known-unsafe colours (best effort): never map them) and named (up to 12 named Tailwind colour tokens such as text-white with count and up to 6 places {page, section key, @header, @footer or null}); theme.truncated:true when some were left out. The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page, section or stashId before acting, and never guess an address you did not read. Read before a structural, copy or style change; it changes nothing and spends no edit unit.",
   change_site: "Pass owner frameId, expectRev from read_site and 1..50 ordered ops: {op:\"scroll\",page,stashId,name:\"data-sc-reveal\",value:null} (allowed data-sc-* only, null removes, string sets, empty for flags), {op:\"text\",page,stashId,text}, {op:\"attr\",page,stashId,name:\"href\"|\"alt\",value}, {op:\"section\",key,html,name?} (replace a section), {op:\"insert\",page,html,name?,label?,position}, {op:\"remove_section\",key}, {op:\"move\",key,position} (same page), {op:\"remove_element\",page,stashId}, and the style ops: {op:\"class\",page,stashId,add?,remove?} (up to 16 Tailwind tokens each, at least one: a size, colour, weight or spacing), {op:\"palette\",colors?,recolor?} (colors: 1..12 #rrggbb, the new palette p1..p12; recolor: 1..24 {from,to} #rrggbb pairs replacing a literal colour in every class, header and footer too; one or both), {op:\"fonts\",itemIds} (1..3 font-family library item ids, in role order display, body, extra; the site's whole font list) and {op:\"media\",page,stashId,src} (swaps the source of one existing <img>, src a stash:<itemId>#<part> reference, never a URL; to add an image or change the layout around it, replace its section with a section op; a media op on anything but an image, or on a scroll stage poster, is refused with bad_value). position is one of {after:key}, {before:key}, {at:\"start\"|\"end\"}, {afterLabel}, {beforeLabel} (an earlier insert's label on the same page). Addresses refer to the rev you read; same HTML rules as build_site. Repeated entries: section and insert take rows, not html (see its schema; at most 300; expanded, a section must fit 40,000 characters and 6,000 nodes, else the call is refused with the numbers). Panel, no script: <button popovertarget=\"anchor-x\"> and <div popover=\"auto\" id=\"anchor-x\"> on one page (Esc closes); a missing or duplicate target is refused. It opens by its button; m-auto needs [position-area:none]. Use a style op instead of a rebuild or section rewrite when only classes, colours, fonts or one image change: it keeps every other byte. Atomic batch: one version or none. Check scroll settings via read_site. Errors with a code end with [code <code>, operation <n>] (operation 2 is the third op); a whole-call refusal has no operation. Stale expectRev (the error names the current rev): read again before retrying. needs_rebuild: the site's files no longer match its stored description: tell the user a rebuild from that description is needed (it drops hand edits); never rebuild for a targeted change. no_effect: the op changes nothing (a token already present or absent, a class that makes no CSS on this site, an unchanged palette list with no effective recolor, a recolor colour not used by any class, or a palette or font list that drops a pN or font slot a class still uses: remove or replace that class in the same batch); fix the op from a fresh read, do not resend it. class_conflict: a token sets the same property at the same variant as one already there (text-6xl beside text-5xl; p-4 with px-6, or text-5xl with md:text-7xl, is fine): remove the competing class in the same op; a recolor that would leave two equal classes on one element (e.g. text-[#111111] and text-[#222222] both mapped to one colour) is refused too: fix that element with a class op in the same call. bad_value: class: a token the sanitizer would not keep; media or fonts: use a valid image or font-family item this run may use, not a section rewrite; recolor: the colour sits where it cannot be rewritten (unverified or not): leave it out; tell the user it stays and a full change is incomplete; too many class changes: tell the user. Never rebuild or silently change part. collision: a second palette or fonts op in one call, or a second class or media op on one element (repeated text/attr ops: last wins): merge them into one. Take media and font ids only from search_library or get_selection. An op on an element a later remove_element deletes is still checked and can refuse. Spends one edit unit per call, refused or not; read_site is free.",
   duplicate_site: "Optional title names the make and frame. Copy a built site into a new site frame beside it, with its own make and its own copy of the current version, for a variant or remix. frameId: the site's own frame (one you made or the user selected). Changes to the copy never touch the original. Refused when the site has no built version.",

@@ -85,7 +85,12 @@ describe("motion runner", () => {
     const p = project(); plan("claude", { calls: [] });
     expect(await go(req(p.id))).toMatchObject({ run: { status: "failed" }, report: { stored: null, error: { code: "nothing_stored" } } });
     plan("claude", { calls: [["motion_get_brief", { page: 1 }], ["motion_submit_spec", { baseRevision: 0, spec: spec() }]] });
-    expect(await go(req(p.id))).toMatchObject({ run: { status: "failed", writes: 0 }, report: { stored: null, error: { code: "nothing_stored" }, lastRefused: { tool: "motion_submit_spec", problem: expect.stringContaining(`pages 2 to ${pageCount(p)}`) } } });
+    const claudePages = pageCount(p), claudeWant = claudePages === 2 ? "brief page 2" : `pages 2 to ${claudePages}`;
+    expect(await go(req(p.id))).toMatchObject({ run: { status: "failed", writes: 0 }, report: { stored: null, error: { code: "nothing_stored" }, lastRefused: { tool: "motion_submit_spec", problem: expect.stringContaining(claudeWant) } } });
+    // Keep a genuine multi-page refusal test using a larger brief so `pages 2 to N` is exercised.
+    const big = project(Array.from({ length: 4 }, (_, i) => `section ${i} ${"x".repeat(12_000)}`));
+    plan("claude", { calls: [["motion_get_brief", { page: 1 }], ["motion_submit_spec", { baseRevision: 0, spec: spec() }]] });
+    expect(await go(req(big.id))).toMatchObject({ run: { status: "failed", writes: 0 }, report: { stored: null, error: { code: "nothing_stored" }, lastRefused: { tool: "motion_submit_spec", problem: expect.stringContaining(`pages 2 to ${pageCount(big)}`) } } });
     expect(motion().project(p.id)!.revision).toBe(0);
     plan("claude", { calls: [], extraTools: ["Bash"] });
     expect((await go(req(p.id))).report.error!.code).toBe("tool_violation");

@@ -18,7 +18,7 @@ import { listModels } from "./client";
 import { ConversationList } from "./ConversationList";
 import { MatrixMark } from "./dock/MatrixMark";
 import { DraftActions } from "./DraftActions";
-import { choiceLine, frameNote, GenOptionsControls, RightsChip } from "./EstimateConfirm";
+import { choiceLine, frameNote, GenOptionsControls, referenceNotice, RightsChip, subscriptionNote } from "./EstimateConfirm";
 import { historyKey, readHistory, writeHistory, type FollowUp } from "./generation-history";
 import { GenerationResultActions, GenerationSummary, libraryNote, useMadePicture, type GenerationResults } from "./GenerationResultActions";
 import { ChargeNotice } from "./GenerationStatus";
@@ -350,7 +350,7 @@ function RunAllRow({ keys, page = false, here = true, completed, summary, childr
       {state.phase === "running" ? <div className="flex items-center gap-2"><Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /><p role="status" className="min-w-0 flex-1 truncate text-gray-200">{state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}</p>{!state.stopping && state.waiting > 0 && <Button size="sm" type="button" data-testid="agent-run-all-stop" onClick={() => stopRunAll(id)} variant="secondary">Stop</Button>}</div>
         : state.phase === "refused" ? <p role="status" data-testid="agent-run-all-refused" className="text-destructive">{state.message}</p>
         : state.phase === "done" ? <p role="status" data-testid="agent-run-all-summary" className="text-gray-200">{state.summary}</p> : null}
-      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}{page && " for the page"}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards, { page })} variant="primary">Run all · {page && "about "}{plural(credits, "credit")}</Button></div>}
+      {offer && <div className="flex items-center justify-end gap-2"><p className="min-w-0 flex-1 truncate text-muted-foreground">{plural(cards.length, "picture")}{page && " for the page"}</p><Button size="sm" type="button" data-testid="agent-run-all-button" onClick={() => void runAll(id, cards, { page })} variant="primary">Run all{!cards.every((c) => c.estimate.provider === "codex") && <> · {page && "about "}{plural(credits, "credit")}</>}</Button></div>}
       {children}
     </div>
   );
@@ -386,20 +386,20 @@ export function Part({ part, canvasId, reference, live, hideCards = false, conve
         </div>
       );
     }
-    case "estimate": return <EstimateCard reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
+    case "estimate": return <EstimateCard started={part.started} reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
     case "generation": return <GenerationCard job={part.job} reference={reference} />;
     case "panel": return <GeneratedBlock libraryId={part.libraryId} version={part.version} source={part.source} live={live} />;
   }
 }
 
-interface EstimateProps { reference?: ConversationRef; estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean; conversationId?: string; onSettled?: (estimate: GenEstimate, result: GenerationResults) => void; }
-const estimateStatus = (rec: KeyState | null, flow: GenFlow, expired: boolean, note: string | undefined, flowJob: GenJob | null): string | null =>
+interface EstimateProps { started?: true; reference?: ConversationRef; estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean; conversationId?: string; onSettled?: (estimate: GenEstimate, result: GenerationResults) => void; }
+const estimateStatus = (rec: KeyState | null, flow: GenFlow, expired: boolean, note: string | undefined, flowJob: GenJob | null, subscription: boolean): string | null =>
   rec?.state === "starting" ? (rec.sent ? "Starting" : "Waiting to start") : rec?.state === "unconfirmed" ? (rec.job ? "Not confirmed. It may still be generating. Checking…" : "Not confirmed. It may have started. Checking…")
   : rec?.state === "job" ? jobStatus(rec.job) : expired ? "This estimate expired. Ask for a new one in the chat." : rec?.state === "checking" && flow.phase === "idle" ? "Checking this estimate"
-  : flow.phase === "estimating" ? "Checking the price again" : note && (flow.phase === "idle" || flow.phase === "confirm") ? note : flow.phase === "confirm" ? flow.note
-  : flow.phase === "stale" ? (flow.error ?? "Checking the price for this choice") : flow.phase === "starting" ? "Starting" : flow.phase === "error" || flow.phase === "held" ? flow.message : flowJob ? jobStatus(flowJob) : null;
+  : flow.phase === "estimating" ? (subscription ? "Checking settings" : "Checking the price again") : note && (flow.phase === "idle" || flow.phase === "confirm") ? note : flow.phase === "confirm" ? flow.note
+  : flow.phase === "stale" ? (flow.error ?? (subscription ? "Checking settings" : "Checking the price for this choice")) : flow.phase === "starting" ? "Starting" : flow.phase === "error" || flow.phase === "held" ? flow.message : flowJob ? jobStatus(flowJob) : null;
 
-function EstimateCard({ estimate, request, reference, live, conversationId, onSettled }: EstimateProps) {
+function EstimateCard({ started, estimate, request, reference, live, conversationId, onSettled }: EstimateProps) {
   const { generation, openActorKey, authorityKey } = useAgentCapabilities(), storage = historyKey(openActorKey ?? authorityKey, conversationId, estimate.approvalKey);
   const [restored] = useState(() => readHistory(storage)), [history, setHistory] = useState(restored), [jobs, setJobs] = useState(() => new Map<GenEstimate, GenJob>());
   useLayoutEffect(() => { if (history !== restored) writeHistory(storage, history); }, [storage, history, restored]);
@@ -413,26 +413,29 @@ function EstimateCard({ estimate, request, reference, live, conversationId, onSe
     for (const c of history.cards) { const j = jobs.get(c.estimate); if (j?.status === "success") (c.action === "fix" ? result.fixes : result.retries).push(j); }
     onSettled(estimate, result);
   }, [estimate, jobs, idle, history, onSettled]);
-  if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.</div>;
+  if (!generation) return <div data-testid="agent-estimate-card" className="relative rounded-card border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs"><NumberBadge reference={reference} />{estimate.provider === "codex" ? "Codex Images" : `Estimate · ${estimate.credits} credits`} · Image generation is unavailable in this mode.</div>;
   const controls = { settle, onIdle, append: (card: FollowUp) => setHistory((p) => ({ ...p, cards: [...p.cards, card] })), pending: (id: string) => history.cards.some((c) => c.parentJobId === id && !jobs.has(c.estimate)), marked: (id: string) => history.good.includes(id), mark: (id: string) => setHistory((p) => ({ ...p, good: p.good.includes(id) ? p.good.filter((x) => x !== id) : [...p.good, id] })) };
   return (
     <>
-      <ActiveEstimateCard reference={reference} estimate={estimate} request={request} live={live} {...controls} />
+      <ActiveEstimateCard started={started} reference={reference} estimate={estimate} request={request} live={live} {...controls} />
       {history.cards.map((card) => <ActiveEstimateCard key={card.estimate.approvalKey} {...card} {...controls} live={!restored.cards.some((c) => c.estimate.approvalKey === card.estimate.approvalKey)} dismiss={() => setHistory((p) => ({ ...p, cards: p.cards.filter((c) => c !== card) }))} />)}
     </>
   );
 }
 
-function ActiveEstimateCard({ estimate, request, reference, live = false, settle, onIdle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; onIdle: (estimate: GenEstimate, idle: boolean) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
+function ActiveEstimateCard({ started, estimate, request, reference, live = false, settle, onIdle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "started" | "reference" | "estimate" | "request" | "live"> & { settle: (estimate: GenEstimate, job: GenJob) => void; onIdle: (estimate: GenEstimate, idle: boolean) => void; append: (card: FollowUp) => void; pending: (jobId: string) => boolean; marked: (jobId: string) => boolean; mark: (jobId: string) => void; previousResult?: string; dismiss?: () => void }) {
   const collection = useContext(Collection), followUp = !!dismiss, gen = useGeneration(), options = useGenOptions(), { flow } = gen;
   const [fromHistory] = useState(!live), [fresh, setFresh] = useState(live), cardKey = estimate.approvalKey;
   const shown = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
-  const key = shown.approvalKey ?? undefined, card = useRef<HTMLDivElement>(null), rec = useKeyState(request ? key : undefined, fromHistory && key === cardKey ? "read" : "unused", card, shown.issuedAt);
+  const key = shown.approvalKey ?? undefined, card = useRef<HTMLDivElement>(null);
+  // A server-started shot has a job even on the first live render. Only its own key is consumed.
+  const autoStarted = started && key === cardKey;
+  const rec = useKeyState(request ? key : undefined, autoStarted || (fromHistory && key === cardKey) ? "read" : "unused", card, shown.issuedAt);
   const stale = flow.phase === "stale", idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error" || stale;
   const flowJob = flow.phase === "running" || flow.phase === "done" ? flow.job : null, recJob = rec?.state === "job" || rec?.state === "unconfirmed" ? rec.job : undefined, job = flowJob ?? recJob ?? null;
   const e = job ? { ...shown, provider: job.provider, model: job.model, credits: job.credits, resolution: job.resolution === undefined ? shown.resolution : job.resolution, quality: job.quality === undefined ? shown.quality : job.quality, aspect: job.aspect ?? shown.aspect, width: job.width ?? shown.width, height: job.height ?? shown.height } : shown;
   const req = flow.phase === "confirm" || flow.phase === "stale" || flow.phase === "starting" ? flow.req : request, mode = request?.mode ?? "generate";
-  const expired = (fromHistory && !!request && !cardKey) || rec?.state === "expired", note = rec?.state === "unused" ? rec.note : undefined, status = estimateStatus(rec, flow, expired, note, flowJob);
+  const expired = (fromHistory && !!request && !cardKey) || rec?.state === "expired", note = rec?.state === "unused" ? rec.note : undefined, status = autoStarted && rec?.state === "unused" ? "Couldn’t find the image job. Check the canvas." : estimateStatus(rec, flow, expired, note, flowJob, e.provider === "codex");
   const runs = rec ? !note && (flow.phase === "confirm" || (flow.phase === "idle" && rec.state === "unused")) : flow.phase === "confirm" || (flow.phase === "idle" && fresh);
 
   const onRun = () => {
@@ -440,10 +443,10 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
     if (!runs) return void gen.ask(req ?? request, null, cardKey);
     const runReq = flow.phase === "confirm" ? flow.req : request, runEst = flow.phase === "confirm" ? flow.estimate : estimate;
     if (!runEst.approvalKey) { if (flow.phase === "confirm") return void gen.run(); setFresh(false); return void gen.start(request, estimate); }
-    if (!runBody(runReq, runEst)) return void gen.ask(runReq, "Check the price again before you run it.", cardKey);
+    if (!runBody(runReq, runEst)) return void gen.ask(runReq, runEst.provider === "codex" ? "Check settings before running." : "Check the price again before you run it.", cardKey);
     void startKey({ key: runEst.approvalKey, req: runReq, estimate: runEst }).then((s) => { if (s.state === "unused" && s.changed) void gen.reprice(runReq, cardKey); });
   };
-  const offers = idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
+  const offers = !autoStarted && idle && !expired && (!rec || rec.state === "unused"), paidOff = options?.paidRun === false, runReq = req ?? request;
   const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas && !!key;
   useEffect(() => { if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null); }, [cardKey, canRun, runReq, shown, key]);
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
@@ -463,16 +466,18 @@ function ActiveEstimateCard({ estimate, request, reference, live = false, settle
   useEffect(() => { if (followUp && !fromHistory) { card.current?.focus({ preventScroll: true }); card.current?.scrollIntoView?.({ block: "nearest" }); } }, [followUp, fromHistory]);
 
   const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null), e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "This chat")].filter(Boolean).join(" · ");
-  const runLabel = runs ? `Run · ${plural(e.credits, "credit")}` : "Check price", frameText = frameNote(e);
+  const subscription = e.provider === "codex";
+  const runLabel = subscription ? (runs ? "Run" : "Check settings") : runs ? `Run · ${plural(e.credits, "credit")}` : "Check price", frameText = frameNote(e);
   return (
     <div ref={card} data-testid="agent-estimate-card" tabIndex={followUp ? -1 : undefined} className={cn(CARD_BOX, "relative flex min-w-0 flex-col focus-visible:outline-2 focus-visible:outline-white/60", preserveHeight && "min-h-[222px] max-sm:min-h-[256px]")}>
       <NumberBadge reference={reference ?? (job ? collection?.references?.job(job) : undefined)} />
       {followUp && <p className="mb-1 pl-14 line-clamp-2 break-words text-white" title={request?.prompt}>{request?.prompt}</p>}
-      <p data-stale={stale || undefined} className={cn("text-gray-200", !followUp && "min-h-6 pl-14 max-sm:min-h-8", stale && "opacity-50")}>Estimate · {plural(e.credits, "credit")} · {e.spentToday} of {e.dailyCap} spent today, {Math.max(0, e.dailyCap - e.spentToday)} left</p>
-      <p data-testid="agent-estimate-choice" className="mt-0.5 text-muted-foreground">{e.provider} · {choiceLine(e, options)}{e.aspect && e.width && e.height ? ` · ${e.aspect} · ${e.provider === "mock" ? "" : "about "}${e.width} × ${e.height} px` : ""}{e.livePrice === false ? " · fixed price" : ""}{e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}</p>
+      <p data-stale={stale || undefined} className={cn("text-gray-200", !followUp && "min-h-6 pl-14 max-sm:min-h-8", stale && "opacity-50")}>{subscription ? subscriptionNote : <>Estimate · {plural(e.credits, "credit")} · {e.spentToday} of {e.dailyCap} spent today, {Math.max(0, e.dailyCap - e.spentToday)} left</>}</p>
+      <p data-testid="agent-estimate-choice" className="mt-0.5 text-muted-foreground">{choiceLine(e, options)}{e.aspect && e.width && e.height ? ` · ${e.aspect} · ${e.provider === "mock" ? "" : "about "}${e.width} × ${e.height} px` : ""}{!subscription && e.livePrice === false ? " · fixed price" : ""}{e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}</p>
       {frameText && <p data-testid="agent-estimate-frame" className="mt-0.5 text-muted-foreground">{frameText}</p>}
       {job?.sizeNote && job.landing?.placed && e.frame && <p className="mt-1 text-gray-300">Frame kept at {e.frame.width} × {e.frame.height}. The original is in the library.</p>}
       {request && options && req && offers && <GenOptionsControls options={options} mode={mode} value={resolveChoice(options, mode, choiceOf(req, stale || flow.phase === "error" ? null : e))} onChange={(c) => gen.change(patchChoice(req, c), e, cardKey)} className="mt-2" />}
+      {subscription && e.sendsMedia.length > 0 && <p className="mt-2 text-foreground">{referenceNotice(e.sendsMedia.length)}</p>}
       {e.sendsMedia.length ? <ul className="mt-2 flex flex-col gap-1">{e.sendsMedia.map((m) => <li key={`${m.itemId}:${m.part ?? ""}`} className="flex items-center justify-between gap-2"><span className={cn("min-w-0 text-gray-300", m.itemId === previousResult ? "break-words" : "truncate")} title={m.title}>{m.itemId === previousResult ? "Sends: the previous result" : `Sends ${m.title.trim() || "an untitled item"}`}</span><RightsChip use={m.rightsUse} commercialUse={m.commercialUse} /></li>)}</ul> : <p className="mt-2 text-gray-300">Prompt only: no reference image is sent</p>}
       {request && paidOff && offers && <p data-testid="paid-run-off" role="status" className="mt-2 text-muted-foreground">{PAID_RUN_OFF_MESSAGE}</p>}
       {finished && runReq ? <GenerationResultActions key={finished.id} job={finished} request={runReq} approvalKey={key} status={jobStatus(finished)} marked={marked(finished.id)} onMark={() => mark(finished.id)} pendingQuote={pending(finished.id)} onEstimate={(next, r) => append({ estimate: next, request: r, parentJobId: finished.id, action: finished.status === "success" ? "fix" : "retry", previousResult: finished.status === "success" ? finished.itemId : previousResult })} />

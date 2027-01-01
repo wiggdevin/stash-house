@@ -10,8 +10,8 @@ import {
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
 import { attrVal, elementRecords, elementText, escAttr, escText, findByStashId, idAllocator, idsUnder, isEl, kids, ownRuns, classRefusal, safeClassToken, safeClassTokens, safeHref, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
-import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
-import { SCENE_START_CSS } from "./scroll";
+import { moveClash, MOVES, parseStashRef, pointerKey, type ElementSource, type MediaRef } from "./sanitize";
+import { SCENE_START_CSS, SCROLL_FONT_CSS } from "./scroll";
 import { compileSiteCss, competing, isClassMarker, ruleIdentity, TooManyProbes, utilityProbes, type SiteTheme } from "./tailwind";
 import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fonts";
 
@@ -31,6 +31,20 @@ export const NEVER_TEXT: ReadonlySet<string> = new Set(["html", "head", "body", 
 
 const PLACEHOLDER = /^media\/ref-(\d+)$/, LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
 function fail(msg: string, code: SiteWriteErrorCode, i: number | null = null): never { throw new SiteWriteError(msg, code, i); }
+const LISTED_MAX = 30;
+const quotedList = (names: readonly string[]) => names.map((n) => `"${n}"`).join(", ");
+/** For a refusal: the page paths this site has. */
+export const pagesListed = (spec: SiteSpec) => `the site has ${quotedList(spec.pages.map((p) => p.path))}`;
+/** For a refusal: the section keys these pages have, so the caller can pick the right one instead of guessing again. 30 at most in all; past that a page gives its count. */
+export function sectionsListed(pages: SiteSpec["pages"], extra: readonly string[] = []): string {
+  let left = LISTED_MAX;
+  return pages.map((p) => {
+    const keys = [...extra, ...p.sections.flatMap((s) => (s.key ? [s.key] : []))], shown = keys.slice(0, left), more = keys.length - shown.length;
+    left -= shown.length;
+    if (!keys.length) return `page "${p.path}" has no section keys`;
+    return `page "${p.path}" has ${shown.length ? quotedList(shown) + (more ? ` and ${more} more` : "") : `${more} more`}`;
+  }).join("; ");
+}
 function tooBig(): never { throw new SiteBuildError("the site is larger than its byte limit"); }
 function tooManyMedia(): never { throw new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`); }
 const needsRebuild = (why: string) => new SiteWriteError(`${SITE_NEEDS_REBUILD.message}: ${why}. ${SITE_NEEDS_REBUILD.detail}`, "needs_rebuild");
@@ -137,14 +151,17 @@ function applySourceEdits(spec: SiteSpec, edits: readonly SourceEdit[]): SiteSpe
 }
 
 function classToSource(at: Located, el: HtmlElement, source: string, op: Extract<SiteWriteOp, { op: "class" }>, index: number): SourceEdit {
-  const add = op.add ?? [], remove = op.remove ?? [], requested = [...add, ...remove];
-  for (const t of requested) {
+  // Swapping one list of classes for another often names the ones they share in both: those stay as they are.
+  const before = classList(el), both = new Set((op.add ?? []).filter((t) => op.remove?.includes(t) && before.includes(t)));
+  const once = (list: readonly string[] = []) => [...new Set(list)].filter((t) => !both.has(t));
+  const add = once(op.add), remove = once(op.remove);
+  for (const t of [...(op.add ?? []), ...(op.remove ?? [])]) {
     const why = classRefusal(t);
     if (why) fail(`refused ${why}`, "bad_value");
-    if (requested.filter((x) => x === t).length > 1) fail(`the class "${t}" is listed twice: name it once`, "bad_value");
     if (t.startsWith("sc-")) fail("change a scroll stage with a section op", "bad_value");
   }
-  const before = classList(el), after = [...before.filter((t) => !remove.includes(t)), ...add];
+  if (!add.length && !remove.length) fail(`"${[...both][0] ?? ""}" is in both add and remove, so nothing changes`, "no_effect");
+  const after = [...before.filter((t) => !remove.includes(t)), ...add];
   if (after.length > 120) fail("an element may hold at most 120 classes", "bad_value");
   for (const t of add) if (before.includes(t)) fail(`"${t}" is already present`, "no_effect");
   for (const t of remove) if (!before.includes(t)) fail(`"${t}" is already absent`, "no_effect");
@@ -318,10 +335,10 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
   const find = (key: string) => {
     const holders = [...fragments.values()].filter((f) => f.section?.key === key);
     if (holders.length > 1) fail(`key "${key}" is used by ${holders.length} sections (pages ${[...new Set(holders.map((h) => spec.pages[h.pi]!.path))].map((p) => `"${p}"`).join(", ")}); rebuild the whole site to give each section its own key`, "duplicate_key");
-    if (!holders.length) fail(`no section ${key} in this site; build the whole site with it first`, "no_section");
+    if (!holders.length) fail(usedKeys.size ? `no section "${key}" in this site: ${sectionsListed(spec.pages)}` : `no section "${key}": the sections of this site have no keys; build the whole site with keys first`, "no_section");
     return holders[0]!;
   };
-  const pageIndex = (path: string) => { const pi = spec.pages.findIndex((p) => p.path === path); if (pi < 0) fail(`no page ${path}`, "bad_page"); return pi; };
+  const pageIndex = (path: string) => { const pi = spec.pages.findIndex((p) => p.path === path); if (pi < 0) fail(`no page "${path}": ${pagesListed(spec)}`, "bad_page"); return pi; };
   const position = (p: SitePosition, pi: number): (() => CandidatePosition) => {
     if ("at" in p) return () => ({ at: p.at });
     const label = "afterLabel" in p ? p.afterLabel : "beforeLabel" in p ? p.beforeLabel : null;
@@ -507,6 +524,8 @@ function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment,
     if (swap && (attrVal(y.el, "src") !== media(swap.ref, "image") || classList(y.el).includes("sc-stage__poster"))) fail("the image swap does not emit the expected source or targets a scroll stage", "bad_value", swap.index);
     for (const edit of f.edits.values()) if (edit.scrollEdit && src && edit.key === `${f.id}@${src.start}#${edit.scrollEdit.name}` && (attrVal(y.el, edit.scrollEdit.name) ?? null) !== edit.scrollEdit.value)
       fail("the scroll setting was removed by the sanitizer; check the element and companion attributes", "bad_value", edit.scrollEdit.index);
+    const clash = (el: HtmlElement) => moveClash((n) => attrVal(el, n) !== undefined), added = edits.find((e) => e.scrollEdit?.value != null && src && e.key === `${f.id}@${src.start}#${e.scrollEdit.name}` && MOVES.includes(e.scrollEdit.name) && attrVal(x.el, e.scrollEdit.name) === undefined);
+    if (added && clash(y.el)) fail("a tilt or magnet and another setting that moves the element cannot share one element", "bad_value", added.scrollEdit!.index);
     // The sanitizer sets a film's player attributes from whether it follows the scroll, so they change with that setting.
     const scrubbed = x.el.tagName === "video" && edited("data-sc-scrub");
     const attrs = (el: HtmlElement) => el.attrs.filter((at) => !(at.name.startsWith("data-sc-") && edited(at.name)) && !(scrubbed && ["controls", "muted", "autoplay", "loop"].includes(at.name)) && !(swap && at.name === "src") && !(classValue !== undefined && (at.name === "class" || at.name === "aria-hidden")) && !(edited("href") && ["href", "rel", "aria-current"].includes(at.name)) && !(edited("alt") && at.name === "alt"));
@@ -603,25 +622,27 @@ async function verifyStyleEffects(
 }
 
 export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
-  const theme = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir), tail = siteCssTail(scroll, base.site.docs);
-  return css === theme + tail || css === theme + tail.replace(SCENE_START_CSS, "");
+  const theme = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir), tail = siteCssTail(scroll, base.site.docs), noFonts = tail.replace(SCROLL_FONT_CSS, "");
+  return [tail, noFonts, noFonts.replace(SCENE_START_CSS, "")].some((t) => css === theme + t);
 }
 
 export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteResult> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES, scroll = input.spec?.mode === "scroll", pages = new Set(input.current.map((p) => p.path));
   const base = verifySiteBase(input);
   if (input.ops.some((op) => op.op !== "text" && op.op !== "attr" && op.op !== "section") && base.spec.pages.some((p) => p.sections.some((s) => !s.key))) throw needsRebuild("its stored description has unkeyed sections");
-  const envBase = { pages, scroll, canvas: base.canvas, pointer: base.pointer, ...(base.popover === false ? { popover: false } : {}) };
   if (input.currentCss !== undefined && base.bindings.fonts && input.ops.some((op) => ["class", "palette", "fonts", "media"].includes(op.op)) && !(await cssMatchesBase(base, input.currentCss, scroll, input.tailwindDir)))
     throw needsRebuild("its stylesheet differs from the verified bound theme");
   if (!input.ops.length || input.ops.length > 50) fail("send 1 to 50 operations", "bad_value");
   const { spec, correspondence, assignedAnchors, palette, fonts } = prepareCandidate(base, input, pages);
+  const granted = new Set(input.ops.flatMap((op) => (op.op === "scroll" && op.value !== null ? [pointerKey(op.stashId, op.name)] : [])));
+  const envBase = { pages, scroll, canvas: base.canvas, pointer: storedPointer(input.current, granted), ...(base.popover === false ? { popover: false } : {}) };
   checkStoredSpec(spec);
   if (spec.pages.some((p) => p.sections.length + Number(!!spec.header) + Number(!!spec.footer) > SITE_SECTIONS_MAX)) fail(`a page may hold at most ${SITE_SECTIONS_MAX} sections including header and footer`, "invalid_spec");
 
   const unchanged = correspondence.every((arr, pi) => arr.size === base.site.fragments[pi]!.size && [...arr].every(([slot, f]) =>
     !f.fresh && f.slot === slot && stableJson(typeof slot === "number" ? { ...spec.pages[pi]!.sections[slot], anchor: base.spec.pages[pi]!.sections[slot]?.anchor } : spec[slot]) === stableJson(typeof slot === "number" ? base.spec.pages[pi]!.sections[slot] : base.spec[slot])));
-  if (unchanged && !palette && !fonts) return { unchanged: true };
+  // A granted pointer setting can be in the description already and still be missing from the page.
+  if (unchanged && !palette && !fonts && !granted.size) return { unchanged: true };
 
   const draw = (media: RenderEnv["media"]) => {
     const fresh = input.current.map((p, pi) => ({ next: idAllocator(pi, maxStashCounter(p.html, pi) + 1) }));

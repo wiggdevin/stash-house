@@ -495,7 +495,7 @@ describe("detail read, theme inventory, p1/D1 fixtures, and granted style/font c
       agentGlobals().runs.set(RUN, liveRun(RUN, `canvas:${CANVAS}`, [], sc) as never);
       const r1 = await read(tc, ts.frame);
       const ops = [{ op: "palette" as const, recolor: r1.theme.colors.map((c, i) => ({ from: c.rgb, to: to[i]! })) }, { op: "fonts" as const, itemIds: ["font_grotesk"] }];
-      await expect(changeSite(tc, { frameId: ts.frame, expectRev: 1, ops })).rejects.toThrow(/not allowed: font_grotesk \[code source_not_found\]$/);
+      await expect(changeSite(tc, { frameId: ts.frame, expectRev: 1, ops })).rejects.toThrow(/not allowed: font_grotesk\. A site may also use what .* place_assets, .* \[code source_not_found\]$/);
       agentGlobals().runs.set(RUN, liveRun(RUN, `canvas:${CANVAS}`, ["font_grotesk"], sc) as never);
       await change(tc, ts.frame, 1, ops);
       const after = await read(tc, ts.frame);

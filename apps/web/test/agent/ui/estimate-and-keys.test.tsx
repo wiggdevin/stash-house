@@ -8,7 +8,7 @@ import { resetGenOptionsCache } from "@/agent-ui/genOptions";
 import { hydrateCanvas, keyState, keyTiming, readKey, startKey, watchKey } from "@/agent-ui/key-state";
 import { __resetRunAll, trackJob } from "@/agent-ui/run-all";
 import { __resetAgentStores } from "@/agent-ui/store";
-import type { AssistantTurn } from "@/agent-ui/thread";
+import { applyEvent, type AssistantTurn } from "@/agent-ui/thread";
 import { FrameLayer } from "@/maker-canvas/FrameLayer";
 import { controlledBody, deferred, estimateOf, fixture, jobOf, json, MOCK_OPTIONS, mockFetch, ndjson, type Call } from "./helpers";
 import { renderLayer } from "./layer";
@@ -268,6 +268,16 @@ describe("key record invariants, Run all control, and frame busy marks", () => {
     off2();
   });
 
+  it("labels a group of Codex shots as subscription runs without a credit total", async () => {
+    server();
+    render(<TurnView turn={turn(2, () => ({ provider: "codex", credits: 0, livePrice: false }))} />);
+    expect((await screen.findByTestId("agent-run-all-button")).textContent).toBe("Run all");
+    for (const card of screen.getAllByTestId("agent-estimate-card")) {
+      expect(card.textContent).toContain("ChatGPT subscription");
+      expect(card.textContent).not.toMatch(/credits|fixed price/i);
+    }
+  });
+
   it("Run all: caps concurrency at 4, supports Stop (during run, preflight cap read, & 429 retries), summarizes outcomes, checks cap, and reflects replacement jobs", async () => {
     // Hidden for 1 card or 1 runnable card
     server();
@@ -372,4 +382,25 @@ describe("key record invariants, Run all control, and frame busy marks", () => {
     expect(within(cardAt()).getByTestId("agent-estimate-choice").textContent).toBe("mock · Mock image HQ · 1K · high · 16:9 · 1024 × 576 px");
     expect(cardAt().textContent).toContain("Estimate · 4 credits");
   });
+});
+
+it("tracks a live angle job by key without offering Run or resubmitting on reload", async () => {
+  const completed = { ...doneJob, provider: "codex" as const, credits: 0, mode: "remix" as const, frameId: null };
+  const f = mockFetch({
+    [`GET /api/generate/${KEY}`]: () => json({ key: { status: "job", job: { ...completed, status: "in_progress", landing: undefined } } }),
+    [`GET /api/generate/${completed.id}`]: () => json({ job: completed }),
+  });
+  const part = applyEvent(turn(0), {
+    type: "estimate", callId: "angle", started: true,
+    estimate: estimateOf({ provider: "codex", credits: 0, approvalKey: KEY }),
+    request: { mode: "remix", prompt: "Show me this from another angle", canvas: { canvasId: "main" }, sources: [{ itemId: "u_source", part: null }] },
+  }).parts[0]!;
+  for (const live of [true, false]) {
+    const view = render(<Part part={part} live={live} />);
+    expect(runOf()).toBeNull();
+    await waitFor(() => expect(statusOf()).toMatch(/Placed on the canvas/));
+    expect(runOf()).toBeNull();
+    view.unmount();
+  }
+  expect(f.find("POST", "/api/generate")).toHaveLength(0);
 });

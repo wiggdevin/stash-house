@@ -158,6 +158,7 @@ describe("host width budget & resize", () => {
     const h = renderHost(1440, createCanvasDoc(), { generation: true });
     await pinDock(); await h.resize(w);
     const reserve = R + Math.min(360, w - R - PIN - MIN_FREE);
+    fireEvent.click(within(dock()).getByTestId("agent-tools-toggle"));
     fireEvent.click(within(dock()).getByTestId("agent-image-toggle"));
     fireEvent.change(await within(dock()).findByTestId("prompt-input"), { target: { value: "a chair" } });
     fireEvent.click(within(dock()).getByTestId("prompt-generate"));
@@ -208,6 +209,7 @@ describe("placement & visible band clear left sidebar", () => {
     fireEvent.click(screen.getByTestId("agent-expand"));
     fireEvent.click(await screen.findByTestId("agent-pin"));
     await waitFor(() => expect(screen.getByTestId("agent-dock").dataset.pinned).toBe("true"));
+    fireEvent.click(screen.getByTestId("agent-tools-toggle"));
     fireEvent.click(screen.getByTestId("agent-image-toggle"));
     expect((await submitEstimate("prompt-generate", "a chair")).x).toBe(Math.round(TRAY + (W - 400 - TRAY) / 2));
     const v2 = reader.current!().visible!;

@@ -3,7 +3,7 @@ import test from "node:test";
 import { json, LOOP, PAGE, paired, pairedOld, PNG, REMOTE, REMOTE_PATTERN, worker } from "./helpers.ts";
 
 const SRC = "https://cdn.example.com/a.png", HANDLE = "iq_" + "a".repeat(48);
-const held = () => json({ imageQueryId: HANDLE, mime: "image/png", bytes: PNG.length, width: 1, height: 1, expiresAt: "2027-01-01T00:00:00Z" }, 201);
+const held = () => json({ imageQueryId: HANDLE, mime: "image/png", bytes: PNG.length, width: 1, height: 1, expiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }, 201);
 const queries = (log: string[]) => log.filter((l) => l.includes("/api/ext/image-queries"));
 const noStash = (w: { log: string[]; posts: unknown[] }) => { assert.deepEqual(w.posts, []); assert.equal(w.log.some((l) => l.includes("/api/ext/saves")), false); };
 const find = (w: Awaited<ReturnType<typeof worker>>, info: object = {}) => w.menu({ menuItemId: "find-similar", srcUrl: SRC, ...info });

@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 
 const Provided = createContext(false);
 /** Which side hints open on. A vertical toolbar sets "right" so a hint does not cover the next tool. */
-export const HintSide = createContext<"top" | "right">("top");
+export const HintSide = createContext<"top" | "right" | "bottom" | "left">("top");
 
 export function TooltipProvider({ children }: { children: ReactNode }) {
   return <Provided.Provider value><Radix.Provider disableHoverableContent delayDuration={50} skipDelayDuration={350}>{children}</Radix.Provider></Provided.Provider>;

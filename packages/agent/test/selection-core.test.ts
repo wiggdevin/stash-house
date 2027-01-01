@@ -180,6 +180,10 @@ describe("default view_items, not-viewed notes & edge cases", () => {
     expect(parse(await H.get_selection(cDel.ctx, {} as never)).nextOffset).toBe(20);
     remove(cDel.doc, [cDel.selectedNodeIds[0]!], "local-user");
     expect(pageIds([parse(await H.get_selection(cDel.ctx, { offset: 20 } as never))])).toEqual(["u_20"]);
+    // a look that finds nothing left reads the selection again, and moves nothing under the next page
+    cDel.ctx.budget.seen = new Set(Array.from({ length: 21 }, (_, k) => `u_${k}`));
+    await expect(H.view_items(cDel.ctx, {} as never)).rejects.toThrow(/every selected item has been viewed/);
+    expect(pageIds([parse(await H.get_selection(cDel.ctx, { offset: 20 } as never))])).toEqual(["u_20"]);
 
     const cAbort = setupCtx({ itemIds: ["u_good"], viewDelay: 10 }), stop = new AbortController();
     const pending = H.view_items({ ...cAbort.ctx, viewSignal: stop.signal }, {});

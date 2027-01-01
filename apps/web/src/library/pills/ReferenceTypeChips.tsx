@@ -18,7 +18,7 @@ export function ReferenceTypeChips({ query, path, facets }: { query: ItemsQuery;
     <>
       {REFERENCE_TYPES.filter((type) => (counts.get(type) ?? 0) > 0 || query.type === type).map((type) => {
         const on = type === query.type;
-        return <FilterPill key={type} href={path + queryString({ ...query, type: on ? undefined : type })} data-testid={`type-${type}`} selected={on} count={facets ? (counts.get(type) ?? 0) : null} label={LABELS[type]} />;
+        return <FilterPill key={type} href={path + queryString({ ...query, work: undefined, type: on ? undefined : type })} data-testid={`type-${type}`} selected={on} count={facets ? (counts.get(type) ?? 0) : null} label={LABELS[type]} />;
       })}
     </>
   );

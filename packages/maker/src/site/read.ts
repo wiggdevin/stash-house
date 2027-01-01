@@ -5,7 +5,7 @@ import { colourToken, paletteToken, translucentUse } from "./colors";
 import { attrVal, elementRecords, elementsInOrder, elementText, isEl, ownRuns, safeClassTokens, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { parseStashRef } from "./sanitize";
 import { utilityHeads } from "./tailwind";
-import { fragHtml, locate, locateRemovable, NEVER_TEXT, SiteWriteError, type Located, type SiteRevPage } from "./write";
+import { fragHtml, locate, locateRemovable, NEVER_TEXT, pagesListed, sectionsListed, SiteWriteError, type Located, type SiteRevPage } from "./write";
 
 const ATTR_MAX = 2048, EXACT_ENVELOPE_BYTES = 2048, ROLES = ["display", "body", "extra"] as const;
 const attr = (el: HtmlElement, name: string) => attrVal(el, name) ?? null;
@@ -100,7 +100,7 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
   if (filter.stashId !== undefined && filter.section !== undefined) throw new SiteWriteError("narrow a read with section or stashId, not both", "bad_value");
   const detail = filter.section !== undefined || filter.stashId !== undefined;
   const pis = spec.pages.map((_, pi) => pi).filter((pi) => filter.page === undefined || spec.pages[pi]!.path === filter.page);
-  if (!pis.length) throw new SiteWriteError(`no page "${filter.page}" in this site`, "bad_page");
+  if (!pis.length) throw new SiteWriteError(`no page "${filter.page}" in this site: ${pagesListed(spec)}`, "bad_page");
   const exact = filter.stashId !== undefined ? locate(site, pis[0]!, filter.stashId) : null, theme = siteTheme(spec, site, base.css);
   const pages = pis.map((pi) => ({ path: spec.pages[pi]!.path, title: spec.pages[pi]!.title, sections: spec.pages[pi]!.sections.map((s) => ({ key: s.key ?? null, name: s.name })) }));
   const fragments: SiteReadFragment[] = [], pending: { elements: SiteReadElement[]; index: number; complete: SiteReadElement }[] = [];
@@ -109,7 +109,7 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
   for (const pi of pis) {
     const page = spec.pages[pi]!;
     const wanted = pageSlots(spec, pi).filter((slot) => (exact ? slot === exact.frag : filter.section === undefined ? true : slot === "header" || slot === "footer" ? filter.section === `@${slot}` : page.sections[slot]!.key === filter.section));
-    if (!wanted.length) throw new SiteWriteError(`no section "${filter.section}" on page "${page.path}"`, "no_section");
+    if (!wanted.length) throw new SiteWriteError(`no section "${filter.section}" on page "${page.path}": ${sectionsListed([page], (["header", "footer"] as const).flatMap((slot) => (spec[slot] ? [`@${slot}`] : [])))}`, "no_section");
     const byId = new Map<string, HtmlElement>(), records = new Map<FragmentSlot, ReturnType<typeof elementRecords>>();
     for (const el of elementsInOrder(parse(current[pi]!.html) as unknown as HtmlNode)) { const id = stashIdOf(el); if (id && !byId.has(id)) byId.set(id, el); }
     const recordsOf = (frag: FragmentSlot) => records.get(frag) ?? records.set(frag, elementRecords(site.fragments[pi]!.get(frag)!.html)).get(frag)!;

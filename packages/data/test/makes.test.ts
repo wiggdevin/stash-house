@@ -88,7 +88,7 @@ describe("MakeStore, make versions & render jobs", () => {
     add("f4", "site", { palette: ["#445566"] }, false);
     add("f5", "site", { palette: ["#778899"] });
     add("f6", "site", { palette: ["#AABBCC"] }, true, new MakeStore(fixtureMember(store, "user_other")));
-    const look = (title: string, palette: string[] = [], fontItemIds: string[] = []) => ({ title, palette, fontItemIds });
+    const look = (title: string, palette: string[] = [], fontItemIds: string[] = [], pictures: string[] = []) => ({ title, palette, fontItemIds, pictures });
     expect(makes.recentSites(9)).toEqual([look("f5", ["#778899"]), look("f2"), look("f1", ["#112233"], ["font_a"])]);
     expect(makes.recentSites(1)).toEqual([look("f5", ["#778899"])]);
   });

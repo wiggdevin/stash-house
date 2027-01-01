@@ -18,5 +18,6 @@ export function renderLayer(props: Partial<Parameters<typeof CanvasAgentLayer>[0
 
 export function openMake() {
   fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+  if (!screen.queryByTestId("agent-image-toggle")) fireEvent.click(screen.getByTestId("agent-tools-toggle"));
   fireEvent.click(screen.getByTestId("agent-image-toggle"));
 }

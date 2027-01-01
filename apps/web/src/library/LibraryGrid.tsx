@@ -26,8 +26,8 @@ export function GridCount() {
   return useContext(Count);
 }
 
-export function LibraryGrid({ filters, heading, smartId, query, writableBoard, initial, noun = "saves", label, empty = "Nothing here yet.", toolbar = true, secondary = false, exclude }: {
-  filters?: ReactNode; heading?: ReactNode; smartId?: string; query: ItemsQuery; writableBoard?: SourceBoard; initial?: ItemsPage; noun?: string; label?: string; empty?: string; toolbar?: boolean; secondary?: boolean; exclude?: string;
+export function LibraryGrid({ filters, heading, smartId, query, writableBoard, initial, noun = "saves", label, empty = "Nothing here yet.", toolbar = true, secondary = false, exclude, status }: {
+  filters?: ReactNode; heading?: ReactNode; smartId?: string; query: ItemsQuery; writableBoard?: SourceBoard; initial?: ItemsPage; noun?: string; label?: string; empty?: string; toolbar?: boolean; secondary?: boolean; exclude?: string; status?: ReactNode;
 }) {
   const board = !secondary && writableBoard?.id === query.board ? writableBoard : undefined;
   const router = useRouter(), params = useSearchParams();
@@ -77,7 +77,7 @@ export function LibraryGrid({ filters, heading, smartId, query, writableBoard, i
   const grid = (
     <Count.Provider value={count}>
       {toolbar && !secondary && <Tray board={boardPage} filters={filters} color={color} exact={nearColor} />}
-      {toolbar && !heading && <GridStatus secondary={secondary} />}
+      {toolbar && !heading && <GridStatus secondary={secondary} status={status} />}
       {heading}
       <section aria-label={label ?? "Grid"} data-testid={secondary ? "related-grid" : "library-grid"}>
         {toolbar && heading && !secondary && <CatchUp />}
@@ -106,12 +106,13 @@ export function BoardSelect() {
     icon={SquareMousePointer} onClick={toggleSelectMode}>Select</Button>;
 }
 
-function GridStatus({ secondary }: { secondary: boolean }) {
+function GridStatus({ secondary, status }: { secondary: boolean; status?: ReactNode }) {
   const board = useContext(BoardSelectionContext);
   return (
     <div className="grid-status flex flex-wrap items-center gap-2 py-stack empty:hidden">
       <GridCount />
       {!secondary && <CatchUp />}
+      {status && <div className="ml-auto">{status}</div>}
       {board && <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Board controls">
         <BoardSelect />
       </div>}

@@ -215,9 +215,9 @@ describe("diff rejects failures recorded in older reports", () => {
 });
 
 describe("vitals with nothing to measure", () => {
-  it("fails when no page qualifies for vitals", async () => {
+  it("fails when the selection holds no page for vitals", async () => {
     const f = fakeDeps();
-    f.deps.routes = () => ({ pages: ["/boards"], gets: [] });
+    f.deps.routes = () => ({ pages: [], gets: ["/api/boards"] });
     assert.equal(await main(["run", "--label", "x", "--vitals"], f.deps), 1);
     assert.match(f.err.join(""), /\[missing\] vitals: no page to measure/);
   });

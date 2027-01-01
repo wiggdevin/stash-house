@@ -544,6 +544,16 @@ function buildBridgeScript(
   window.STASH_ARTIFACT = ${safeMeta};
   window.STASH_PROPS = ${safeProps};
 
+  // A sideways slide nothing here can take must not become the browser's Back.
+  window.addEventListener("wheel", function (e) {
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    for (var n = e.target; n && n.nodeType === 1; n = n.parentElement) {
+      var max = n.scrollWidth - n.clientWidth;
+      if (max > 0 && (e.deltaX > 0 ? n.scrollLeft < max - 0.5 : n.scrollLeft > 0) && (n === document.scrollingElement || /auto|scroll/.test(getComputedStyle(n).overflowX))) return;
+    }
+    e.preventDefault();
+  }, { passive: false, capture: true });
+
   function cloneProps(obj) {
     var out = {};
     if (obj && typeof obj === "object") {
@@ -1188,7 +1198,7 @@ function unwrapFullHtmlDocument(code: string): { bodyHtml: string; extraCss: str
 }
 
 const BASE_SANDBOX_CSS = `*,*::before,*::after{box-sizing:border-box}
-html,body{margin:0;padding:0;width:100%;min-height:100%;background:#111113;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+html,body{margin:0;padding:0;overscroll-behavior-x:none;width:100%;min-height:100%;background:#111113;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
 #stash-root{width:100%;min-height:100%;padding:12px}`;
 
 export function buildSandboxSrcDoc(

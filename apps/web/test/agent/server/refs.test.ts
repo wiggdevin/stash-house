@@ -14,7 +14,8 @@ const SYNTH = vi.hoisted(() => {
 });
 vi.mock("@/library/server/catalog", async (orig) => {
   const real = await orig<typeof import("@/library/server/catalog")>();
-  const summary = (id: string) => SYNTH.titles[id] ? ({ id, title: SYNTH.titles[id], kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : /^u_[0-9a-f]{32}$/.test(id) ? ({ id, title: `Synthetic ${id}`, kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : null;
+  const font = (id: string, origin: string) => ({ id, title: id, kind: "font-family", origin, tags: [], boards: [] }) as unknown as ItemSummary;
+  const summary = (id: string) => id === "syn-image-library" ? ({ ...font(id, "library"), kind: "image" } as unknown as ItemSummary) : id === "syn-font-library" ? font(id, "library") : id === "syn-font-uploaded" ? font(id, "user") : SYNTH.titles[id] ? ({ id, title: SYNTH.titles[id], kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : /^u_[0-9a-f]{32}$/.test(id) ? ({ id, title: `Synthetic ${id}`, kind: "image", tags: [], boards: [] } as unknown as ItemSummary) : null;
   return { ...real, findSummary: summary, itemExists: (id: string) => !!summary(id) };
 });
 const hooks: { inspiration?: () => void } = {};
@@ -27,6 +28,7 @@ const dir = tempStore("refs");
 const chat = await import("@/app/api/agent/chat/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
+const { checkLocalUse, checkRunSources } = await import("@/agent-server/jobs");
 const { REFS_RULE, systemRules } = await import("@/agent-server/runner");
 const { conversationRefMap, DERIVED_REFS_MAX, refsPrompt, REFS_PROMPT_MAX } = await import("@/agent-server/refs");
 
@@ -59,6 +61,25 @@ async function withResult() {
 }
 const map = (id: string) => conversationRefMap(scope(), store().listMessages(id)).map((r) => [r.n, r.itemId, r.status, r.source]);
 const seeded = async () => ((await ndjson(await send("cards", { message: "find ids:syn-ref-1,syn-ref-2" })).rest())[0] as Extract<ChatEvent, { type: "start" }>).conversationId;
+
+it("lets a site draw from what a board or a look showed the agent, as from a search, and from nothing it only read about", async () => {
+  const cid = store().createConversation("library", "synthetic").id, by = (name: "get_board" | "view_items" | "get_reference", id: string) => ({ ...shown(id), name }) as ChatEvent;
+  await turn(cid, by("get_board", "syn-ref-1"), by("view_items", "syn-ref-2"), by("get_reference", "syn-ref-3"));
+  const events = ndjson(await send("ok", { conversationId: cid, message: "build with those" })), start = (await events.next()) as Extract<ChatEvent, { type: "start" }>;
+  const live = agentGlobals().runs.get(start.runId)!;
+  await events.rest();
+  expect([...live.siteSourceItemIds!]).toEqual(["syn-ref-1", "syn-ref-2"]);
+  const both = [{ itemId: "syn-ref-1" }, { itemId: "syn-ref-2" }];
+  await expect(checkLocalUse(live, both)).resolves.toBeUndefined();
+  await expect(checkLocalUse(live, [...both, { itemId: "syn-ref-3" }])).rejects.toThrow(/not allowed: syn-ref-3$/);
+  // Seen is not picked: none of it may go to an image provider.
+  for (const one of both) await expect(checkRunSources(live, [one])).rejects.toThrow(/not allowed/);
+  // A font of the built-in library needs no search first. An uploaded one does, and neither may go to an image provider.
+  await expect(checkLocalUse(live, [{ itemId: "syn-font-library" }])).resolves.toBeUndefined();
+  await expect(checkLocalUse(live, [{ itemId: "syn-font-uploaded" }])).rejects.toThrow(/not allowed: syn-font-uploaded$/);
+  await expect(checkLocalUse(live, [{ itemId: "syn-image-library" }])).rejects.toThrow(/not allowed: syn-image-library$/);
+  await expect(checkRunSources(live, [{ itemId: "syn-font-library" }])).rejects.toThrow(/not allowed: syn-font-library$/);
+});
 
 describe("pickedRefs & refsPrompt", () => {
   it("sends number map after first turn, joins picked item to context, and handles panel/budget rules", async () => {

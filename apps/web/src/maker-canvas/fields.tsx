@@ -38,14 +38,15 @@ function DraftInput({ id, label, value, tight, className, onCommitDraft, ...rest
   );
 }
 
-export function NumField(p: { id: string; label: string; value: number; min: number; max: number; step?: number; disabled?: boolean; tight?: boolean; onCommit: (v: number) => void }) {
+// `whole`: the field shows whole numbers, so it takes them too. A fraction it cannot show would look like someone else's change.
+export function NumField(p: { id: string; label: string; value: number; min: number; max: number; step?: number; disabled?: boolean; tight?: boolean; whole?: boolean; onCommit: (v: number) => void }) {
   const str = fmt(p.value);
   return (
     <DraftInput id={p.id} label={p.label} value={str} tight={p.tight} type="number" inputMode="decimal" min={p.min} max={p.max} step={p.step ?? 1} disabled={p.disabled} className="tabular-nums" onCommitDraft={(draft, f, replace) => {
       const v = Number(draft);
       if (draft.trim() === "" || !Number.isFinite(v) || f.untouched()) return f.settle(str);
       if (!replace && f.theirs()) return f.setConflict(true);
-      const c = Math.min(p.max, Math.max(p.min, v));
+      const c = Math.min(p.max, Math.max(p.min, p.whole ? Math.round(v) : v));
       f.settle(fmt(c));
       if (c !== p.value) p.onCommit(c);
     }} />

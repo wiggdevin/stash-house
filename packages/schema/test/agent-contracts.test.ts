@@ -227,6 +227,12 @@ describe("research source contract", () => {
     for (const name of ["research_web", "save_web_asset"] as const) expect(z.toJSONSchema(AGENT_TOOL_INPUTS[name]).type).toBe("object");
   });
 
+  it("says what to do about a link to a file on the person's own computer", () => {
+    const why = (url: string) => AGENT_TOOL_INPUTS.save_web_asset.safeParse({ url, resultId: "rr_0123456789abcdef" }).error?.issues.map((i) => i.message).join(" ") ?? "";
+    expect(why("file:///Users/syn/cards.html")).toMatch(/own computer.*drop its pictures or videos, or a screenshot of it, onto the canvas/);
+    expect(why("not a link")).toBe("Invalid URL");
+  });
+
   it("types results with id, savable flag and provenance", () => {
     const provenance = { source: "awwwards", query: "brutalist type", pageUrl: null, retrievedAt: "2026-12-19T20:00:00.000Z", alsoFoundIn: ["web"] };
     expect(ResearchProvenanceSchema.parse(provenance)).toEqual(provenance);

@@ -18,6 +18,8 @@ export const SITE_ALLOWED_TAGS = [
   "h5", "h6", "ul", "ol", "li", "img", "video", "source", "figure", "figcaption", "blockquote", "strong", "em", "b",
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
+/** The longest class name a site keeps, such as one arbitrary value in brackets. */
+export const SITE_CLASS_TOKEN_MAX = 160;
 export const SITE_ALLOWED_ATTRS = [
   "class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "controls", "poster",
   "aria-label", "role", "id", "popover", "popovertarget",
@@ -56,21 +58,20 @@ export const SCROLL_ALLOWED_ATTRS = {
   "data-sc-in": { kind: "flag" },
   "data-sc-stagger": { kind: "number", min: 0, max: 2000 },
   "data-sc-drift": { kind: "hex" },
-} as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
-export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
-
-/**
- * Movement that follows the pointer. The engine can do it, and no page is built with it yet. A page a newer version
- * stored with it can still be read and changed here, so that version can be taken back without locking its pages.
- */
-export const SCROLL_POINTER_ATTRS = {
   "data-sc-tilt": { kind: "number", min: -45, max: 45 },
   "data-sc-magnet": { kind: "number", min: -1, max: 1 },
   "data-sc-spotlight": { kind: "flag" },
 } as const satisfies Record<`data-sc-${string}`, ScrollAttrRule>;
+export type ScrollAttrName = keyof typeof SCROLL_ALLOWED_ATTRS;
 
-export function scrollAttrOk(name: string, value: string, pointer = false): boolean {
-  const rules: Readonly<Record<string, ScrollAttrRule>> = pointer ? { ...SCROLL_ALLOWED_ATTRS, ...SCROLL_POINTER_ATTRS } : SCROLL_ALLOWED_ATTRS;
+/**
+ * Movement that follows the pointer, or the way a phone is turned. Pages were first stored without it, whatever their
+ * description said, so a stored element keeps exactly what its page has until an edit sets it.
+ */
+export const SCROLL_POINTER_ATTRS = ["data-sc-tilt", "data-sc-magnet", "data-sc-spotlight"] as const satisfies readonly ScrollAttrName[];
+
+export function scrollAttrOk(name: string, value: string): boolean {
+  const rules: Readonly<Record<string, ScrollAttrRule>> = SCROLL_ALLOWED_ATTRS;
   if (!Object.hasOwn(rules, name)) return false;
   const rule = rules[name]!;
   const v = value.trim();
@@ -90,13 +91,24 @@ export const SiteSectionKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/
 export const SITE_SECTION_ATTR = "data-stash-section";
 
 const stashId = z.string().regex(STASH_ID_PATTERN);
-const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX);
-const secName = trimStr(80);
+const CLASS_LIMIT = `a class name has at most ${SITE_CLASS_TOKEN_MAX} characters; split a longer value over [--part:...] and var(--part)`;
+/** What the sanitizer strips, said where the HTML is written: a tool's own text has no room left for it. */
+const SITE_HTML_RULES = `tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed: draw with CSS or use a stash image. dl, table and details lose the tag and keep their words. ${CLASS_LIMIT}`;
+const secHtml = z.string().min(1).max(SITE_SECTION_HTML_MAX).describe(`same HTML rules as a build_site section; ${CLASS_LIMIT}`);
+const SEC_NAME_MAX = 80;
+/** A name is only a label, so a long one is cut at a word: refusing it would throw away the HTML sent with it. */
+const cutName = (name: string): string => {
+  if (name.length <= SEC_NAME_MAX) return name;
+  const cut = name.slice(0, SEC_NAME_MAX), space = /\s/.test(name[SEC_NAME_MAX]!) ? SEC_NAME_MAX : cut.search(/\s\S*$/);
+  const kept = (space > SEC_NAME_MAX / 2 ? cut.slice(0, space) : cut.replace(/[\uD800-\uDBFF]$/, "")).trimEnd();
+  return kept.replace(/[\s,;:–—-]+$/, "") || kept;
+};
+const secName = z.string().trim().overwrite(cutName).min(1).max(SEC_NAME_MAX);
 const pageStr = str(40);
 const tagStr = z.string().regex(/^[a-z][a-z0-9]{0,11}$/);
 const str2048 = str(2048);
 
-export const SiteSectionInputSchema = z.strictObject({ name: secName, html: secHtml, key: SiteSectionKeySchema.optional() });
+export const SiteSectionInputSchema = z.strictObject({ name: secName, html: secHtml.describe(SITE_HTML_RULES), key: SiteSectionKeySchema.optional() });
 export const SiteSharedFragmentSchema = z.strictObject({ html: secHtml });
 export const SitePageInputSchema = z.strictObject({
   path: SitePagePathSchema, title: trimStr(120), sections: z.array(SiteSectionInputSchema).min(1).max(SITE_SECTIONS_MAX),
@@ -170,7 +182,7 @@ const SITE_BASE_OPS = [
   ...SiteEditSchema.options,
   z.strictObject({
     op: z.literal("class"), page: pageStr, stashId,
-    add: z.array(z.string()).max(16).optional(), remove: z.array(z.string()).max(16).optional(),
+    add: z.array(z.string()).max(16).optional().describe(CLASS_LIMIT), remove: z.array(z.string()).max(16).optional(),
   }).refine((op) => (op.add?.length ?? 0) + (op.remove?.length ?? 0) > 0, "send at least one class token"),
   z.strictObject({
     op: z.literal("palette"), colors: z.array(Hex6Schema).min(1).max(12).optional(),
@@ -224,6 +236,22 @@ export const SitePreviewMessageSchema = z.strictObject({
   section: SiteSectionKeySchema.nullable().optional(), shared: z.enum(["header", "footer"]).nullable().optional(),
 }).refine((m) => !(m.section != null && m.shared != null), { message: "a pick is in a section or in a shared part, never both" });
 export type SitePreviewMessage = z.infer<typeof SitePreviewMessageSchema>;
+
+export const SiteRegionElementSchema = z.strictObject({
+  stashId, tag: tagStr, text: str(120).nullable(),
+  section: SiteSectionKeySchema.nullable().optional(), shared: z.enum(["header", "footer"]).nullable().optional(),
+});
+export type SiteRegionElement = z.infer<typeof SiteRegionElementSchema>;
+
+export const SitePreviewRegionMessageSchema = z.strictObject({
+  type: z.literal("stash-site-region"),
+  rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }),
+  viewport: z.strictObject({ width: z.number().positive(), height: z.number().positive(), scrollY: z.number().min(0) }),
+  sections: z.array(SiteSectionKeySchema).max(20),
+  shared: z.array(z.enum(["header", "footer"])).max(2).optional(),
+  elements: z.array(SiteRegionElementSchema).max(16),
+});
+export type SitePreviewRegionMessage = z.infer<typeof SitePreviewRegionMessageSchema>;
 
 export const SitePreviewKeyMessageSchema = z.strictObject({ type: z.literal("stash-site-key"), key: z.enum(["Escape", "undo", "zoom-exit"]) });
 export type SitePreviewKeyMessage = z.infer<typeof SitePreviewKeyMessageSchema>;
@@ -321,7 +349,7 @@ const SiteDirectionRefSchema = z.strictObject({
 const SiteDirectionSchema = z.strictObject({
   refs: z.array(SiteDirectionRefSchema)
     .max(2000, { error: (i) => `direction.refs has ${Array.isArray(i.input) ? i.input.length : 0} entries; at most ${SITE_DIRECTION_REFS_MAX}` })
-    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique selected references`),
+    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique references, selected or, with nothing selected, on this canvas`),
   palette: z.strictObject({ source: z.enum(["derived", "exact", "given", "default"]), from: itemId.optional() }),
   typePair: z.strictObject({
     display: dirCap("display", 1000, SITE_DIRECTION_TYPE_MAX, `at most ${SITE_DIRECTION_TYPE_MAX} characters`),
@@ -426,7 +454,7 @@ export const SITE_PLAN_REFS_MAX = 8;
 export const SITE_PLAN_BRIEF_MAX = 280;
 
 export const SitePlanSectionSchema = z.strictObject({
-  key: SiteSectionKeySchema, type: SiteSectionTypeSchema, name: secName,
+  key: SiteSectionKeySchema, type: SiteSectionTypeSchema, name: trimStr(SEC_NAME_MAX),
   brief: str(SITE_PLAN_BRIEF_MAX).default(""), refs: z.array(PickSchema).max(SITE_PLAN_REFS_MAX).default([]),
   scrollRole: SiteScrollRoleSchema.optional(),
 });

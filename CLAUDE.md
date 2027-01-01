@@ -35,8 +35,9 @@ boards. They can also be placed and worked with on an infinite canvas.
 - Use one writer per area. Coordinate changes to schemas, data, shared UI, tools and project settings with
   the integrator. Builders add no dependencies. Record decisions in the PR with their rationale.
 - Use conventional commits without attribution. Open a PR against `main` and include verification results,
-  outstanding checks and any Studio work. Cloud workers do not merge. The cloud coordinator lands reviewed
-  PRs with `land`, following [cloud run](architecture/cloud-run.md). No cloud session deploys.
+  outstanding checks and any Studio work. During a cloud run the coordinator lands
+  reviewed PRs with `land`, following [cloud run](architecture/cloud-run.md). Outside a cloud run, whoever
+  sees a reviewed PR that is ready and green merges it. Keep a PR that must wait as a draft. No cloud session deploys.
 - Canvas changes go through `@stash/doc` transactions. Keep stable IDs, ordering, newest-request-wins
   behavior and media access rules intact. Follow [canvas operations](architecture/canvas-ops.md).
 
@@ -56,7 +57,7 @@ Invariants:
 ## Layout
 
 The web application lives in `apps/web`, sync in `apps/sync`, and the browser extension in
-`apps/extension`. Shared code lives in `packages/{schema,data,doc,agent,maker}`.
+`apps/extension`. Shared code lives in `packages/{schema,data,doc,agent,maker,scene}`.
 Keep library, canvas and agent UI changes in their respective folders and test the matching packages.
 
 ## Model routing (project rule, owner 2026-12-11; Astra replaces Sol the same day)
@@ -64,12 +65,12 @@ Keep library, canvas and agent UI changes in their respective folders and test t
 Use this project-specific table for task assignments. The Studio is the operator’s Mac that
 hosts the live application and the read-only library. Cloud threads work only in the public
 checkout and hand off verification that requires the Studio. During a [cloud run](architecture/cloud-run.md)
-that file sets the models and the coordinator merges. Otherwise the authorized local lead merges.
+that file sets the models and the coordinator merges. Otherwise whoever sees a ready, green PR merges it.
 Approved release operations always belong to the local lead.
 
 | Job | Model | How |
 |---|---|---|
-| Coordinator for plans, briefs and handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
+| Coordinator for plans, briefs and handoffs | Fable (`fable`) | the session itself |
 | Planning help: a second plan or a critique of the lead's plan before a non-trivial build | GPT Astra 6.3, effort high | `codex` |
 | Design: look, layout, motion, UI rounds, and the UI code for them | GPT Astra 6.3 `gpt-6.3-astra`, effort high | `codex` |
 | Builders: features, fix batches, kits, previews | Opus 5.6 `claude-opus-5-6` | `claudeAgent` |

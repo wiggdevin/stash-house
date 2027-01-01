@@ -2,7 +2,7 @@
 import { getFrame, isSitePageView } from "@stash/doc";
 import type { FrameNode, NativeNode, SiteState } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
@@ -178,8 +178,9 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
   return null;
 }
 
-export function FrameDevices({ canvasId, frame, kids, zoom, view, select }: { canvasId: string; frame: FrameNode; kids: number; zoom: number; view: View; select?: (ids: string[]) => void }) {
+export function FrameDevices({ canvasId, frame, kids, zoom, view, select, onNodeDown }: { canvasId: string; frame: FrameNode; kids: number; zoom: number; view: View; select?: (ids: string[]) => void; onNodeDown?: (e: ReactPointerEvent, id: string) => void }) {
   const px = 1 / Math.max(zoom, 0.01), binding = useSiteBinding(frame.makeId), builtView = useFrameBuiltView(frame.id), page = useFramePage(frame.id), devicesFrame = useDevicesFrame(), active = useActivePreview();
+  const lastDown = useRef<{ device: ViewDevice; at: number; x: number; y: number } | null>(null);
   return (
     <>
       {SIDE_DEVICES.map((d) => {
@@ -191,7 +192,20 @@ export function FrameDevices({ canvasId, frame, kids, zoom, view, select }: { ca
             <Button variant="quiet" size="sm" style={{ transform: `scale(${px})` }} className={cn("pointer-events-auto absolute bottom-full left-0 mb-1.5 w-max origin-bottom-left px-2 whitespace-nowrap", on ? "text-white" : "text-muted-foreground")} aria-label={on ? `${d.label} ${d.width}, interacting` : `Interact with the ${d.label.toLowerCase()} view, ${d.width} wide`} onPointerDown={(e) => e.stopPropagation()} onClick={() => (on ? exitInteract("frame") : requestInteract(frame.id, d.id))} data-site-interact-control="" data-testid={`site-device-label-${d.id}-${frame.id}`}>
               {d.label}<span className="tabular-nums opacity-70">{d.width}</span>{on && <span>· Interacting</span>}
             </Button>
-            <div className={cn("pointer-events-auto absolute inset-0 overflow-hidden bg-paper outline", on ? "outline-brand" : "outline-gray-800/60")} style={{ outlineWidth: on ? 2 * px : 1 }} onPointerDown={(e) => { if (e.button === 0 || e.pointerType !== "mouse") { e.stopPropagation(); select?.([frame.id]); } }} onDoubleClick={() => requestInteract(frame.id, d.id)}>
+            <div className={cn("pointer-events-auto absolute inset-0 overflow-hidden bg-paper outline", on ? "outline-brand" : "outline-gray-800/60", !on && !frame.locked && "cursor-grab")} style={{ outlineWidth: on ? 2 * px : 1 }} onPointerDown={(e) => {
+              if (on || (e.button !== 0 && e.pointerType === "mouse")) return;
+              const t = Date.now(), prev = lastDown.current;
+              const isDbl = e.detail >= 2 || (!!prev && prev.device === d.id && t - prev.at < 400 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 8);
+              if (isDbl) {
+                lastDown.current = null;
+                e.stopPropagation();
+                requestInteract(frame.id, d.id);
+                return;
+              }
+              lastDown.current = { device: d.id, at: t, x: e.clientX, y: e.clientY };
+              if (onNodeDown) onNodeDown(e, frame.id);
+              else { e.stopPropagation(); select?.([frame.id]); }
+            }} onDoubleClick={() => requestInteract(frame.id, d.id)}>
               <CanvasPreview target={now.target} file={now.file} title={`${d.label} preview: ${now.title}`} width={d.width} height={d.height} testid={`site-device-preview-${d.id}-${frame.id}`} />
             </div>
           </div>

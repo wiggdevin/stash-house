@@ -1,5 +1,6 @@
 import { addText, createCanvasDoc, createFrame, createUndoManager, getFrame, listFrames, LOCAL, remove, root, setFrameMake, setLocked, showSitePages, uuidv7 } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
+import { z } from "zod";
+import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOL_INPUTS, CANVAS_WRITE_TOOLS, MAKER_RUN_CAPS, SITE_ALLOWED_TAGS, SITE_CLASS_TOKEN_MAX, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, SITE_SPEC_KEPT_WARNINGS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -29,7 +30,16 @@ describe("site maker: build, edit and section rebuild", () => {
     const d = descriptions.build_site;
     for (const re of [/context\.siteStart[^.]*that frame/, /With neither it creates a site frame/, /data-sc-cue="from \[to \[rampIn \[rampOut\]\]\]" \(1-4 numbers 0\.\.1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window;/, /one page unless/i, /at most six/i, /home page is "index"/i, /short lower-case/i, /site-unique key/i, /header[^.]*links? (to )?every page/i, /footer/i, /#anchor-/, /stable section containers?/i, /pages\[\]\.sections\[\]\.key/]) expect(d).toMatch(re);
     expect(d).toContain('The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin).');
-    expect(d).toContain("naming only items the person selected (fonts go in typePair, never in refs)");
+    expect(d).toContain("naming only selected items, or with none selected items on this canvas (fonts go in typePair, never in refs)");
+    expect(d).toContain("at most one entry takes palette, and palette.from, when set, names it");
+    // what the sanitizer strips is said before it is sent, from the sanitizer's own list and limit
+    type Field = { description?: string; const?: string; properties?: Record<string, Field>; items?: Field; anyOf?: Field[]; oneOf?: Field[] };
+    const fields = (tool: "build_site" | "change_site" | "rebuild_site_section") => (z.toJSONSchema(AGENT_TOOL_INPUTS[tool], { io: "input" }) as Field).properties!;
+    const build = fields("build_site"), items = fields("change_site").ops!.items!, limit = `a class name has at most ${SITE_CLASS_TOKEN_MAX} characters`;
+    const op = (name: string) => (items.anyOf ?? items.oneOf)!.find((o) => o.properties!.op!.const === name)!.properties!;
+    const section = build.pages!.items!.properties!.sections!.items!.properties!.html!;
+    expect(section.description).toContain(`tags kept: ${SITE_ALLOWED_TAGS.join(" ")}. svg is removed`);
+    for (const field of [section, build.header!.properties!.html!, build.footer!.properties!.html!, op("section").html!, op("insert").html!, op("class").add!, fields("rebuild_site_section").html!]) expect(field.description).toContain(limit);
     for (const re of [/build_site's pages\[\]\.sections\[\]\.key/, /get_selection/, /any page/i]) expect(descriptions.rebuild_site_section).toMatch(re);
     expect(TOOL_DESCRIPTIONS.get_selection).toMatch(/site frame[^.]*pages/i);
 

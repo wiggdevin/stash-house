@@ -187,16 +187,40 @@ const bridge = `<script>
     for (let up = el; up; up = up.parentElement) share *= parseFloat(getComputedStyle(up).opacity || 1);
     return share > 0.01 ? share : 0;
   }
-  /** The part of its box that no parent cuts off, or null when nothing of it shows. */
+  /** The part of its box that no parent overflow or inset clip cuts off, or null when nothing of it shows. */
   function boxOf(el) {
     if (!seen(el)) return null;
     let { left, top, right, bottom } = place(el)?.box ?? el.getBoundingClientRect();
     const wide = right > left, tall = bottom > top;
-    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+    for (let up = el; up && up !== document.body; up = up.parentElement) {
       const s = getComputedStyle(up);
-      if ((s.overflowX || "visible") === "visible" && (s.overflowY || "visible") === "visible") continue;
+      const cp = s.clipPath;
+      const m = cp && cp !== "none" ? /^inset\\(([^)]+)\\)/.exec(cp) : null;
+      const clipsOverflow = up !== el && ((s.overflowX || "visible") !== "visible" || (s.overflowY || "visible") !== "visible");
+      if (!m && !clipsOverflow) continue;
       const r = up.getBoundingClientRect();
-      left = Math.max(left, r.left); top = Math.max(top, r.top); right = Math.min(right, r.right); bottom = Math.min(bottom, r.bottom);
+      if (clipsOverflow) {
+        left = Math.max(left, r.left); top = Math.max(top, r.top); right = Math.min(right, r.right); bottom = Math.min(bottom, r.bottom);
+      }
+      if (m) {
+        const toks = m[1].split(/\\s+round\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
+        if (toks.length >= 1 && toks.length <= 4) {
+          const raw = [toks[0], toks[1] ?? toks[0], toks[2] ?? toks[0], toks[3] ?? toks[1] ?? toks[0]];
+          const dims = [r.height, r.width, r.height, r.width];
+          const vals = [];
+          for (let j = 0; j < 4; j++) {
+            const tok = raw[j], n = parseFloat(tok);
+            if (!Number.isFinite(n) || !(tok.endsWith("%") || tok === "0" || tok.endsWith("px"))) break;
+            vals.push(Math.min(dims[j], Math.max(0, tok.endsWith("%") ? (n / 100) * dims[j] : n)));
+          }
+          if (vals.length === 4) {
+            left = Math.max(left, r.left + vals[3]);
+            top = Math.max(top, r.top + vals[0]);
+            right = Math.min(right, r.right - vals[1]);
+            bottom = Math.min(bottom, r.bottom - vals[2]);
+          }
+        }
+      }
     }
     if (right < left || bottom < top || (wide && right === left) || (tall && bottom === top)) return null;
     return { x: left, y: top, width: right - left, height: bottom - top };

@@ -62,7 +62,7 @@ export async function openVideo(file: string, opts: DecodeOptions = {}): Promise
       return JSON.parse(stdout) as { streams?: Record<string, unknown>[]; format?: Record<string, unknown>; frames?: Record<string, unknown>[] };
     } catch (e) {
       if (opts.signal?.aborted) throw new DecodeError("decode cancelled", "cancelled");
-      if (e instanceof ToolRunError && e.reason === "timeout") throw outOfTime();
+      if ((e instanceof ToolRunError && e.reason === "timeout") || Date.now() >= until) throw outOfTime();
       const text = e instanceof Error ? e.message : "the video could not be read";
       throw /max pixel count|Picture size/.test(text) ? new DecodeError("the video's frames are over the size limit", "too_large") : new DecodeError(text, "failed");
     }
@@ -89,8 +89,8 @@ export async function openVideo(file: string, opts: DecodeOptions = {}): Promise
   return { file, width, height, times, startOffsetMs, frameMs, durationMs, ...matrixOf(s.color_space, s.pix_fmt) };
 }
 
-/** `cb` and `cr` are the two colour planes alone, one byte a pixel, always by the BT.709 matrix so that two files can be compared. */
-export interface FrameFormat { width: number; height: number; pix: "gray" | "rgb24" | "cb" | "cr" }
+/** `cb` and `cr` are the two colour planes alone, one byte a pixel, always by the BT.709 matrix so that two files can be compared. `planes` stacks the file's own `gray` luma, `cb`, and `cr` as three `width * height` byte planes in one decode pass. */
+export interface FrameFormat { width: number; height: number; pix: "gray" | "rgb24" | "cb" | "cr" | "planes" }
 /** A working picture is never taller than this many times the width asked for: a 16x4096 clip would be read at 480x122880. */
 const TALLEST = 3;
 /** Working size for a wanted width. The height is always even so every scaler agrees; a very tall clip is read narrower instead. */
@@ -105,15 +105,18 @@ export function sizeFor(v: Pick<VideoSource, "width" | "height">, width: number)
  * Gray is the file's own luma (the scorer depends on it); RGB is converted with the clip's matrix.
  */
 export async function* streamFrames(v: VideoSource, fmt: FrameFormat, opts: DecodeOptions = {}): AsyncGenerator<{ index: number; timeMs: number; data: Uint8Array }> {
-  const bins = binsOf(opts), lim = { ...DECODE_LIMITS, ...opts.limits }, size = fmt.width * fmt.height * (fmt.pix === "rgb24" ? 3 : 1);
-  const plane = fmt.pix === "cb" ? "u" : fmt.pix === "cr" ? "v" : "", matrix = (fmt.pix !== "gray" && v.matrix !== "rgb" ? `:in_color_matrix=${v.matrix}` : "") + (plane && ":out_color_matrix=bt709:out_range=tv"), pix = plane ? `yuv444p,extractplanes=${plane}` : fmt.pix;
+  const bins = binsOf(opts), lim = { ...DECODE_LIMITS, ...opts.limits }, size = fmt.width * fmt.height * (fmt.pix === "rgb24" || fmt.pix === "planes" ? 3 : 1);
+  const inMatrix = v.matrix !== "rgb" ? `:in_color_matrix=${v.matrix}` : "";
+  const plane = fmt.pix === "cb" ? "u" : fmt.pix === "cr" ? "v" : "", vf = fmt.pix === "planes"
+    ? `split[a][b];[a]scale=${fmt.width}:${fmt.height}:flags=area,format=gray[y];[b]scale=${fmt.width}:${fmt.height}:flags=area${inMatrix}:out_color_matrix=bt709:out_range=tv,format=yuv444p,extractplanes=u+v[u][v];[y][u][v]vstack=inputs=3,format=gray`
+    : `scale=${fmt.width}:${fmt.height}:flags=area${(fmt.pix !== "gray" ? inMatrix : "") + (plane && ":out_color_matrix=bt709:out_range=tv")},format=${plane ? `yuv444p,extractplanes=${plane}` : fmt.pix}`;
   const left = oneDeadline(opts).until - Date.now(); if (left <= 0 && !opts.signal?.aborted) throw outOfTime();
   const deadline = AbortSignal.timeout(Math.max(1, Math.ceil(left))), stop = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   const stopped = () => (opts.signal?.aborted ? new DecodeError("decode cancelled", "cancelled") : deadline.aborted ? outOfTime() : null);
   if (stop.aborted) throw stopped()!;
   // Before the child starts: if this much memory is not there, nothing is left running.
   let index = 0, frame = new Uint8Array(size), filled = 0;
-  const child = spawn(bins.ffmpeg, ["-nostdin", "-v", "error", ...inputArgs(v.file, lim.maxPixels), "-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", `scale=${fmt.width}:${fmt.height}:flags=area${matrix},format=${pix}`, "-f", "rawvideo", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C" } as unknown as NodeJS.ProcessEnv });
+  const child = spawn(bins.ffmpeg, ["-nostdin", "-v", "error", ...inputArgs(v.file, lim.maxPixels), "-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", vf, "-f", "rawvideo", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C" } as unknown as NodeJS.ProcessEnv });
   // ffmpeg paints over what it cannot read and still ends well, so a broken file would be measured as if the paint were its content.
   let err = "", damaged = false;
   child.stderr.on("data", (c: Buffer) => { err += String(c); damaged ||= /error while decoding|concealing|corrupt|Invalid NAL|Error splitting|missing picture|Invalid data/i.test(err); err = err.slice(-4000); });

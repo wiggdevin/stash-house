@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { parse, parseFragment, serializeOuter } from "parse5";
-import { SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
+import { chooseFontFiles, SCROLL_POINTER_ATTRS, SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
 import { attrVal, elementsInOrder, elementText, escAttr, idAllocator, isEl, pageDocument, pageFile, safeClassTokens, type HtmlElement, type HtmlNode } from "./html";
 import { duplicateIdWarning, pointerKey, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot, type StoredPointer } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
@@ -15,7 +15,7 @@ export class BoundMediaMissing extends SiteBuildError { constructor(readonly ite
 export class FragmentIdsMismatch extends Error {}
 /** `scrub`: a film that follows the scroll. "ready" is served exactly as it is; "failed" could not be made ready, so it keeps whatever key frames it has. */
 export interface ResolvedMedia { file: string; bytes: number; scrub?: "ready" | "failed"; }
-export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; weight?: number }[]; }
+export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; /** CSS font-weight: "700", or "300 800" for a variable file. */ weight?: string }[]; }
 export interface SiteBoundFonts { families: string[]; faces: SiteFontFace[]; defaultFamily: string; itemIds: string[]; warnings?: string[]; }
 export interface SiteBindings { media: Record<string, string | null>; fonts?: SiteBoundFonts; }
 export interface SiteMediaUse { ref: MediaRef; slot: MediaSlot; }
@@ -50,14 +50,21 @@ const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-
 export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
 /**
- * The elements of these stored pages that have movement that follows the pointer. A newer version writes it and this one
- * does not, so a redraw keeps it on these elements only. A new or rebuilt element has a new id and never gains it.
+ * Which elements may have movement that follows the pointer when these stored pages are drawn again: a stored element
+ * only what it already has, and a new or rebuilt one (its id is not on the pages) whatever its description says.
  */
-export function storedPointer(pages: readonly { html: string }[]): StoredPointer {
-  const names = Object.keys(SCROLL_POINTER_ATTRS), out = new Set<string>();
-  for (const { html } of pages) if (names.some((n) => html.includes(n)))
-    for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) for (const n of names) if (attrVal(el, n) !== undefined) out.add(pointerKey(attrVal(el, "data-stash-id") ?? "", n));
-  return out;
+export function storedPointer(pages: readonly { html: string }[], granted: ReadonlySet<string> = new Set()): StoredPointer {
+  const ids = new Set<string>(), kept = new Set<string>();
+  for (const { html } of pages) for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) {
+    const id = attrVal(el, "data-stash-id");
+    if (!id) continue;
+    ids.add(id);
+    for (const n of SCROLL_POINTER_ATTRS) if (attrVal(el, n) !== undefined) kept.add(pointerKey(id, n));
+  }
+  return {
+    may: (id, name) => !ids.has(id) || kept.has(pointerKey(id, name)) || granted.has(pointerKey(id, name)),
+    kept: (id, name) => kept.has(pointerKey(id, name)),
+  };
 }
 export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));
@@ -334,6 +341,11 @@ export function linkTargetWarnings(docs: readonly { path: string; html: string }
   return out;
 }
 
+/** The files of one family a site ships, and the weight each one really has. */
+export const siteFontFiles = (files: SiteFontSource["files"]) => chooseFontFiles(files, 4);
+export const siteFontName = (f: Pick<SiteFontSource["files"][number], "file" | "format">): string => `f-${hash(f.file)}.${f.format}`;
+export const siteFontWeight = (f: SiteFontSource["files"][number]): string => f.weight ?? (f.variable ? "100 900" : "400");
+
 export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont" | "mediaDir" | "bindings">): PreparedFonts {
   const bound = input.bindings?.fonts;
   if (bound) {
@@ -343,7 +355,7 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
   const faces: SiteFontFace[] = [], itemIds: string[] = [], families: string[] = [], warnings: string[] = [], copies = new Map<string, string>();
   const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
     if (faces.length >= SITE_FONT_FILES_MAX) return;
-    const name = `f-${hash(file)}.${format}`;
+    const name = siteFontName({ file, format });
     copies.set(name, file);
     faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
   };
@@ -351,7 +363,7 @@ export function planSiteFonts(input: Pick<SiteBuildInput, "fonts" | "defaultFont
   for (const f of input.fonts.slice(0, 3)) {
     if (!f.files.length) { warnings.push(`font ${f.family} has no font files; the default font is used`); families.push(input.defaultFont?.family ?? "Inter Variable"); continue; }
     families.push(f.family); itemIds.push(f.itemId);
-    for (const file of f.files.slice(0, 4)) addFace(f.family, file.file, file.format, file.style, file.variable ? "100 900" : String(file.weight ?? 400));
+    for (const file of siteFontFiles(f.files)) addFace(f.family, file.file, file.format, file.style, siteFontWeight(file));
   }
   return { fonts: { families, faces, defaultFamily: input.defaultFont?.family ?? "Inter Variable", itemIds, ...(warnings.length ? { warnings } : {}) }, copies };
 }
@@ -391,11 +403,22 @@ function offCentreWarnings(d: { file: string; html: string }): string[] {
 }
 
 /** The scroll stylesheet sets display and max-width on every picture and film outside the cascade layers, so these utilities do nothing there without an "!". */
-const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S+)$/;
+const LOST_ON_MEDIA = /^(?:[^\s!]*:)?(?:hidden|inline|inline-block|max-w-(?!full$)\S*[^\s!])$/;
 function lostClassWarnings(d: { file: string; html: string }): string[] {
   const lost = new Set(elementsInOrder(parse(d.html) as unknown as HtmlNode).filter((n) => n.tagName === "img" || n.tagName === "video").flatMap((n) => (attrVal(n, "class") ?? "").split(/\s+/).filter((c) => LOST_ON_MEDIA.test(c))));
   if (!lost.size) return [];
   return [`page "${d.file.replace(/\.html$/, "")}": ${[...lost].join(", ")} on a picture or a film does nothing on a page with scroll scenes: each one stays a visible block, no wider than its box. End the class with an exclamation mark, such as ${[...lost][0]}!, or put it on an element around the picture`];
+}
+
+/** The player drives one film per act, the first it finds there, so any other scroll film never moves, and may stay hidden. */
+function stillFilmWarnings(d: { file: string; html: string }): string[] {
+  if (!d.html.includes("data-sc-scrub")) return [];
+  const all = elementsInOrder(parse(d.html) as unknown as HtmlNode), films = (els: readonly HtmlElement[]) => els.filter((n) => n.tagName === "video" && attrVal(n, "data-sc-scrub") !== undefined);
+  const inActs = all.filter((n) => attrVal(n, "data-sc-act") !== undefined).map((act) => films(elementsInOrder(act).filter((n) => n !== act)));
+  const moving = new Set(inActs.map((list) => list[0])), acted = new Set(inActs.flat());
+  return films(all).filter((n) => !moving.has(n)).map((n) => `page "${d.file.replace(/\.html$/, "")}": film ${attrVal(n, "data-stash-id")} does not follow the scroll and may stay hidden: ${acted.has(n)
+    ? "only the first data-sc-scrub film in an act follows the scroll. Give this one an act of its own, or use autoplay loop in place of data-sc-scrub"
+    : "data-sc-scrub works only inside an act. Put the film in one, or use autoplay loop in place of data-sc-scrub"}`);
 }
 
 export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
@@ -408,7 +431,7 @@ export async function finishSite(
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   for (const [i, doc] of docs.entries()) {
     addWarnings(warnings, offCentreWarnings(doc));
-    if (input.spec.mode === "scroll") addWarnings(warnings, lostClassWarnings(doc));
+    if (input.spec.mode === "scroll") addWarnings(warnings, [...lostClassWarnings(doc), ...stillFilmWarnings(doc)]);
     if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
     let previousVideos: Set<string> | undefined;
     for (const n of elementsInOrder(parse(doc.html) as unknown as HtmlNode)) {

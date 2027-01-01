@@ -90,13 +90,17 @@ describe("reference fields & digest cut notes", () => {
   });
 
   it("M15 cut notes state true totals and promise only what the named tool returns (selection, board, group, frame, 400-node canvas)", async () => {
-    const selEntries = ids(38).map((itemId, i) => ({ nodeId: `syn-sel-${i}`, itemId, createdBy: "local-user", role: "layout", note: "n".repeat(DIGEST_NOTE_MAX) }));
+    const named = (r: Awaited<ReturnType<typeof buildInspiration>>) => [...r.digest!.items, ...(r.digest!.more ?? [])].map((x) => x.id);
+    const few = ids(38), all = await buildInspiration(fixtureScope(), req([]), { agentOrigin: "agent:chat", readCanvas: async () => few.map((itemId, i) => ({ nodeId: `syn-few-${i}`, itemId, createdBy: "local-user", role: "layout", note: "n".repeat(DIGEST_NOTE_MAX) })) });
+    expect(all.digest!.more!.length).toBeGreaterThan(0); expect(named(all).sort()).toEqual([...few].sort()); expect(all.digest!.note).not.toContain("The digest shows");
+
+    const selEntries = ids(400).map((itemId, i) => ({ nodeId: `syn-sel-${i}`, itemId, createdBy: "local-user", role: "layout", note: "n".repeat(DIGEST_NOTE_MAX) }));
     const sel = await buildInspiration(fixtureScope(), req(selEntries.map((e) => e.nodeId)), { agentOrigin: "agent:chat", readCanvas: async () => selEntries });
-    expect(sel.digest!.total).toBe(38); expect(sel.digest!.shown).toBeLessThan(38);
+    expect(sel.digest!.total).toBe(400); expect(sel.digest!.shown).toBeLessThan(400);
     expect(sel.digest!.note).toMatch(/get_selection with offset/);
 
-    const cv = await buildInspiration(fixtureScope(), req([]), { agentOrigin: "agent:chat", readCanvas: async () => ids(45).map((itemId, i) => ({ nodeId: `syn-c-${i}`, itemId, createdBy: "local-user" })) });
-    expect(cv.digest!.total).toBe(45); expect(cv.digest!.note).toMatch(/get_canvas/);
+    const cv = await buildInspiration(fixtureScope(), req([]), { agentOrigin: "agent:chat", readCanvas: async () => ids(400).map((itemId, i) => ({ nodeId: `syn-c-${i}`, itemId, createdBy: "local-user" })) });
+    expect(cv.digest!.total).toBe(400); expect(cv.digest!.note).toMatch(/get_canvas/);
 
     expect(digestCutNote("board", 36, 50)).toMatch(/shows 36 of 50.*14 more.*board does not end at 36.*get_board with cursor/);
     const bigBoard = allBoards(sharedFixtureStore()).find((b) => listItems({ board: b.id, limit: 1 }, sharedFixtureStore()).total > 40);
@@ -105,7 +109,7 @@ describe("reference fields & digest cut notes", () => {
       expect(br.digest!.note).toContain("get_board with cursor");
     }
 
-    const gDoc = createCanvasDoc(), gNodes = ids(45).map((itemId, i) => {
+    const gDoc = createCanvasDoc(), gNodes = ids(400).map((itemId, i) => {
       const nid = ops.placeItem(gDoc, { itemId, itemKind: "image", x: i * 100, y: 0, width: 80, height: 80, cache: { title: `G ${i}`, width: 80, height: 80 } }, "local-user");
       setReference(gDoc, nid, { referenceRole: "layout", referenceNote: "n".repeat(DIGEST_NOTE_MAX) }, "local-user");
       return nid;
@@ -115,20 +119,20 @@ describe("reference fields & digest cut notes", () => {
     const gCut = cutSentence(gInsp.digest!.note);
     expect(gCut).not.toContain("get_selection");
     const gRead = await readWithNamedTool(gCut, gDoc, [gid]);
-    if (gRead !== null) expect(gRead.filter((id) => !new Set(gInsp.digest!.items.map((x) => x.id)).has(id)).length).toBeGreaterThan(0);
+    if (gRead !== null) expect(gRead.filter((id) => !new Set(named(gInsp)).has(id)).length).toBeGreaterThan(0);
 
     const fDoc = createCanvasDoc(), fid = createFrame(fDoc, { makeType: "board" as never, presetId: "board-free", name: "Syn frame", x: 0, y: 0 }, "local-user");
-    ids(45).forEach((itemId, i) => setReference(fDoc, addLayer(fDoc, { frameId: fid, itemId, itemKind: "image", media: { root: "store", path: `syn/${i}.jpg` }, mediaKind: "image", x: i * 10, y: 0, width: 80, height: 80, fit: "contain", name: `L ${i}` }, "local-user"), { referenceRole: "layout", referenceNote: "n".repeat(DIGEST_NOTE_MAX) }, "local-user"));
+    ids(400).forEach((itemId, i) => setReference(fDoc, addLayer(fDoc, { frameId: fid, itemId, itemKind: "image", media: { root: "store", path: `syn/${i}.jpg` }, mediaKind: "image", x: i, y: 0, width: 80, height: 80, fit: "contain", name: `L ${i}` }, "local-user"), { referenceRole: "layout", referenceNote: "n".repeat(DIGEST_NOTE_MAX) }, "local-user"));
     const fInsp = await buildInspiration(fixtureScope(), req([fid]), { agentOrigin: "agent:chat", readCanvas: async (_id, s = []) => ({ entries: canvasEntries(fDoc), focus: canvasFocus(fDoc, s) }) });
     const fCut = cutSentence(fInsp.digest!.note);
-    expect(fCut).not.toMatch(/get_selection\s+with\s+offset/i); expect(fCut).toContain("remaining 5 cannot be listed");
+    expect(fCut).not.toMatch(/get_selection\s+with\s+offset/i); expect(fCut).toContain(`remaining ${400 - named(fInsp).length} cannot be listed`);
     expect(digestCutNote("selection", 40, 45, { origin: "frame", frameReadableOmitted: 0 })).not.toMatch(/get_selection|get_canvas|get_board/);
 
     const uDoc = createCanvasDoc(), uFid = createFrame(uDoc, { makeType: "board" as never, presetId: "board-free", name: "U frame", x: 0, y: 0 }, "local-user");
-    ids(45).forEach((itemId, i) => addLayer(uDoc, { frameId: uFid, itemId, itemKind: "image", media: { root: "store", path: `syn/${i}.jpg` }, mediaKind: "image", x: i * 10, y: 0, width: 80, height: 80, fit: "contain", name: `L ${i}` }, "local-user"));
+    ids(400).forEach((itemId, i) => addLayer(uDoc, { frameId: uFid, itemId, itemKind: "image", media: { root: "store", path: `syn/${i}.jpg` }, mediaKind: "image", x: i, y: 0, width: 80, height: 80, fit: "contain", name: `L ${i}` }, "local-user"));
     const uInsp = await buildInspiration(fixtureScope(), req([]), { agentOrigin: "agent:chat", readCanvas: async (_id, s = []) => ({ entries: canvasEntries(uDoc), focus: canvasFocus(uDoc, s) }) });
     expect(cutSentence(uInsp.digest!.note)).not.toMatch(/call get_canvas/);
-    expect(cutSentence(uInsp.digest!.note)).toContain("the remaining 5 are frame layers past what get_canvas lists");
+    expect(cutSentence(uInsp.digest!.note)).toContain(`the remaining ${400 - named(uInsp).length} are frame layers past what get_canvas lists`);
 
     const cDoc = createCanvasDoc(), cIds = ids(400);
     cIds.forEach((itemId, i) => ops.placeItem(cDoc, { itemId, itemKind: "image", x: (i % 20) * 100, y: Math.floor(i / 20) * 100, width: 80, height: 80, cache: { title: `C ${i}`, width: 80, height: 80 } }, "local-user"));
@@ -136,7 +140,7 @@ describe("reference fields & digest cut notes", () => {
     const cCut = cutSentence(cInsp.digest!.note);
     expect(cCut).toContain("limit 500");
     const cRead = await readWithNamedTool(cCut, cDoc, []);
-    expect(cRead!.filter((id) => !new Set(cInsp.digest!.items.map((x) => x.id)).has(id)).length).toBeGreaterThan(200);
+    expect(cRead!.filter((id) => !new Set(named(cInsp)).has(id)).length).toBe(400 - named(cInsp).length);
     expect(digestCutNote("canvas", 40, 600, { canvasTotal: 600 })).toMatch(/limit 500.*no pagination past 500.*100 older nodes cannot be listed/);
   });
 });

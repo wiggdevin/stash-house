@@ -20,6 +20,47 @@ beforeEach(() => { stubFetch(); });
 afterEach(() => { cleanup(); document.body.innerHTML = ""; vi.unstubAllGlobals(); delete window.stash; });
 
 describe("CanvasHost core, selection, focus, kits, and window.stash API", () => {
+  it("focus_nodes shows a group by its id and selects what is in it", () => {
+    const doc = createCanvasDoc(), a = placeCard(doc, 20_000, 20_000), b = placeCard(doc, 20_400, 20_000), alone = placeCard(doc, 0, 0);
+    const g = groupNodes(doc, [a, b], "Sources", LOCAL);
+    renderHost(doc);
+    const ask = (command: object) => {
+      const respond = vi.fn();
+      act(() => { window.dispatchEvent(new CustomEvent("stash:client-command", { detail: { command, commandId: "c", respond } })); });
+      return respond.mock.calls[0]![0];
+    };
+    pickNode(`canvas-node-${alone}`);
+    // Showing it moves the view and leaves the selection alone.
+    expect(ask({ type: "focus_nodes", ids: [g], select: false })).toEqual({ ok: true, result: { focused: [g], selected: [alone] } });
+    expect([a, b].map((id) => !!screen.queryByTestId(`canvas-node-${id}`))).toEqual([true, true]);
+    ask({ type: "set_viewport", x: 0, y: 0, zoom: 1 });
+    expect(screen.queryByTestId(`canvas-node-${a}`)).toBeNull();
+    const out = ask({ type: "focus_nodes", ids: [g] });
+    expect(out).toMatchObject({ ok: true, result: { focused: [g] } });
+    expect([...out.result.selected].sort()).toEqual([a, b].sort());
+    expect([a, b].map(isSelected)).toEqual([true, true]);
+    // A card and a group together, in the order asked and once each, and an id that is on neither list.
+    expect(ask({ type: "focus_nodes", ids: [g, alone, "gone", g] }).result.focused).toEqual([g, alone]);
+    expect(ask({ type: "focus_nodes", ids: ["gone"] })).toEqual({ ok: false, error: "No matching nodes or groups found on canvas" });
+  });
+  it("focus_nodes keeps a group with a frame clear of the inspector it opens", () => {
+    const doc = createCanvasDoc(), f = createFrame(doc, { makeType: "board", presetId: "custom", width: 1600, height: 400, x: 20_000, y: 0 }, LOCAL);
+    const g = groupNodes(doc, [f], "Screens", LOCAL), b = listGroups(doc)[0]!.bounds;
+    renderHost(doc, { viewportSize: { width: 1200, height: 800 } });
+    act(() => { window.dispatchEvent(new CustomEvent("stash:client-command", { detail: { command: { type: "focus_nodes", ids: [g] }, commandId: "c", respond: vi.fn() } })); });
+    expect(screen.getByTestId("maker-inspector")).toBeTruthy();
+    const [x, y, zoom] = [...worldTransform().matchAll(/-?[\d.]+(?=px|\))/g)].map((m) => Number(m[0])) as [number, number, number];
+    const edge = { left: (b.left - b.width / 2) * zoom + x, right: (b.left + b.width / 2) * zoom + x, top: (b.top - b.height / 2) * zoom + y };
+    expect(edge.left).toBeGreaterThanOrEqual(0);
+    expect(edge.right).toBeLessThanOrEqual(908);
+    expect(edge.top).toBeGreaterThanOrEqual(99);
+    // the selection follows the order asked too, so the first one asked for is the one the inspector shows
+    let other = ""; const respond = vi.fn();
+    act(() => { other = createFrame(doc, { makeType: "board", presetId: "custom", width: 400, height: 400, x: 24_000, y: 0 }, LOCAL); });
+    act(() => { window.dispatchEvent(new CustomEvent("stash:client-command", { detail: { command: { type: "focus_nodes", ids: [g, other, other] }, commandId: "c", respond } })); });
+    expect(respond.mock.calls[0]![0].result).toEqual({ focused: [g, other], selected: [f, other] });
+  });
+
   it("renders/culls nodes, switches LOD, clips overflow, handles Delete/focus/hotkey-boundary/SelectAll, and drags", async () => {
     const doc = createCanvasDoc();
     const near = placeCard(doc, 0, 0), far = placeCard(doc, 50_000, 50_000);

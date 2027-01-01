@@ -10,6 +10,8 @@ export const PAGE_SIZE_MAX = 200;
 export const ListItemsQuerySchema = z.object({
   board: str(200).optional(), q: str(500).optional(), kind: ItemKindSchema.optional(), type: ReferenceTypeSchema.optional(),
   sort: z.enum(SORT_METHODS).optional(), favorite: z.literal("1").optional(),
+  /** "hide" leaves out what was made or uploaded in Stash House (source "stash-studio"). Ignored on a board. */
+  work: z.literal("hide").optional(),
   tab: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/).optional(),
   kinds: z.string().regex(/^[a-z-]+(,[a-z-]+){0,12}$/).optional(),
   sources: str(400).optional(), colors: z.string().regex(/^[0-9a-f]{6}(,[0-9a-f]{6}){0,4}$/i).optional(),
@@ -121,6 +123,8 @@ export const InboxPageSchema = z.object({
 export type InboxPage = z.infer<typeof InboxPageSchema>;
 export const InboxQuerySchema = z.object({
   cursor: str(64).optional(), limit: z.coerce.number().int().positive().max(PAGE_SIZE_MAX).optional(), dismissed: z.literal("1").optional(),
+  /** `count=1` answers only the totals: no entries, so no suggestions are worked out. */
+  count: z.literal("1").optional(),
 });
 export const InboxDismissInputSchema = z.strictObject({ itemIds: z.array(itemId).min(1).max(500) });
 

@@ -50,6 +50,32 @@ async function withBuilt<T>(spec: SiteSpec, fn: (f: Awaited<ReturnType<typeof bu
   } finally { rmSync(b.root, { recursive: true, force: true }); }
 }
 
+describe("a read or an edit that names a page or section the site does not have", () => {
+  const edit = (spec: SiteSpec, b: { bindings: typeof base.bindings; current: SiteRevPage[] }, ops: Parameters<typeof writeSiteChange>[0]["ops"]) => writeSiteChange({ ...common(), spec, bindings: b.bindings, current: b.current, outDir: join(root, "refused"), ops });
+
+  it("lists the ones it has, header and footer included for a read", async () => {
+    expect(() => readSiteBase(base, current, { page: "index", section: "team" })).toThrow(expect.objectContaining({ code: "no_section", message: 'no section "team" on page "index": page "index" has "@header", "@footer", "hero", "grid", "broken", "many", "work"' }));
+    expect(() => readSiteBase(base, current, { page: "home" })).toThrow(expect.objectContaining({ code: "bad_page", message: 'no page "home" in this site: the site has "index", "about"' }));
+    const b = { bindings: base.bindings, current };
+    await expect(edit(SPEC, b, [{ op: "remove_section", key: "gird" }])).rejects.toMatchObject({ code: "no_section", message: 'no section "gird" in this site: page "index" has "hero", "grid", "broken", "many", "work"; page "about" has "team"' });
+    await expect(edit(SPEC, b, [{ op: "remove_element", page: "home", stashId: byTag("h1")[0]! }])).rejects.toMatchObject({ code: "bad_page", message: 'no page "home": the site has "index", "about"' });
+  });
+
+  it("asks for a rebuild only when no section has a key, and cuts a long list short", async () => {
+    const page = (sections: SiteSpec["pages"][number]["sections"]) => SiteSpecSchema.parse({ title: "T", palette: ["#111111", "#EEEEEE"], fontItemIds: [], pages: [{ path: "index", title: "Home", sections }] });
+    const bare = page([{ name: "One", html: "<p>One</p>" }]);
+    await withBuilt(bare, (f) => expect(edit(bare, { bindings: f.base.bindings, current: f.current }, [{ op: "section", key: "one", html: "<p>Two</p>" }])).rejects.toMatchObject({ code: "no_section", message: expect.stringMatching(/have no keys; build the whole site with keys first$/) }));
+    // four pages of 12 sections: 30 keys are named in all, and the rest are counted
+    const pages = Array.from({ length: 4 }, (_, p) => ({ path: p ? `p${p}` : "index", title: "P", sections: Array.from({ length: 12 }, (_, i) => ({ key: `k${p}-${i}`, name: "S", html: "<p>S</p>" })) }));
+    const wide = SiteSpecSchema.parse({ title: "T", palette: ["#111111", "#EEEEEE"], fontItemIds: [], pages });
+    await withBuilt(wide, async (f) => {
+      const said: string = await edit(wide, { bindings: f.base.bindings, current: f.current }, [{ op: "remove_section", key: "gone" }]).then(() => "", (e: Error) => e.message);
+      expect(said.match(/"k\d-\d+"/g)).toHaveLength(30);
+      expect(said).toMatch(/page "p2" has "k2-0", .*"k2-5" and 6 more; page "p3" has 12 more/);
+    });
+  });
+});
+
 describe("detail read & theme projection", () => {
   it("refuses invalid filters, wrapper and ambiguous ids", () => {
     const h1 = byTag("h1")[0]!, wrapper = [...base.site.fragments[0]!.values()].find((f) => f.wrapper)!.wrapper!;
